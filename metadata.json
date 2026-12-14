@@ -1,0 +1,6 @@
+{
+  "name": "ITEX League",
+  "description": "ITEX League Football Tournament Management Platform — Play · Compete · Excel",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

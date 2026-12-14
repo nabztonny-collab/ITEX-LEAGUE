@@ -1,0 +1,765 @@
+import { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  Activity,
+  ArrowLeft,
+  Calendar,
+  CheckSquare,
+  FileText,
+  FolderOpen,
+  LayoutDashboard,
+  LogIn,
+  LogOut,
+  Newspaper,
+  Palette,
+  Shield,
+  ShieldAlert,
+  Sparkles,
+  Trophy,
+  UserCheck,
+  Users,
+} from 'lucide-react';
+import { auth, authFetch, logOut, signInWithGoogle } from '../../lib/firebase.ts';
+import { ItexLogo } from '../../components/TeamBadge.tsx';
+import {
+  DEFAULT_BRANDING_CONFIG,
+  DEFAULT_CONTENT_CONFIG,
+} from '../../services/siteDefaults.ts';
+import type {
+  AuthUserProfile,
+  BrandingConfig,
+  ContentConfig,
+  FixtureItem,
+  HeroConfig,
+  MatchEventItem,
+  MediaAssetItem,
+  NewsItem,
+  PlayerItem,
+  Season,
+  SiteConfigAdminEntry,
+  TeamDetail,
+  Venue,
+} from '../../types/league.ts';
+import { AdminTeamsTab } from './AdminTeamsTab.tsx';
+import { AdminPlayersTab, type AdminPlayerRecord } from './AdminPlayersTab.tsx';
+import { AdminFixturesTab } from './AdminFixturesTab.tsx';
+import { AdminResultsTab } from './AdminResultsTab.tsx';
+import { AdminSeasonsTab } from './AdminSeasonsTab.tsx';
+import { AdminNewsTab } from './AdminNewsTab.tsx';
+import { AdminBrandingTab } from './AdminBrandingTab.tsx';
+import { AdminHeroTab } from './AdminHeroTab.tsx';
+import { AdminContentTab } from './AdminContentTab.tsx';
+import { AdminMediaTab } from './AdminMediaTab.tsx';
+import { AdminAccountsTab } from './AdminAccountsTab.tsx';
+
+type AdminTab =
+  | 'overview'
+  | 'teams'
+  | 'players'
+  | 'fixtures'
+  | 'results'
+  | 'seasons'
+  | 'news'
+  | 'branding'
+  | 'hero'
+  | 'content'
+  | 'media'
+  | 'accounts';
+
+interface AdminOverviewData {
+  activeSeason: Season | null;
+  seasons: Array<Season & { registeredTeamIds?: number[] }>;
+  venues: Venue[];
+  teams: TeamDetail[];
+  stats: {
+    registeredTeams: number;
+    totalActiveTeams: number;
+    totalMatches: number;
+    completedMatches: number;
+    upcomingMatches: number;
+    liveMatches: number;
+    pendingResults: number;
+  };
+  recentLogs: Array<{
+    id: number;
+    actorEmail: string;
+    actorRole: string;
+    action: string;
+    entityType: string;
+    summary: string;
+    createdAt: string;
+  }>;
+}
+
+interface AdminPortalProps {
+  onExitAdmin: () => void;
+  syncVersion: number;
+  branding?: BrandingConfig;
+}
+
+interface SiteConfigMap {
+  branding: SiteConfigAdminEntry<BrandingConfig> | null;
+  hero: SiteConfigAdminEntry<HeroConfig> | null;
+  content: SiteConfigAdminEntry<ContentConfig> | null;
+}
+
+export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalProps) {
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [profile, setProfile] = useState<AuthUserProfile | null>(null);
+  const [canClaimSuperAdmin, setCanClaimSuperAdmin] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [tab, setTab] = useState<AdminTab>('overview');
+  const [selectedSeasonId, setSelectedSeasonId] = useState<number | null>(null);
+  const [overview, setOverview] = useState<AdminOverviewData | null>(null);
+  const [adminTeams, setAdminTeams] = useState<
+    Array<TeamDetail & { hasHistoricalMatches: boolean; players: PlayerItem[] }>
+  >([]);
+  const [adminPlayers, setAdminPlayers] = useState<AdminPlayerRecord[]>([]);
+  const [adminFixtures, setAdminFixtures] = useState<
+    Array<
+      FixtureItem & {
+        resultDetail: {
+          homeGoals: number;
+          awayGoals: number;
+          halfTimeHome: number | null;
+          halfTimeAway: number | null;
+          attendance: number | null;
+          referee: string;
+          matchReport: string;
+          motmPlayerId: number | null;
+          status: string;
+        } | null;
+        events: MatchEventItem[];
+      }
+    >
+  >([]);
+  const [adminSeasons, setAdminSeasons] = useState<Array<Season & { registeredTeamIds: number[] }>>([]);
+  const [adminNews, setAdminNews] = useState<NewsItem[]>([]);
+  const [adminMedia, setAdminMedia] = useState<{
+    assets: MediaAssetItem[];
+    totalBytes: number;
+    quotaBytes: number;
+  }>({ assets: [], totalBytes: 0, quotaBytes: 180 * 1024 * 1024 });
+  const [siteConfigs, setSiteConfigs] = useState<SiteConfigMap>({
+    branding: null,
+    hero: null,
+    content: null,
+  });
+  const [adminUsers, setAdminUsers] = useState<AuthUserProfile[]>([]);
+  const [adminLogs, setAdminLogs] = useState<AdminOverviewData['recentLogs']>([]);
+  const [loadingData, setLoadingData] = useState(false);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (u) => {
+      setFirebaseUser(u);
+      setAuthError('');
+      if (!u) {
+        setProfile(null);
+        setAuthReady(true);
+        return;
+      }
+      try {
+        const res = await authFetch('/api/auth/me');
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.error || 'Authentication failed.');
+        setProfile(body.user);
+        setCanClaimSuperAdmin(Boolean(body.canClaimSuperAdmin));
+      } catch (err: unknown) {
+        setAuthError(err instanceof Error ? err.message : 'Unable to verify session.');
+        setProfile(null);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  const hasAdminAccess =
+    profile && ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR', 'TEAM_MANAGER'].includes(profile.roleName);
+
+  const loadAdminWorkspace = useCallback(async () => {
+    if (!profile || !hasAdminAccess) return;
+    setLoadingData(true);
+    try {
+      const seasonQuery = selectedSeasonId ? `?seasonId=${selectedSeasonId}` : '';
+      const ovRes = await authFetch(`/api/admin/overview${seasonQuery}`);
+      if (!ovRes.ok) throw new Error('Failed to load overview');
+      const ovData: AdminOverviewData = await ovRes.json();
+      setOverview(ovData);
+
+      const resolvedSeason = selectedSeasonId ?? ovData.activeSeason?.id ?? ovData.seasons[0]?.id ?? null;
+      if (!selectedSeasonId && resolvedSeason) {
+        setSelectedSeasonId(resolvedSeason);
+      }
+
+      const requests: Array<Promise<void>> = [
+        authFetch('/api/admin/seasons')
+          .then((r) => (r.ok ? r.json() : { seasons: [] }))
+          .then((d) => setAdminSeasons(d.seasons || [])),
+        authFetch('/api/admin/media')
+          .then((r) => (r.ok ? r.json() : { assets: [], totalBytes: 0, quotaBytes: 180 * 1024 * 1024 }))
+          .then((d) =>
+            setAdminMedia({
+              assets: d.assets || [],
+              totalBytes: d.totalBytes || 0,
+              quotaBytes: d.quotaBytes || 180 * 1024 * 1024,
+            })
+          ),
+      ];
+
+      if (['SUPER_ADMIN', 'LEAGUE_ADMIN', 'TEAM_MANAGER'].includes(profile.roleName)) {
+        requests.push(
+          authFetch('/api/admin/teams')
+            .then((r) => (r.ok ? r.json() : { teams: [] }))
+            .then((d) => setAdminTeams(d.teams || [])),
+          authFetch('/api/admin/players')
+            .then((r) => (r.ok ? r.json() : { players: [] }))
+            .then((d) => setAdminPlayers(d.players || []))
+        );
+      }
+
+      if (['SUPER_ADMIN', 'LEAGUE_ADMIN'].includes(profile.roleName)) {
+        const fxQs = resolvedSeason ? `?seasonId=${resolvedSeason}` : '';
+        requests.push(
+          authFetch(`/api/admin/fixtures${fxQs}`)
+            .then((r) => (r.ok ? r.json() : { fixtures: [] }))
+            .then((d) => setAdminFixtures(d.fixtures || [])),
+          authFetch('/api/admin/logs')
+            .then((r) => (r.ok ? r.json() : { logs: [] }))
+            .then((d) => setAdminLogs(d.logs || []))
+        );
+      }
+
+      if (['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR'].includes(profile.roleName)) {
+        requests.push(
+          authFetch('/api/admin/news')
+            .then((r) => (r.ok ? r.json() : { news: [] }))
+            .then((d) => setAdminNews(d.news || [])),
+          authFetch('/api/admin/site-config')
+            .then((r) => (r.ok ? r.json() : { configs: null }))
+            .then((d) => {
+              if (d.configs) setSiteConfigs(d.configs);
+            })
+        );
+      }
+
+      if (profile.roleName === 'SUPER_ADMIN') {
+        requests.push(
+          authFetch('/api/admin/users')
+            .then((r) => (r.ok ? r.json() : { users: [] }))
+            .then((d) => setAdminUsers(d.users || []))
+        );
+      }
+
+      await Promise.all(requests);
+    } catch (err) {
+      console.error('Admin load error:', err);
+    } finally {
+      setLoadingData(false);
+    }
+  }, [profile, hasAdminAccess, selectedSeasonId]);
+
+  useEffect(() => {
+    void loadAdminWorkspace();
+  }, [loadAdminWorkspace, syncVersion]);
+
+  const handleSignIn = async () => {
+    setSigningIn(true);
+    setAuthError('');
+    try {
+      await signInWithGoogle();
+    } catch (err: unknown) {
+      setAuthError(err instanceof Error ? err.message : 'Google sign-in was cancelled.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleClaimSuperAdmin = async () => {
+    setAuthError('');
+    try {
+      const res = await authFetch('/api/auth/claim-super-admin', { method: 'POST' });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Could not claim Super Admin.');
+      setProfile(body.user);
+      setCanClaimSuperAdmin(false);
+    } catch (err: unknown) {
+      setAuthError(err instanceof Error ? err.message : 'Setup claim failed.');
+    }
+  };
+
+  // Loading auth state
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#071428] flex items-center justify-center p-6">
+        <div className="text-center space-y-3">
+          <ItexLogo size={56} branding={branding} />
+          <p className="text-sm text-slate-300">Verifying administrator session...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Unauthenticated or Insufficient Role Gate
+  if (!firebaseUser || !profile || !hasAdminAccess) {
+    return (
+      <div className="min-h-screen bg-[#071428] text-white flex flex-col justify-center items-center p-4">
+        <div className="w-full max-w-md bg-[#0E2242] border border-[#1E3A6B] rounded-2xl p-6 sm:p-8 space-y-5">
+          <div className="flex items-center gap-3">
+            <ItexLogo size={46} branding={branding} />
+            <div>
+              <h1 className="font-display text-2xl font-extrabold text-[#F5C518]">
+                {branding?.leagueName || 'ITEX LEAGUE'} ADMIN
+              </h1>
+              <p className="text-xs text-slate-300">Protected Tournament Control Center</p>
+            </div>
+          </div>
+
+          {authError && (
+            <div className="p-3 rounded-xl bg-red-950/60 border border-red-600 text-xs text-red-200">
+              {authError}
+            </div>
+          )}
+
+          {!firebaseUser ? (
+            <div className="space-y-4">
+              <p className="text-sm text-slate-300 leading-relaxed">
+                Sign in with an authorized administrator Google account to manage branding, hero animations, teams, players, fixtures, match results, media, and official news.
+              </p>
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={handleSignIn}
+                className="w-full min-h-[48px] rounded-xl bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+              >
+                <LogIn className="w-4 h-4" />
+                {signingIn ? 'Signing In...' : 'Sign In with Google'}
+              </button>
+            </div>
+          ) : canClaimSuperAdmin ? (
+            <div className="space-y-4 bg-[#091833] border border-[#F5C518]/50 rounded-xl p-4">
+              <div className="flex items-center gap-2 text-[#F5C518]">
+                <Shield className="w-5 h-5" />
+                <h2 className="font-bold text-sm">First-Run Super Admin Setup</h2>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Signed in as <span className="text-white font-semibold">{profile?.email}</span>. No Super Admin has been configured for this ITEX League instance yet. Claim initial Super Admin ownership to unlock full tournament controls.
+              </p>
+              <button
+                type="button"
+                onClick={handleClaimSuperAdmin}
+                className="w-full min-h-[44px] rounded-xl bg-[#F5C518] hover:bg-[#eab308] text-[#071428] text-sm font-extrabold"
+              >
+                Claim Super Admin Access
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-4 bg-[#091833] border border-red-800 rounded-xl p-4">
+              <div className="flex items-center gap-2 text-red-300">
+                <ShieldAlert className="w-5 h-5" />
+                <h2 className="font-bold text-sm">Administrator Role Required</h2>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Signed in as <span className="text-white font-semibold">{profile?.email}</span> (Role:{' '}
+                <span className="text-[#F5C518] font-semibold">{profile?.roleName}</span>). Contact a Super Admin to grant tournament management permissions.
+              </p>
+              <button
+                type="button"
+                onClick={() => logOut()}
+                className="w-full min-h-[42px] rounded-xl bg-[#15315E] text-white text-xs font-semibold flex items-center justify-center gap-2"
+              >
+                <LogOut className="w-4 h-4" /> Sign Out
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={onExitAdmin}
+            className="w-full min-h-[42px] rounded-xl bg-[#091833] border border-[#1B335C] hover:border-[#1D6FF2] text-slate-300 hover:text-white text-xs font-semibold flex items-center justify-center gap-2"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Return to Public Website
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const playersByTeam = new Map<number, PlayerItem[]>();
+  adminTeams.forEach((t) => playersByTeam.set(t.id, t.players));
+
+  const allNavItems: Array<{ key: AdminTab; label: string; icon: typeof LayoutDashboard; roles: string[] }> = [
+    {
+      key: 'overview',
+      label: 'Dashboard',
+      icon: LayoutDashboard,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR', 'TEAM_MANAGER'],
+    },
+    {
+      key: 'teams',
+      label: 'Teams',
+      icon: Users,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'TEAM_MANAGER'],
+    },
+    {
+      key: 'players',
+      label: 'Players',
+      icon: UserCheck,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'TEAM_MANAGER'],
+    },
+    {
+      key: 'fixtures',
+      label: 'Fixtures',
+      icon: Calendar,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
+    },
+    {
+      key: 'results',
+      label: 'Results',
+      icon: CheckSquare,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
+    },
+    {
+      key: 'seasons',
+      label: 'Seasons',
+      icon: Trophy,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
+    },
+    {
+      key: 'news',
+      label: 'News',
+      icon: Newspaper,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR'],
+    },
+    {
+      key: 'branding',
+      label: 'Branding',
+      icon: Palette,
+      roles: ['SUPER_ADMIN'],
+    },
+    {
+      key: 'hero',
+      label: 'Hero Slideshow',
+      icon: Sparkles,
+      roles: ['SUPER_ADMIN'],
+    },
+    {
+      key: 'content',
+      label: 'Website Content',
+      icon: FileText,
+      roles: ['SUPER_ADMIN', 'EDITOR'],
+    },
+    {
+      key: 'media',
+      label: 'Media Library',
+      icon: FolderOpen,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR', 'TEAM_MANAGER'],
+    },
+    {
+      key: 'accounts',
+      label: 'Accounts & Logs',
+      icon: Activity,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
+    },
+  ];
+  const navItems = allNavItems.filter((item) => item.roles.includes(profile.roleName));
+
+  const activeBranding = siteConfigs.branding?.published ?? branding ?? DEFAULT_BRANDING_CONFIG;
+  const activeContent = siteConfigs.content?.published ?? DEFAULT_CONTENT_CONFIG;
+
+  return (
+    <div className="min-h-screen bg-[#071428] text-white flex flex-col md:flex-row">
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex w-64 shrink-0 bg-[#050E1E] border-r border-[#162C50] flex-col justify-between p-4">
+        <div className="space-y-6">
+          <div className="flex items-center gap-2.5 px-2">
+            <ItexLogo size={34} branding={activeBranding} />
+            <div>
+              <p className="font-display text-lg font-extrabold text-[#F5C518] leading-none">
+                ITEX ADMIN
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5">{profile.roleName}</p>
+            </div>
+          </div>
+
+          <nav className="space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setTab(item.key)}
+                  className={`w-full min-h-[42px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-semibold transition-colors ${
+                    tab === item.key
+                      ? 'bg-[#1D6FF2] text-white'
+                      : 'text-slate-300 hover:bg-[#0E2242] hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="space-y-2 pt-4 border-t border-[#162C50]">
+          <div className="px-2 text-xs">
+            <p className="font-semibold text-white truncate">{profile.displayName}</p>
+            <p className="text-slate-400 truncate">{profile.email}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onExitAdmin}
+            className="w-full min-h-[40px] px-3 rounded-xl bg-[#0E2242] hover:bg-[#15315E] text-xs font-semibold text-slate-200 flex items-center gap-2"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" /> Public Website
+          </button>
+          <button
+            type="button"
+            onClick={() => logOut()}
+            className="w-full min-h-[40px] px-3 rounded-xl bg-red-950/50 hover:bg-red-950 text-xs font-semibold text-red-200 flex items-center gap-2"
+          >
+            <LogOut className="w-3.5 h-3.5" /> Sign Out
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Workspace */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Bar (Mobile + Desktop context) */}
+        <header className="sticky top-0 z-30 bg-[#071428]/95 backdrop-blur-md border-b border-[#162C50] px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={onExitAdmin}
+              className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg bg-[#0E2242] text-white"
+              aria-label="Back to Public Site"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="font-display text-xl sm:text-2xl font-extrabold text-white tracking-wide truncate">
+                {navItems.find((i) => i.key === tab)?.label || 'Administration'}
+              </h1>
+              <p className="text-[11px] text-slate-400 truncate">
+                Active Season: {overview?.activeSeason?.name || 'Loading...'} · {profile.roleName}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => loadAdminWorkspace()}
+              className="min-h-[38px] px-3 rounded-lg bg-[#0E2242] border border-[#1E3A6B] hover:border-[#1D6FF2] text-xs font-semibold text-white"
+            >
+              {loadingData ? 'Syncing...' : 'Refresh'}
+            </button>
+            <button
+              type="button"
+              onClick={() => logOut()}
+              className="md:hidden min-h-[38px] px-3 rounded-lg bg-red-950/60 text-red-200 text-xs font-semibold"
+            >
+              Sign Out
+            </button>
+          </div>
+        </header>
+
+        {/* Mobile Tab Scroller */}
+        <div className="md:hidden flex items-center gap-1.5 px-4 py-2.5 bg-[#050E1E] border-b border-[#162C50] overflow-x-auto">
+          {navItems.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setTab(item.key)}
+              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
+                tab === item.key
+                  ? 'bg-[#1D6FF2] text-white'
+                  : 'bg-[#0E2242] text-slate-300'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+          {tab === 'overview' && overview && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                {[
+                  { label: 'Registered Teams', value: overview.stats.registeredTeams },
+                  { label: 'Total Matches', value: overview.stats.totalMatches },
+                  { label: 'Completed', value: overview.stats.completedMatches },
+                  { label: 'Upcoming', value: overview.stats.upcomingMatches },
+                  { label: 'Live Now', value: overview.stats.liveMatches },
+                  { label: 'Pending Results', value: overview.stats.pendingResults },
+                ].map((kpi) => (
+                  <div
+                    key={kpi.label}
+                    className="bg-[#0E2242] border border-[#1B335C] rounded-xl p-4"
+                  >
+                    <p className="text-xs text-slate-400">{kpi.label}</p>
+                    <p className="font-mono-tabular text-2xl font-extrabold text-[#F5C518] mt-1">
+                      {kpi.value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              {/* Quick Actions */}
+              <div className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-3">
+                <h2 className="font-display text-xl font-bold text-white">Quick Actions</h2>
+                <div className="flex flex-wrap gap-2.5">
+                  {navItems
+                    .filter((i) => i.key !== 'overview')
+                    .map((item) => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => setTab(item.key)}
+                        className="min-h-[42px] px-4 rounded-xl bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-xs sm:text-sm font-semibold"
+                      >
+                        Manage {item.label}
+                      </button>
+                    ))}
+                </div>
+              </div>
+
+              {/* Recent Admin Activities */}
+              <div className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-3">
+                <h2 className="font-display text-xl font-bold text-white">
+                  Recent Administrative Activities
+                </h2>
+                <div className="divide-y divide-[#172D52]">
+                  {overview.recentLogs.slice(0, 8).map((log) => (
+                    <div key={log.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs">
+                      <span className="text-white font-medium">{log.summary}</span>
+                      <span className="text-slate-400 shrink-0">
+                        {log.actorEmail} · {log.actorRole}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'teams' && (
+            <AdminTeamsTab
+              teams={adminTeams}
+              venues={overview?.venues ?? []}
+              seasons={adminSeasons}
+              activeSeasonId={selectedSeasonId}
+              roleName={profile.roleName}
+              onRefresh={loadAdminWorkspace}
+            />
+          )}
+
+          {tab === 'players' && (
+            <AdminPlayersTab
+              players={adminPlayers}
+              teams={adminTeams}
+              seasons={adminSeasons}
+              activeSeasonId={selectedSeasonId}
+              roleName={profile.roleName}
+              onRefresh={loadAdminWorkspace}
+            />
+          )}
+
+          {tab === 'fixtures' && (
+            <AdminFixturesTab
+              fixtures={adminFixtures}
+              teams={adminTeams}
+              venues={overview?.venues ?? []}
+              seasons={adminSeasons}
+              selectedSeasonId={selectedSeasonId}
+              onSelectSeason={(id) => setSelectedSeasonId(id)}
+              onRefresh={loadAdminWorkspace}
+            />
+          )}
+
+          {tab === 'results' && (
+            <AdminResultsTab
+              fixtures={adminFixtures}
+              playersByTeam={playersByTeam}
+              seasons={adminSeasons}
+              selectedSeasonId={selectedSeasonId}
+              onSelectSeason={(id) => setSelectedSeasonId(id)}
+              onRefresh={loadAdminWorkspace}
+            />
+          )}
+
+          {tab === 'seasons' && (
+            <AdminSeasonsTab
+              seasons={adminSeasons}
+              teams={adminTeams}
+              venues={overview?.venues ?? []}
+              roleName={profile.roleName}
+              onRefresh={loadAdminWorkspace}
+            />
+          )}
+
+          {tab === 'news' && (
+            <AdminNewsTab
+              news={adminNews}
+              seasons={adminSeasons}
+              activeSeasonId={selectedSeasonId}
+              onRefresh={loadAdminWorkspace}
+            />
+          )}
+
+          {tab === 'branding' && (
+            <AdminBrandingTab
+              entry={siteConfigs.branding}
+              onRefresh={loadAdminWorkspace}
+            />
+          )}
+
+          {tab === 'hero' && (
+            <AdminHeroTab
+              entry={siteConfigs.hero}
+              branding={activeBranding}
+              content={activeContent}
+              onRefresh={loadAdminWorkspace}
+            />
+          )}
+
+          {tab === 'content' && (
+            <AdminContentTab
+              entry={siteConfigs.content}
+              teams={overview?.teams ?? adminTeams}
+              onRefresh={loadAdminWorkspace}
+            />
+          )}
+
+          {tab === 'media' && (
+            <AdminMediaTab
+              assets={adminMedia.assets}
+              totalBytes={adminMedia.totalBytes}
+              quotaBytes={adminMedia.quotaBytes}
+              roleName={profile.roleName}
+              onRefresh={loadAdminWorkspace}
+            />
+          )}
+
+          {tab === 'accounts' && (
+            <AdminAccountsTab
+              users={adminUsers}
+              teams={adminTeams}
+              logs={adminLogs}
+              currentUserRole={profile.roleName}
+              onRefresh={loadAdminWorkspace}
+            />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
