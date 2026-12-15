@@ -82,9 +82,24 @@ export function AnimatedHero({
 
   const slideshow = hero.slideshow;
   const enabledSlides: HeroSlideItem[] = useMemo(() => {
-    const configured = (slideshow?.slides || []).filter((s) => s.enabled && s.imageUrl);
-    if (configured.length > 0) return configured;
-    return hero.backgroundType === 'slideshow' && !slideshow?.slides?.length ? DEFAULT_HERO_SLIDES : [];
+    const rawList = (slideshow?.slides || []).filter((s) => s.enabled && s.imageUrl);
+    const list =
+      rawList.length > 0
+        ? rawList
+        : hero.backgroundType === 'slideshow' && !slideshow?.slides?.length
+          ? DEFAULT_HERO_SLIDES
+          : [];
+    const seen = new Set<string>();
+    return list.map((item, idx) => {
+      const base = (item.id || `slide-${idx + 1}`).trim() || `slide-${idx + 1}`;
+      let id = base;
+      let counter = 2;
+      while (seen.has(id)) {
+        id = `${base}-${counter++}`;
+      }
+      seen.add(id);
+      return id === item.id ? item : { ...item, id };
+    });
   }, [hero.backgroundType, slideshow?.slides]);
 
   const forceStaticFallback = isSaveData || (hero.useStaticOnMobile && isMobileViewport);
@@ -206,6 +221,7 @@ export function AnimatedHero({
     '--ball-duration': ballDuration,
     '--particle-duration': particleDuration,
     '--slide-fade-ms': `${transitionDurationMs}ms`,
+    '--slide-zoom-ms': `${intervalMs}ms`,
   } as CSSProperties;
 
   const accentColor = branding.accentColor || '#1D6FF2';
@@ -216,8 +232,13 @@ export function AnimatedHero({
   const currentSlide = enabledSlides[safeActiveIndex];
   const previousSlide = safePrevIndex !== null ? enabledSlides[safePrevIndex] : undefined;
 
-  const incomingTransitionClass =
-    !reducedMotion && safePrevIndex !== null ? `animate-slide-${transitionEffect}` : '';
+  const incomingTransitionClass = !reducedMotion
+    ? hero.effects.cinematicZoom
+      ? 'animate-slide-full-zoom'
+      : safePrevIndex !== null
+        ? `animate-slide-${transitionEffect}`
+        : ''
+    : '';
 
   return (
     <section
@@ -233,13 +254,23 @@ export function AnimatedHero({
       >
         {isSlideshowMode ? (
           <>
+            {currentSlide && (
+              <img
+                key={`bg-${currentSlide.id}-${safeActiveIndex}`}
+                src={resolveSlideSrc(currentSlide)}
+                alt=""
+                aria-hidden="true"
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 z-0 w-full h-full object-cover scale-110 blur-xl opacity-45"
+              />
+            )}
             {previousSlide && (
               <img
                 key={`prev-${previousSlide.id}-${safePrevIndex}`}
                 src={resolveSlideSrc(previousSlide)}
                 alt={previousSlide.title || 'ITEX League football action'}
                 referrerPolicy="no-referrer"
-                className="absolute inset-0 z-[1] w-full h-full object-cover"
+                className="absolute inset-0 z-[1] w-full h-full object-contain"
               />
             )}
             {currentSlide && (
@@ -257,9 +288,7 @@ export function AnimatedHero({
                     setFailedUrls((prev) => ({ ...prev, [badUrl]: true }));
                   }
                 }}
-                className={`absolute inset-0 z-[2] w-full h-full object-cover ${incomingTransitionClass} ${
-                  animationsAllowed && hero.effects.cinematicZoom ? 'animate-itex-zoom' : ''
-                }`}
+                className={`absolute inset-0 z-[2] w-full h-full object-contain ${incomingTransitionClass}`}
               />
             )}
           </>
@@ -472,7 +501,7 @@ export function AnimatedHero({
                   const isActive = idx === safeActiveIndex;
                   return (
                     <button
-                      key={slide.id}
+                      key={`${slide.id}-${idx}`}
                       type="button"
                       role="tab"
                       aria-selected={isActive}

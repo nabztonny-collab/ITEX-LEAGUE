@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   adminActivityLogs,
@@ -154,6 +154,7 @@ export async function ensureInitialData() {
         .from(seasons);
 
       if ((existingSeasons[0]?.count ?? 0) > 0) {
+        await ensureRichMatchDetails();
         seedCompleted = true;
         return;
       }
@@ -853,6 +854,7 @@ export async function ensureInitialData() {
         });
       });
 
+      await ensureRichMatchDetails();
       seedCompleted = true;
     } finally {
       seedPromise = null;
@@ -862,4 +864,576 @@ export async function ensureInitialData() {
   return seedPromise;
 }
 
-void eq;
+function buildLineupSheet(
+  dbPlayers: Array<typeof players.$inferSelect>,
+  shortCode: string,
+  fallbackNames: string[]
+) {
+  const starters: Array<{
+    playerId?: number | null;
+    name: string;
+    shirtNumber: number | null;
+    position: string;
+    isCaptain?: boolean;
+  }> = [];
+  const subs: Array<{
+    playerId?: number | null;
+    name: string;
+    shirtNumber: number | null;
+    position: string;
+  }> = [];
+
+  const positions = ['GK', 'DEF', 'DEF', 'DEF', 'DEF', 'MID', 'MID', 'MID', 'FWD', 'FWD', 'FWD'];
+  const subPositions = ['GK', 'DEF', 'MID', 'MID', 'FWD'];
+
+  for (let i = 0; i < 11; i++) {
+    const p = dbPlayers[i];
+    if (p) {
+      starters.push({
+        playerId: p.id,
+        name: p.fullName,
+        shirtNumber: p.shirtNumber ?? i + 1,
+        position: p.position || positions[i],
+        isCaptain: i === 1 || i === 0,
+      });
+    } else {
+      starters.push({
+        playerId: null,
+        name: fallbackNames[i] || `${shortCode} Starter ${i + 1}`,
+        shirtNumber: i === 0 ? 1 : i + 2,
+        position: positions[i],
+        isCaptain: i === 3,
+      });
+    }
+  }
+
+  for (let i = 0; i < 5; i++) {
+    const p = dbPlayers[11 + i];
+    if (p) {
+      subs.push({
+        playerId: p.id,
+        name: p.fullName,
+        shirtNumber: p.shirtNumber ?? 12 + i,
+        position: p.position || subPositions[i],
+      });
+    } else {
+      subs.push({
+        playerId: null,
+        name: fallbackNames[11 + i] || `${shortCode} Sub ${i + 1}`,
+        shirtNumber: 12 + i,
+        position: subPositions[i],
+      });
+    }
+  }
+
+  // Ensure exactly one captain
+  let hasCaptain = false;
+  for (const s of starters) {
+    if (s.isCaptain && !hasCaptain) {
+      hasCaptain = true;
+    } else {
+      s.isCaptain = false;
+    }
+  }
+  return { starters, subs };
+}
+
+async function ensureRichMatchDetails() {
+  try {
+    const [season2026] = await db
+      .select()
+      .from(seasons)
+      .where(eq(seasons.slug, 'season-2026'))
+      .limit(1);
+    if (!season2026) return;
+
+    const allTeams = await db.select().from(teams);
+    const teamById = new Map(allTeams.map((t) => [t.id, t]));
+    const teamByName = new Map(allTeams.map((t) => [t.name, t]));
+    const allPlayers = await db.select().from(players);
+    const playersByTeam = new Map<number, Array<typeof players.$inferSelect>>();
+    for (const p of allPlayers) {
+      const list = playersByTeam.get(p.teamId) || [];
+      list.push(p);
+      playersByTeam.set(p.teamId, list);
+    }
+
+    const s26Fixtures = await db
+      .select()
+      .from(fixtures)
+      .where(eq(fixtures.seasonId, season2026.id));
+
+    const existingResults = await db.select().from(matchResults);
+    const resultByFixture = new Map(existingResults.map((r) => [r.fixtureId, r]));
+    const existingEvents = await db.select().from(matchEvents);
+    const eventsByFixture = new Map<number, Array<typeof matchEvents.$inferSelect>>();
+    for (const ev of existingEvents) {
+      const list = eventsByFixture.get(ev.fixtureId) || [];
+      list.push(ev);
+      eventsByFixture.set(ev.fixtureId, list);
+    }
+
+    const fallbackPool: Record<string, string[]> = {
+      PWR: [
+        'J. Kalyango', 'M. Byamugisha', 'D. Ocen', 'Isaac Rutahigwa', 'P. Nkosi',
+        'E. Kaggwa', 'S. Okumu', 'B. Mwesigwa', 'Geoffrey Atwine', 'T. Alinaitwe', 'R. Tumwesigye',
+        'A. Bagonza', 'D. Ssekandi', 'K. Mugabi', 'G. Otim', 'L. Kigozi',
+      ],
+      NABZ: [
+        'Joel Kizza', 'R. Ssebaggala', 'Ronald Wasswa', 'P. Kawuki', 'M. Kalule',
+        'Samuel Lubega', 'Patrick Muwonge', 'B. Nsubuga', 'Ivan Ssemakula', 'J. Mukasa', 'H. Kasirye',
+        'F. Bogere', 'S. Kintu', 'D. Kyeyune', 'A. Matovu', 'C. Kiwanuka',
+      ],
+      MUST: [
+        'S. Mugabi', 'A. Kankunda', 'Kenneth Bwire', 'R. Nuwamanya', 'T. Rukundo',
+        'Denis Tendo', 'Emmanuel Ochieng', 'I. Tugume', 'Brian Okello', 'J. Twinomujuni', 'P. Birungi',
+        'D. Ayebare', 'M. Natukunda', 'L. Musinguzi', 'E. Tumuhairwe', 'C. Asiimwe',
+      ],
+    };
+
+    // 1) If no match is currently live in Season 2026, promote an unplayed MW6 scheduled fixture
+    //    (matching Power FC vs NABZ FC or fallback MW6 fixture such as SC ABAREMBEKYI vs ENTURI FC)
+    const hasExistingLive = s26Fixtures.some((fx) => fx.status === 'live');
+    if (!hasExistingLive) {
+      const powerTeam = teamByName.get('Power FC');
+      const nabzTeam = teamByName.get('NABZ FC');
+      const scheduledMw6 = s26Fixtures
+        .filter((fx) => fx.matchweek === 6 && fx.status === 'scheduled' && !resultByFixture.has(fx.id))
+        .sort((a, b) => a.id - b.id);
+
+      const targetLive =
+        (powerTeam && nabzTeam
+          ? scheduledMw6.find((fx) => fx.homeTeamId === powerTeam.id && fx.awayTeamId === nabzTeam.id)
+          : undefined) ||
+        scheduledMw6[scheduledMw6.length - 1] ||
+        scheduledMw6[0];
+
+      if (targetLive) {
+        const hTeam = teamById.get(targetLive.homeTeamId);
+        const aTeam = teamById.get(targetLive.awayTeamId);
+        if (hTeam && aTeam) {
+          const hPlayers = playersByTeam.get(hTeam.id) || [];
+          const aPlayers = playersByTeam.get(aTeam.id) || [];
+          const hLineup = buildLineupSheet(
+            hPlayers,
+            hTeam.shortName,
+            fallbackPool[hTeam.shortName] || fallbackPool.PWR
+          );
+          const aLineup = buildLineupSheet(
+            aPlayers,
+            aTeam.shortName,
+            fallbackPool[aTeam.shortName] || fallbackPool.NABZ
+          );
+
+          const awayPenTaker =
+            aPlayers.find((p) => p.position === 'FWD') || aPlayers[8] || null;
+          const awayScorer2 =
+            aPlayers.find((p) => p.id !== awayPenTaker?.id && p.position !== 'GK') || aPlayers[6] || null;
+          const awayAssist2 =
+            aPlayers.find((p) => p.id !== awayPenTaker?.id && p.id !== awayScorer2?.id && p.position === 'MID') ||
+            aPlayers[5] ||
+            null;
+          const awayCardPlayer =
+            aPlayers.find((p) => p.position === 'DEF') || aPlayers[2] || null;
+
+          const homeScorer =
+            hPlayers.find((p) => p.position === 'FWD') || hPlayers[8] || null;
+          const homeCardPlayer =
+            hPlayers.find((p) => p.position === 'DEF') || hPlayers[3] || null;
+
+          const awayPenName = awayPenTaker?.fullName || aLineup.starters[8]?.name || `${aTeam.shortName} Forward`;
+          const awayScorer2Name = awayScorer2?.fullName || aLineup.starters[6]?.name || `${aTeam.shortName} Midfielder`;
+          const awayAssist2Name = awayAssist2?.fullName || aLineup.starters[5]?.name || `${aTeam.shortName} Playmaker`;
+          const awayCardName = awayCardPlayer?.fullName || aLineup.starters[2]?.name || `${aTeam.shortName} Defender`;
+
+          const homeScorerName = homeScorer?.fullName || hLineup.starters[8]?.name || `${hTeam.shortName} Forward`;
+          const homeCardName = homeCardPlayer?.fullName || hLineup.starters[3]?.name || `${hTeam.shortName} Defender`;
+          const homeSubIn = hLineup.subs[1]?.name || `${hTeam.shortName} Sub 1`;
+          const homeSubOut = hLineup.starters[5]?.name || `${hTeam.shortName} Midfielder`;
+          const homeSub2In = hLineup.subs[3]?.name || `${hTeam.shortName} Sub 2`;
+          const homeSub2Out = hLineup.starters[9]?.name || `${hTeam.shortName} Attacker`;
+          const awaySubIn = aLineup.subs[2]?.name || `${aTeam.shortName} Sub 1`;
+          const awaySubOut = awayAssist2Name;
+
+          const liveStats = {
+            possessionHome: 44,
+            possessionAway: 56,
+            shotsHome: 8,
+            shotsAway: 14,
+            shotsOnTargetHome: 3,
+            shotsOnTargetAway: 7,
+            cornersHome: 4,
+            cornersAway: 6,
+            foulsHome: 11,
+            foulsAway: 8,
+            offsidesHome: 2,
+            offsidesAway: 1,
+            savesHome: 5,
+            savesAway: 2,
+            passesHome: 274,
+            passesAway: 368,
+          };
+
+          const liveLineups = {
+            homeFormation: '4-4-2',
+            awayFormation: '4-3-3',
+            homeManager: hTeam.managerName || 'Head Coach',
+            awayManager: aTeam.managerName || 'Head Coach',
+            homeStarting: hLineup.starters,
+            homeSubs: hLineup.subs,
+            awayStarting: aLineup.starters,
+            awaySubs: aLineup.subs,
+          };
+
+          const liveCommentary = [
+            {
+              id: 'l1',
+              minute: 1,
+              type: 'kickoff',
+              text: `Kick-off! ${hTeam.name} get us underway under floodlights against ${aTeam.name}.`,
+            },
+            {
+              id: 'l2',
+              minute: 11,
+              type: 'goal',
+              text: `GOAL! ${awayPenName} steps up and drills the penalty low into the bottom-right corner. ${hTeam.name} 0-1 ${aTeam.name}.`,
+            },
+            {
+              id: 'l3',
+              minute: 24,
+              type: 'card',
+              text: `Yellow card shown to ${homeCardName} (${hTeam.name}) after a tactical pull-back on the touchline.`,
+            },
+            {
+              id: 'l4',
+              minute: 39,
+              type: 'save',
+              text: `Big save! The ${aTeam.shortName} goalkeeper dives full stretch to tip ${homeScorerName}'s curling effort around the post.`,
+            },
+            {
+              id: 'l5',
+              minute: 45,
+              type: 'halftime',
+              text: `Half-time whistle: ${hTeam.name} 0 - 1 ${aTeam.name} after a fierce opening 45 minutes.`,
+            },
+            {
+              id: 'l6',
+              minute: 46,
+              type: 'sub',
+              text: `${hTeam.name} make a half-time switch: ${homeSubIn} replaces ${homeSubOut} in midfield.`,
+            },
+            {
+              id: 'l7',
+              minute: 53,
+              type: 'goal',
+              text: `GOAL! ${homeScorerName} fires home inside the six-yard box from ${homeSubIn}'s cutback! ${hTeam.name} 1-1 ${aTeam.name}.`,
+            },
+            {
+              id: 'l8',
+              minute: 61,
+              type: 'goal',
+              text: `GOAL! ${awayScorer2Name} restores ${aTeam.name}'s lead with a sweeping 20-yard strike off ${awayAssist2Name}'s layoff!`,
+            },
+            {
+              id: 'l9',
+              minute: 66,
+              type: 'sub',
+              text: `Fresh legs for ${aTeam.name} as ${awaySubIn} replaces ${awaySubOut}.`,
+            },
+          ];
+
+          await db.transaction(async (tx) => {
+            await tx
+              .update(fixtures)
+              .set({
+                status: 'live',
+                liveMinute: 68,
+                liveBaseMinute: 68,
+                liveClockStartedAt: new Date(),
+                livePeriod: '2nd Half',
+                homeScore: 1,
+                awayScore: 2,
+                updatedAt: new Date(),
+              })
+              .where(eq(fixtures.id, targetLive.id));
+
+            await tx.insert(matchResults).values({
+              fixtureId: targetLive.id,
+              homeGoals: 1,
+              awayGoals: 2,
+              halfTimeHome: 0,
+              halfTimeAway: 1,
+              attendance: 6850,
+              referee: 'F. Ssenyonga',
+              matchReport: `Live Matchday 6 clash between ${hTeam.name} and ${aTeam.name}.`,
+              statsJson: JSON.stringify(liveStats),
+              lineupsJson: JSON.stringify(liveLineups),
+              commentaryJson: JSON.stringify(liveCommentary),
+              status: 'draft',
+            });
+
+            await tx.insert(matchEvents).values([
+              {
+                fixtureId: targetLive.id,
+                teamId: aTeam.id,
+                playerId: awayPenTaker?.id ?? null,
+                playerName: awayPenName,
+                assistPlayerName: '',
+                eventType: 'penalty_goal',
+                minute: 11,
+              },
+              {
+                fixtureId: targetLive.id,
+                teamId: hTeam.id,
+                playerId: homeCardPlayer?.id ?? null,
+                playerName: homeCardName,
+                assistPlayerName: '',
+                eventType: 'yellow_card',
+                minute: 24,
+              },
+              {
+                fixtureId: targetLive.id,
+                teamId: aTeam.id,
+                playerId: awayCardPlayer?.id ?? null,
+                playerName: awayCardName,
+                assistPlayerName: '',
+                eventType: 'yellow_card',
+                minute: 35,
+              },
+              {
+                fixtureId: targetLive.id,
+                teamId: hTeam.id,
+                playerId: null,
+                playerName: homeSubIn,
+                assistPlayerName: homeSubOut,
+                eventType: 'substitution',
+                minute: 46,
+              },
+              {
+                fixtureId: targetLive.id,
+                teamId: hTeam.id,
+                playerId: homeScorer?.id ?? null,
+                playerName: homeScorerName,
+                assistPlayerName: homeSubIn,
+                eventType: 'goal',
+                minute: 53,
+              },
+              {
+                fixtureId: targetLive.id,
+                teamId: aTeam.id,
+                playerId: awayScorer2?.id ?? null,
+                playerName: awayScorer2Name,
+                assistPlayerId: awayAssist2?.id ?? null,
+                assistPlayerName: awayAssist2Name,
+                eventType: 'goal',
+                minute: 61,
+              },
+              {
+                fixtureId: targetLive.id,
+                teamId: hTeam.id,
+                playerId: null,
+                playerName: hLineup.starters[1]?.name || `${hTeam.shortName} Full-Back`,
+                assistPlayerName: '',
+                eventType: 'yellow_card',
+                minute: 65,
+              },
+              {
+                fixtureId: targetLive.id,
+                teamId: aTeam.id,
+                playerId: null,
+                playerName: awaySubIn,
+                assistPlayerName: awaySubOut,
+                eventType: 'substitution',
+                minute: 66,
+              },
+              {
+                fixtureId: targetLive.id,
+                teamId: hTeam.id,
+                playerId: null,
+                playerName: homeSub2In,
+                assistPlayerName: homeSub2Out,
+                eventType: 'substitution',
+                minute: 67,
+              },
+            ]);
+          });
+        }
+      }
+    } else {
+      // Backfill running clock timestamp on any existing live match in play
+      for (const fx of s26Fixtures) {
+        if (
+          fx.status === 'live' &&
+          !fx.liveClockStartedAt &&
+          fx.livePeriod !== 'Half Time' &&
+          fx.livePeriod !== 'Full Time'
+        ) {
+          await db
+            .update(fixtures)
+            .set({
+              liveBaseMinute: fx.liveBaseMinute ?? fx.liveMinute ?? 1,
+              liveClockStartedAt: new Date(),
+            })
+            .where(eq(fixtures.id, fx.id));
+        }
+      }
+    }
+
+    // 2) Enrich any completed Season 2026 fixtures whose stats/lineups/HT breakdown are missing
+    for (const fx of s26Fixtures) {
+      if (fx.status !== 'full_time') continue;
+      const resRow = resultByFixture.get(fx.id);
+      if (!resRow) continue;
+
+      const needsDetails =
+        !resRow.statsJson || resRow.statsJson === '{}' || !resRow.lineupsJson || resRow.lineupsJson === '{}';
+      if (!needsDetails) continue;
+
+      const fxEvents = eventsByFixture.get(fx.id) || [];
+      const hTeam = teamById.get(fx.homeTeamId);
+      const aTeam = teamById.get(fx.awayTeamId);
+      if (!hTeam || !aTeam) continue;
+
+      // Compute accurate 1st-half scores from actual goal events (minute <= 45)
+      let calcHtH = 0;
+      let calcHtA = 0;
+      for (const ev of fxEvents) {
+        if (ev.minute <= 45 && ['goal', 'penalty_goal', 'own_goal'].includes(ev.eventType)) {
+          const isHome = ev.teamId === fx.homeTeamId;
+          if (ev.eventType === 'own_goal') {
+            if (isHome) calcHtA += 1;
+            else calcHtH += 1;
+          } else {
+            if (isHome) calcHtH += 1;
+            else calcHtA += 1;
+          }
+        }
+      }
+
+      const hPlayers = playersByTeam.get(hTeam.id) || [];
+      const aPlayers = playersByTeam.get(aTeam.id) || [];
+      const hLineup = buildLineupSheet(
+        hPlayers,
+        hTeam.shortName,
+        fallbackPool[hTeam.shortName] || []
+      );
+      const aLineup = buildLineupSheet(
+        aPlayers,
+        aTeam.shortName,
+        fallbackPool[aTeam.shortName] || []
+      );
+
+      const hPos = 48 + ((fx.id * 7) % 13);
+      const richStats = {
+        possessionHome: hPos,
+        possessionAway: 100 - hPos,
+        shotsHome: 9 + (resRow.homeGoals * 3) + (fx.id % 4),
+        shotsAway: 7 + (resRow.awayGoals * 3) + ((fx.id + 1) % 4),
+        shotsOnTargetHome: Math.max(resRow.homeGoals + 1, 3 + (fx.id % 3)),
+        shotsOnTargetAway: Math.max(resRow.awayGoals + 1, 2 + ((fx.id + 2) % 3)),
+        cornersHome: 4 + (fx.id % 5),
+        cornersAway: 3 + ((fx.id + 2) % 5),
+        foulsHome: 9 + (fx.id % 4),
+        foulsAway: 10 + ((fx.id + 1) % 4),
+        offsidesHome: 1 + (fx.id % 3),
+        offsidesAway: 1 + ((fx.id + 1) % 3),
+        savesHome: Math.max(1, 2 + (fx.id % 4)),
+        savesAway: Math.max(1, 2 + ((fx.id + 2) % 4)),
+        passesHome: 310 + ((fx.id * 23) % 90),
+        passesAway: 295 + ((fx.id * 19) % 85),
+      };
+
+      const richLineups = {
+        homeFormation: '4-3-3',
+        awayFormation: '4-2-3-1',
+        homeManager: hTeam.managerName || 'Head Coach',
+        awayManager: aTeam.managerName || 'Head Coach',
+        homeStarting: hLineup.starters,
+        homeSubs: hLineup.subs,
+        awayStarting: aLineup.starters,
+        awaySubs: aLineup.subs,
+      };
+
+      const commentaryItems: Array<{ id: string; minute: number; type: string; text: string }> = [
+        {
+          id: `fx-${fx.id}-ko`,
+          minute: 1,
+          type: 'kickoff',
+          text: `Kick-off! ${hTeam.name} vs ${aTeam.name} underway in Matchweek ${fx.matchweek}.`,
+        },
+        ...fxEvents
+          .filter((ev) => ['goal', 'penalty_goal', 'own_goal', 'yellow_card', 'red_card'].includes(ev.eventType))
+          .map((ev, i) => ({
+            id: `fx-${fx.id}-ev-${i}`,
+            minute: ev.minute,
+            type: ev.eventType.includes('card') ? 'card' : 'goal',
+            text: ev.eventType.includes('card')
+              ? `${ev.playerName} receives a ${ev.eventType === 'red_card' ? 'red' : 'yellow'} card.`
+              : `GOAL! ${ev.playerName} scores in the ${ev.minute}th minute!`,
+          })),
+        {
+          id: `fx-${fx.id}-ht`,
+          minute: 45,
+          type: 'halftime',
+          text: `Half-time score: ${hTeam.shortName} ${calcHtH} - ${calcHtA} ${aTeam.shortName}.`,
+        },
+        {
+          id: `fx-${fx.id}-ft`,
+          minute: 90,
+          type: 'fulltime',
+          text: `Full-time whistle! Final score: ${hTeam.name} ${resRow.homeGoals} - ${resRow.awayGoals} ${aTeam.name}.`,
+        },
+      ];
+
+      await db
+        .update(matchResults)
+        .set({
+          halfTimeHome: calcHtH,
+          halfTimeAway: calcHtA,
+          statsJson: JSON.stringify(richStats),
+          lineupsJson: JSON.stringify(richLineups),
+          commentaryJson: JSON.stringify(commentaryItems),
+        })
+        .where(eq(matchResults.id, resRow.id));
+
+      // Add 2nd-half substitutions if none exist yet (keeps goals/standings untouched)
+      const hasSubs = fxEvents.some((e) => e.eventType === 'substitution');
+      if (!hasSubs) {
+        const subRows = [
+          {
+            fixtureId: fx.id,
+            teamId: hTeam.id,
+            playerId: null,
+            playerName: hLineup.subs[1]?.name || `${hTeam.shortName} Sub 1`,
+            assistPlayerName: hLineup.starters[6]?.name || `${hTeam.shortName} Midfielder`,
+            eventType: 'substitution',
+            minute: 62,
+          },
+          {
+            fixtureId: fx.id,
+            teamId: aTeam.id,
+            playerId: null,
+            playerName: aLineup.subs[2]?.name || `${aTeam.shortName} Sub 1`,
+            assistPlayerName: aLineup.starters[7]?.name || `${aTeam.shortName} Midfielder`,
+            eventType: 'substitution',
+            minute: 71,
+          },
+          {
+            fixtureId: fx.id,
+            teamId: hTeam.id,
+            playerId: null,
+            playerName: hLineup.subs[3]?.name || `${hTeam.shortName} Sub 2`,
+            assistPlayerName: hLineup.starters[9]?.name || `${hTeam.shortName} Forward`,
+            eventType: 'substitution',
+            minute: 80,
+          },
+        ];
+        await db.insert(matchEvents).values(subRows);
+      }
+    }
+  } catch (err) {
+    console.error('Rich match details upgrade error (non-fatal):', err);
+  }
+}
+
+void and;

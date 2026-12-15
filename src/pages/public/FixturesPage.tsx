@@ -3,6 +3,7 @@ import { Calendar, Filter, MapPin, RotateCcw } from 'lucide-react';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
 import type { FixtureItem, Season, TeamDetail } from '../../types/league.ts';
 import { formatDateLong, statusLabel } from '../../utils/format.ts';
+import { formatLiveClockBadge, useLiveClockTick } from '../../utils/liveClock.ts';
 
 interface FixturesPageProps {
   seasons: Season[];
@@ -10,6 +11,7 @@ interface FixturesPageProps {
   onSelectSeason: (id: number) => void;
   onNavigate: (path: string) => void;
   syncVersion: number;
+  initialStatus?: string;
 }
 
 export function FixturesPage({
@@ -18,16 +20,22 @@ export function FixturesPage({
   onSelectSeason,
   onNavigate,
   syncVersion,
+  initialStatus = 'all',
 }: FixturesPageProps) {
   const [fixtures, setFixtures] = useState<FixtureItem[]>([]);
   const [teams, setTeams] = useState<TeamDetail[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  useLiveClockTick(fixtures.some((f) => f.status === 'live' && f.liveClockRunning));
 
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>(initialStatus);
   const [teamFilter, setTeamFilter] = useState<string>('');
   const [matchweekFilter, setMatchweekFilter] = useState<string>('');
   const [dateFilter, setDateFilter] = useState<string>('');
+
+  useEffect(() => {
+    setStatusFilter(initialStatus);
+  }, [initialStatus]);
 
   useEffect(() => {
     if (!selectedSeasonId) return;
@@ -231,13 +239,21 @@ export function FixturesPage({
                         <span
                           className={
                             isLive
-                              ? 'text-emerald-700 font-bold'
+                              ? 'text-emerald-700 font-bold inline-flex items-center gap-1'
                               : fx.status === 'cancelled' || fx.status === 'postponed'
                                 ? 'text-red-600 font-bold'
                                 : 'text-[#0D2B6B]'
                           }
                         >
-                          {statusLabel(fx.status)}
+                          {isLive ? (
+                            <>
+                              <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
+                              LIVE {formatLiveClockBadge(fx)}
+                              {fx.livePeriod && fx.livePeriod !== 'Half Time' ? ` · ${fx.livePeriod}` : ''}
+                            </>
+                          ) : (
+                            statusLabel(fx.status)
+                          )}
                         </span>
                       </div>
 

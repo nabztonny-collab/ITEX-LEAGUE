@@ -1,27 +1,32 @@
 import { useState, type FormEvent } from 'react';
-import { CalendarPlus, RefreshCw, Wand2 } from 'lucide-react';
+import { CalendarPlus, Pause, Play, Radio, RefreshCw, Send, Trash2, Wand2 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
-import type { FixtureItem, Season, TeamDetail, Venue } from '../../types/league.ts';
+import type { FixtureItem, PlayerItem, Season, TeamDetail, Venue } from '../../types/league.ts';
 import { formatDateShort, statusLabel } from '../../utils/format.ts';
+import { formatLiveClockBadge, getDisplayLiveMinute, useLiveClockTick } from '../../utils/liveClock.ts';
 
 interface AdminFixturesTabProps {
   fixtures: FixtureItem[];
+  playersByTeam: Map<number, PlayerItem[]>;
   teams: TeamDetail[];
   venues: Venue[];
   seasons: Season[];
   selectedSeasonId: number | null;
   onSelectSeason: (id: number) => void;
+  onOpenLiveMatch: (fixtureId: number) => void;
   onRefresh: () => void;
 }
 
 export function AdminFixturesTab({
   fixtures,
+  playersByTeam,
   teams,
   venues,
   seasons,
   selectedSeasonId,
   onSelectSeason,
+  onOpenLiveMatch,
   onRefresh,
 }: AdminFixturesTabProps) {
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -35,10 +40,25 @@ export function AdminFixturesTab({
   const [conflictWarning, setConflictWarning] = useState('');
   const [genStartDate, setGenStartDate] = useState('2027-01-10');
 
+  const [liveMinute, setLiveMinute] = useState('');
+  const [livePeriod, setLivePeriod] = useState('1st Half');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+
+  // Inline live match updater state inside Fixtures
+  const [inlineLiveId, setInlineLiveId] = useState<number | null>(null);
+  const [liveTeamId, setLiveTeamId] = useState<string>('');
+  const [liveEventType, setLiveEventType] = useState<string>('goal');
+  const [livePlayerId, setLivePlayerId] = useState<string>('');
+  const [livePlayerName, setLivePlayerName] = useState<string>('');
+  const [liveAssistName, setLiveAssistName] = useState<string>('');
+  const [liveCustomMin, setLiveCustomMin] = useState<string>('');
+  const [liveNote, setLiveNote] = useState<string>('');
+
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const activeTeams = teams.filter((t) => t.isActive);
+  useLiveClockTick(fixtures.some((f) => f.status === 'live' && f.liveClockRunning));
 
   const resetForm = () => {
     setEditingId(null);
@@ -46,6 +66,8 @@ export function AdminFixturesTab({
     setAwayTeamId('');
     setVenueId('');
     setStatus('scheduled');
+    setLiveMinute('');
+    setLivePeriod('1st Half');
     setConflictWarning('');
   };
 
@@ -58,6 +80,8 @@ export function AdminFixturesTab({
     setMatchDate(fx.matchDate);
     setKickoffTime(fx.kickoffTime);
     setStatus(fx.status);
+    setLiveMinute(fx.liveMinute !== null && fx.liveMinute !== undefined ? String(fx.liveMinute) : '');
+    setLivePeriod(fx.livePeriod || '1st Half');
     setConflictWarning('');
     setFeedback(null);
   };
@@ -82,6 +106,8 @@ export function AdminFixturesTab({
         matchDate,
         kickoffTime,
         status,
+        liveMinute: status === 'live' && liveMinute !== '' ? Number(liveMinute) : null,
+        livePeriod: status === 'live' ? livePeriod : '',
         ignoreConflictWarning,
       };
 
@@ -121,11 +147,24 @@ export function AdminFixturesTab({
     setBusy(true);
     setFeedback(null);
     try {
-      const payload: Record<string, unknown> = { status: nextStatus };
-      if (nextStatus === 'live' && fx.homeScore === null) {
-        payload.homeScore = 0;
-        payload.awayScore = 0;
+      if (nextStatus === 'live') {
+        const res = await authFetch(`/api/admin/matches/${fx.id}/live-action`, {
+          method: 'POST',
+          body: JSON.stringify({ actionType: 'kickoff' }),
+        });
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.error || 'Failed to start live match.');
+        setInlineLiveId(fx.id);
+        setLiveTeamId(String(fx.homeTeamId));
+        setFeedback({
+          type: 'ok',
+          text: `${fx.homeTeam?.shortName} vs ${fx.awayTeam?.shortName} is now LIVE — automatic minute clock running from 1'.`,
+        });
+        onRefresh();
+        return;
       }
+
+      const payload: Record<string, unknown> = { status: nextStatus };
       const res = await authFetch(`/api/admin/fixtures/${fx.id}`, {
         method: 'PATCH',
         body: JSON.stringify(payload),
@@ -136,6 +175,78 @@ export function AdminFixturesTab({
       onRefresh();
     } catch (err: unknown) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Update failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleInlineLive = (fx: FixtureItem) => {
+    if (inlineLiveId === fx.id) {
+      setInlineLiveId(null);
+      return;
+    }
+    setInlineLiveId(fx.id);
+    setLiveTeamId(String(fx.homeTeamId));
+    setLivePlayerId('');
+    setLivePlayerName('');
+    setLiveAssistName('');
+    setLiveCustomMin('');
+    setLiveNote('');
+  };
+
+  const submitFixtureLiveAction = async (
+    fx: FixtureItem,
+    actionType: 'kickoff' | 'halftime' | 'second_half' | 'pause' | 'resume' | 'quick_event',
+    extra?: Record<string, unknown>
+  ) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/admin/matches/${fx.id}/live-action`, {
+        method: 'POST',
+        body: JSON.stringify({ actionType, ...(extra || {}) }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Live update failed.');
+
+      if (actionType === 'quick_event') {
+        setLivePlayerId('');
+        setLivePlayerName('');
+        setLiveAssistName('');
+        setLiveCustomMin('');
+        setLiveNote('');
+      }
+      setFeedback({
+        type: 'ok',
+        text:
+          actionType === 'quick_event'
+            ? `Live update published (${body.nextHomeGoals}-${body.nextAwayGoals}, ${body.nextMinute}')!`
+            : `Match live status updated (${body.nextPeriod}, ${body.nextMinute}').`,
+      });
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Live update failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteFixture = async (fx: FixtureItem) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/admin/fixtures/${fx.id}`, { method: 'DELETE' });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Failed to delete fixture.');
+      setConfirmDeleteId(null);
+      if (editingId === fx.id) resetForm();
+      setFeedback({
+        type: 'ok',
+        text: `Deleted fixture ${fx.homeTeam?.shortName ?? ''} vs ${fx.awayTeam?.shortName ?? ''}.`,
+      });
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Delete failed.' });
     } finally {
       setBusy(false);
     }
@@ -330,6 +441,36 @@ export function AdminFixturesTab({
             )}
           </div>
 
+          {editingId && status === 'live' && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">Live Minute</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={130}
+                  value={liveMinute}
+                  onChange={(e) => setLiveMinute(e.target.value)}
+                  placeholder="68"
+                  className="w-full min-h-[42px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">Period</label>
+                <select
+                  value={livePeriod}
+                  onChange={(e) => setLivePeriod(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+                >
+                  <option value="1st Half">1st Half</option>
+                  <option value="Half Time">Half Time</option>
+                  <option value="2nd Half">2nd Half</option>
+                  <option value="Added Time">Added Time</option>
+                </select>
+              </div>
+            </div>
+          )}
+
           {conflictWarning && (
             <div className="p-3 rounded-xl bg-amber-950/70 border border-amber-500 text-amber-100 text-xs space-y-2">
               <p className="font-semibold">{conflictWarning}</p>
@@ -357,82 +498,311 @@ export function AdminFixturesTab({
           {fixtures.map((fx) => (
             <div
               key={fx.id}
-              className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-4 space-y-2.5"
             >
-              <div className="space-y-1.5 min-w-0">
-                <div className="flex items-center gap-2 text-xs text-slate-400">
-                  <span className="text-[#F5C518] font-bold">MW {fx.matchweek}</span>
-                  <span>·</span>
-                  <span>
-                    {formatDateShort(fx.matchDate)} {fx.kickoffTime}
-                  </span>
-                  <span>·</span>
-                  <span>{fx.venueName}</span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex items-center gap-2 text-xs text-slate-400">
+                    <span className="text-[#F5C518] font-bold">MW {fx.matchweek}</span>
+                    <span>·</span>
+                    <span>
+                      {formatDateShort(fx.matchDate)} {fx.kickoffTime}
+                    </span>
+                    <span>·</span>
+                    <span>{fx.venueName}</span>
+                  </div>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <TeamBadge
+                      name={fx.homeTeam?.name ?? 'Home'}
+                      shortName={fx.homeTeam?.shortName}
+                      badgeUrl={fx.homeTeam?.badgeUrl}
+                      primaryColor={fx.homeTeam?.primaryColor}
+                      secondaryColor={fx.homeTeam?.secondaryColor}
+                      size={26}
+                    />
+                    <span className="font-bold text-white text-sm">{fx.homeTeam?.name}</span>
+                    <span className="font-mono-tabular text-xs px-2 py-0.5 rounded bg-[#071428] text-[#F5C518] font-bold">
+                      {fx.status === 'full_time' || fx.status === 'live'
+                        ? `${fx.homeScore ?? 0} - ${fx.awayScore ?? 0}`
+                        : 'vs'}
+                    </span>
+                    <span className="font-bold text-white text-sm">{fx.awayTeam?.name}</span>
+                    <TeamBadge
+                      name={fx.awayTeam?.name ?? 'Away'}
+                      shortName={fx.awayTeam?.shortName}
+                      badgeUrl={fx.awayTeam?.badgeUrl}
+                      primaryColor={fx.awayTeam?.primaryColor}
+                      secondaryColor={fx.awayTeam?.secondaryColor}
+                      size={26}
+                    />
+                  </div>
                 </div>
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <TeamBadge
-                    name={fx.homeTeam?.name ?? 'Home'}
-                    shortName={fx.homeTeam?.shortName}
-                    badgeUrl={fx.homeTeam?.badgeUrl}
-                    primaryColor={fx.homeTeam?.primaryColor}
-                    secondaryColor={fx.homeTeam?.secondaryColor}
-                    size={26}
-                  />
-                  <span className="font-bold text-white text-sm">{fx.homeTeam?.name}</span>
-                  <span className="font-mono-tabular text-xs px-2 py-0.5 rounded bg-[#071428] text-[#F5C518] font-bold">
-                    {fx.status === 'full_time' || fx.status === 'live'
-                      ? `${fx.homeScore ?? 0} - ${fx.awayScore ?? 0}`
-                      : 'vs'}
+
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <span
+                    className={`text-xs font-semibold px-2 py-1 rounded font-mono-tabular ${
+                      fx.status === 'live'
+                        ? 'bg-[#16A34A] text-white'
+                        : 'bg-[#091833] text-slate-200'
+                    }`}
+                  >
+                    {fx.status === 'live' ? `LIVE ${formatLiveClockBadge(fx)}` : statusLabel(fx.status)}
                   </span>
-                  <span className="font-bold text-white text-sm">{fx.awayTeam?.name}</span>
-                  <TeamBadge
-                    name={fx.awayTeam?.name ?? 'Away'}
-                    shortName={fx.awayTeam?.shortName}
-                    badgeUrl={fx.awayTeam?.badgeUrl}
-                    primaryColor={fx.awayTeam?.primaryColor}
-                    secondaryColor={fx.awayTeam?.secondaryColor}
-                    size={26}
-                  />
+                  <button
+                    type="button"
+                    onClick={() => startEdit(fx)}
+                    className="min-h-[36px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D407A] text-white text-xs font-semibold"
+                  >
+                    Edit
+                  </button>
+                  {fx.status === 'live' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => toggleInlineLive(fx)}
+                        className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1"
+                      >
+                        <Radio className="w-3.5 h-3.5" />
+                        {inlineLiveId === fx.id ? 'Hide Live' : 'Live Update'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenLiveMatch(fx.id)}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-xs font-semibold"
+                      >
+                        Full Live Center
+                      </button>
+                    </>
+                  )}
+                  {fx.status === 'scheduled' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => quickStatusUpdate(fx, 'live')}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-[#16A34A] text-white text-xs font-semibold"
+                      >
+                        Go Live
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenLiveMatch(fx.id)}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-[#1D6FF2] text-white text-xs font-semibold"
+                      >
+                        Lineups / Live
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => quickStatusUpdate(fx, 'postponed')}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-amber-900/70 text-amber-100 text-xs font-semibold"
+                      >
+                        Postpone
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => quickStatusUpdate(fx, 'cancelled')}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-red-950/70 text-red-200 text-xs font-semibold"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      setConfirmDeleteId(confirmDeleteId === fx.id ? null : fx.id)
+                    }
+                    title="Delete fixture"
+                    className="min-h-[36px] px-2.5 rounded-lg bg-red-950/70 border border-red-800 text-red-200 hover:bg-red-900"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <span className="text-xs font-semibold px-2 py-1 rounded bg-[#091833] text-slate-200">
-                  {statusLabel(fx.status)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => startEdit(fx)}
-                  className="min-h-[36px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D407A] text-white text-xs font-semibold"
-                >
-                  Edit
-                </button>
-                {fx.status === 'scheduled' && (
-                  <>
+              {/* Inline Live Match Update Panel inside Fixtures */}
+              {inlineLiveId === fx.id && fx.status === 'live' && (
+                <div className="bg-[#091833] border border-emerald-700/70 rounded-xl p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
+                      <span className="text-xs font-bold text-white">
+                        Live Control · {formatLiveClockBadge(fx)} ({fx.livePeriod || 'In Play'})
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {fx.liveClockRunning ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void submitFixtureLiveAction(fx, 'pause')}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-amber-900/70 text-amber-100 text-[11px] font-semibold inline-flex items-center gap-1"
+                        >
+                          <Pause className="w-3 h-3" /> Pause
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void submitFixtureLiveAction(fx, 'resume')}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                        >
+                          <Play className="w-3 h-3" /> Resume
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void submitFixtureLiveAction(fx, 'halftime')}
+                        className="min-h-[32px] px-2.5 rounded-lg bg-[#15315E] text-white text-[11px] font-semibold"
+                      >
+                        Half Time
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void submitFixtureLiveAction(fx, 'second_half')}
+                        className="min-h-[32px] px-2.5 rounded-lg bg-[#1D6FF2] text-white text-[11px] font-semibold"
+                      >
+                        2nd Half (46&apos;)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <select
+                      value={liveTeamId || String(fx.homeTeamId)}
+                      onChange={(e) => {
+                        setLiveTeamId(e.target.value);
+                        setLivePlayerId('');
+                      }}
+                      className="sm:col-span-2 min-h-[36px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                    >
+                      <option value={fx.homeTeamId}>{fx.homeTeam?.shortName}</option>
+                      <option value={fx.awayTeamId}>{fx.awayTeam?.shortName}</option>
+                    </select>
+
+                    <select
+                      value={liveEventType}
+                      onChange={(e) => setLiveEventType(e.target.value)}
+                      className="sm:col-span-3 min-h-[36px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                    >
+                      <option value="goal">Goal (+1)</option>
+                      <option value="penalty_goal">Penalty Goal (+1)</option>
+                      <option value="penalty_missed">Penalty Missed (✕)</option>
+                      <option value="own_goal">Own Goal (+1 Opp)</option>
+                      <option value="yellow_card">Yellow Card</option>
+                      <option value="red_card">Red Card</option>
+                      <option value="substitution">Substitution</option>
+                      <option value="commentary">Commentary Note</option>
+                    </select>
+
+                    <input
+                      type="number"
+                      min={1}
+                      max={130}
+                      value={liveCustomMin}
+                      onChange={(e) => setLiveCustomMin(e.target.value)}
+                      placeholder={`${getDisplayLiveMinute(fx)}'`}
+                      className="sm:col-span-1 min-h-[36px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white font-mono-tabular text-center"
+                    />
+
+                    {liveEventType !== 'commentary' && (
+                      <>
+                        <select
+                          value={livePlayerId}
+                          onChange={(e) => {
+                            const pid = e.target.value;
+                            const roster = playersByTeam.get(Number(liveTeamId || fx.homeTeamId)) ?? [];
+                            const found = roster.find((p) => String(p.id) === pid);
+                            setLivePlayerId(pid);
+                            if (found) setLivePlayerName(found.fullName);
+                          }}
+                          className="sm:col-span-3 min-h-[36px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                        >
+                          <option value="">
+                            {liveEventType === 'substitution' ? 'Player On...' : 'Select Player...'}
+                          </option>
+                          {(playersByTeam.get(Number(liveTeamId || fx.homeTeamId)) ?? []).map((p) => (
+                            <option key={p.id} value={p.id}>
+                              #{p.shirtNumber ?? '-'} {p.fullName}
+                            </option>
+                          ))}
+                        </select>
+
+                        <input
+                          value={livePlayerName}
+                          onChange={(e) => setLivePlayerName(e.target.value)}
+                          placeholder={liveEventType === 'substitution' ? 'Player On (In)' : 'Player name'}
+                          className="sm:col-span-3 min-h-[36px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                        />
+
+                        <input
+                          value={liveAssistName}
+                          onChange={(e) => setLiveAssistName(e.target.value)}
+                          placeholder={liveEventType === 'substitution' ? 'Player Off (Out)' : 'Assist / note'}
+                          className="sm:col-span-5 min-h-[36px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                        />
+                      </>
+                    )}
+
+                    <input
+                      value={liveNote}
+                      onChange={(e) => setLiveNote(e.target.value)}
+                      placeholder="Optional live commentary note..."
+                      className={`${
+                        liveEventType === 'commentary' ? 'sm:col-span-6' : 'sm:col-span-4'
+                      } min-h-[36px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white`}
+                    />
+
                     <button
                       type="button"
-                      onClick={() => quickStatusUpdate(fx, 'live')}
-                      className="min-h-[36px] px-2.5 rounded-lg bg-[#16A34A] text-white text-xs font-semibold"
+                      disabled={busy}
+                      onClick={() =>
+                        void submitFixtureLiveAction(fx, 'quick_event', {
+                          teamId: Number(liveTeamId || fx.homeTeamId),
+                          eventType: liveEventType,
+                          playerId: livePlayerId ? Number(livePlayerId) : null,
+                          playerName: livePlayerName,
+                          assistPlayerName: liveAssistName,
+                          minute: liveCustomMin ? Number(liveCustomMin) : getDisplayLiveMinute(fx),
+                          commentaryText: liveNote,
+                        })
+                      }
+                      className="sm:col-span-3 min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1"
                     >
-                      Go Live
+                      <Send className="w-3.5 h-3.5" />
+                      Push Update
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {confirmDeleteId === fx.id && (
+                <div className="bg-red-950/60 border border-red-700 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-red-100">
+                    Delete fixture <strong>{fx.homeTeam?.shortName} vs {fx.awayTeam?.shortName}</strong>?
+                    {fx.status === 'full_time' && ' Season standings will recalculate automatically.'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteFixture(fx)}
+                      className="min-h-[32px] px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold"
+                    >
+                      Confirm Delete
                     </button>
                     <button
                       type="button"
-                      onClick={() => quickStatusUpdate(fx, 'postponed')}
-                      className="min-h-[36px] px-2.5 rounded-lg bg-amber-900/70 text-amber-100 text-xs font-semibold"
-                    >
-                      Postpone
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => quickStatusUpdate(fx, 'cancelled')}
-                      className="min-h-[36px] px-2.5 rounded-lg bg-red-950/70 text-red-200 text-xs font-semibold"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="min-h-[32px] px-3 rounded-lg bg-[#091833] text-slate-200"
                     >
                       Cancel
                     </button>
-                  </>
-                )}
-              </div>
+                  </div>
+                </div>
+              )}
             </div>
           ))}
         </div>

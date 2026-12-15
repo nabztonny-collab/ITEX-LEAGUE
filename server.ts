@@ -115,6 +115,22 @@ async function resolveSeasonId(requestedSeasonId?: unknown): Promise<number | nu
   return latest[0]?.id ?? null;
 }
 
+function computeLiveMinute(fx: {
+  status: string;
+  liveMinute: number | null;
+  liveBaseMinute: number | null;
+  liveClockStartedAt: Date | null;
+}): number | null {
+  if (fx.status !== 'live') return fx.liveMinute;
+  const base = fx.liveBaseMinute ?? fx.liveMinute ?? 1;
+  if (!fx.liveClockStartedAt) return base;
+  const elapsedMins = Math.max(
+    0,
+    Math.floor((Date.now() - new Date(fx.liveClockStartedAt).getTime()) / 60000)
+  );
+  return Math.min(130, base + elapsedMins);
+}
+
 async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) {
   if (fixtureRows.length === 0) return [];
   const allTeams = await db.select().from(teams);
@@ -137,8 +153,13 @@ async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) 
     const venue = f.venueId ? venueMap.get(f.venueId) : null;
     const season = seasonMap.get(f.seasonId);
     const res = resultMap.get(f.id);
+    const computedMinute = computeLiveMinute(f);
     return {
       ...f,
+      liveMinute: computedMinute,
+      liveBaseMinute: f.liveBaseMinute ?? f.liveMinute ?? null,
+      liveClockStartedAt: f.liveClockStartedAt ? f.liveClockStartedAt.toISOString() : null,
+      liveClockRunning: f.status === 'live' && Boolean(f.liveClockStartedAt),
       seasonName: season?.name ?? '',
       venueName: venue?.name ?? 'TBD',
       venueLocation: venue?.location ?? '',
@@ -572,11 +593,64 @@ async function startServer() {
 
       const filteredH2h = h2hRows.filter((h) => h.id !== fx.id);
 
+      const showLiveOrFinal =
+        fx.status === 'live' ||
+        fx.status === 'full_time' ||
+        (resultRow && resultRow.status === 'confirmed');
+
+      const safeJsonParse = <T>(raw: string | null | undefined, fallback: T): T => {
+        if (!raw) return fallback;
+        try {
+          return JSON.parse(raw) as T;
+        } catch {
+          return fallback;
+        }
+      };
+
+      const standingsRows = await db
+        .select({
+          position: seasonStandings.position,
+          teamId: seasonStandings.teamId,
+          played: seasonStandings.played,
+          won: seasonStandings.won,
+          drawn: seasonStandings.drawn,
+          lost: seasonStandings.lost,
+          goalsFor: seasonStandings.goalsFor,
+          goalsAgainst: seasonStandings.goalsAgainst,
+          goalDifference: seasonStandings.goalDifference,
+          points: seasonStandings.points,
+          form: seasonStandings.form,
+          teamName: teams.name,
+          shortName: teams.shortName,
+          badgeUrl: teams.badgeUrl,
+          primaryColor: teams.primaryColor,
+          secondaryColor: teams.secondaryColor,
+        })
+        .from(seasonStandings)
+        .innerJoin(teams, eq(seasonStandings.teamId, teams.id))
+        .where(eq(seasonStandings.seasonId, fx.seasonId))
+        .orderBy(asc(seasonStandings.position));
+
       res.json({
         match: enriched,
-        result: resultRow && resultRow.status === 'confirmed' ? resultRow : null,
-        motmPlayer,
-        events: resultRow && resultRow.status === 'draft' ? [] : eventsRows,
+        result: showLiveOrFinal && resultRow
+          ? {
+              homeGoals: resultRow.homeGoals,
+              awayGoals: resultRow.awayGoals,
+              halfTimeHome: resultRow.halfTimeHome,
+              halfTimeAway: resultRow.halfTimeAway,
+              attendance: resultRow.attendance,
+              referee: resultRow.referee,
+              matchReport: resultRow.matchReport,
+              status: resultRow.status,
+            }
+          : null,
+        stats: showLiveOrFinal && resultRow ? safeJsonParse(resultRow.statsJson, null) : null,
+        lineups: showLiveOrFinal && resultRow ? safeJsonParse(resultRow.lineupsJson, null) : null,
+        commentary: showLiveOrFinal && resultRow ? safeJsonParse(resultRow.commentaryJson, []) : [],
+        motmPlayer: showLiveOrFinal ? motmPlayer : null,
+        events: showLiveOrFinal ? eventsRows : [],
+        standings: standingsRows,
         headToHead: await enrichFixtures(filteredH2h),
       });
     } catch (err) {
@@ -1624,33 +1698,55 @@ async function startServer() {
       try {
         const user = req.dbUser!;
         const teamId = Number(req.params.id);
-        const matchCheck = await db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(fixtures)
-          .where(or(eq(fixtures.homeTeamId, teamId), eq(fixtures.awayTeamId, teamId)));
-
-        if ((matchCheck[0]?.count ?? 0) > 0) {
-          res.status(409).json({
-            error:
-              'This team has historical match records and cannot be permanently deleted. Archive the team instead to preserve tournament integrity.',
-          });
+        if (!Number.isInteger(teamId) || teamId <= 0) {
+          res.status(400).json({ error: 'Invalid team ID.' });
           return;
         }
 
-        const [deleted] = await db.delete(teams).where(eq(teams.id, teamId)).returning();
-        if (!deleted) {
+        const [existing] = await db.select().from(teams).where(eq(teams.id, teamId)).limit(1);
+        if (!existing) {
           res.status(404).json({ error: 'Team not found.' });
           return;
         }
 
-        await db.insert(adminActivityLogs).values({
-          userId: user.id,
-          actorEmail: user.email,
-          actorRole: user.roleName,
-          action: 'DELETE_TEAM',
-          entityType: 'team',
-          entityId: String(teamId),
-          summary: `Deleted team ${deleted.name} (no match records existed).`,
+        await db.transaction(async (tx) => {
+          const teamFixtures = await tx
+            .select({ id: fixtures.id, seasonId: fixtures.seasonId })
+            .from(fixtures)
+            .where(or(eq(fixtures.homeTeamId, teamId), eq(fixtures.awayTeamId, teamId)));
+
+          const affectedSeasonIds = Array.from(new Set(teamFixtures.map((f) => f.seasonId)));
+          const fixtureIds = teamFixtures.map((f) => f.id);
+
+          if (fixtureIds.length > 0) {
+            await tx.delete(fixtures).where(inArray(fixtures.id, fixtureIds));
+          }
+
+          await tx
+            .update(seasons)
+            .set({ championTeamId: null, updatedAt: new Date() })
+            .where(eq(seasons.championTeamId, teamId));
+
+          await tx
+            .update(users)
+            .set({ managedTeamId: null, updatedAt: new Date() })
+            .where(eq(users.managedTeamId, teamId));
+
+          await tx.delete(teams).where(eq(teams.id, teamId));
+
+          for (const sId of affectedSeasonIds) {
+            await recalculateSeasonStandingsAndPlayers(tx, sId);
+          }
+
+          await tx.insert(adminActivityLogs).values({
+            userId: user.id,
+            actorEmail: user.email,
+            actorRole: user.roleName,
+            action: 'DELETE_TEAM',
+            entityType: 'team',
+            entityId: String(teamId),
+            summary: `Permanently deleted team ${existing.name}${fixtureIds.length > 0 ? ` and ${fixtureIds.length} associated match record(s)` : ''}.`,
+          });
         });
 
         broadcastSyncEvent('sync', { scope: 'teams', action: 'deleted', teamId });
@@ -1978,13 +2074,31 @@ async function startServer() {
           return;
         }
 
-        // Archive player instead of breaking historical match_events
-        await db.update(players).set({ isActive: false, updatedAt: new Date() }).where(eq(players.id, playerId));
-        broadcastSyncEvent('sync', { scope: 'players', action: 'player_archived', teamId: existing.teamId });
-        res.json({ archived: true });
+        if (req.query.archive === 'true') {
+          await db.update(players).set({ isActive: false, updatedAt: new Date() }).where(eq(players.id, playerId));
+          broadcastSyncEvent('sync', { scope: 'players', action: 'player_archived', teamId: existing.teamId });
+          res.json({ archived: true });
+          return;
+        }
+
+        await db.transaction(async (tx) => {
+          await tx.delete(players).where(eq(players.id, playerId));
+          await tx.insert(adminActivityLogs).values({
+            userId: user.id,
+            actorEmail: user.email,
+            actorRole: user.roleName,
+            action: 'DELETE_PLAYER',
+            entityType: 'player',
+            entityId: String(playerId),
+            summary: `Permanently deleted player ${existing.fullName} from squad.`,
+          });
+        });
+
+        broadcastSyncEvent('sync', { scope: 'players', action: 'player_deleted', teamId: existing.teamId, playerId });
+        res.json({ deleted: true });
       } catch (err) {
-        console.error('Archive player error:', err);
-        res.status(500).json({ error: 'Failed to archive player.' });
+        console.error('Delete player error:', err);
+        res.status(500).json({ error: 'Failed to delete player.' });
       }
     }
   );
@@ -2777,6 +2891,44 @@ async function startServer() {
         const homeTeam = allTeams.find((t) => t.id === nextHome);
         const awayTeam = allTeams.find((t) => t.id === nextAway);
 
+        const nextLivePeriod =
+          typeof body.livePeriod === 'string' && body.livePeriod
+            ? body.livePeriod.slice(0, 40)
+            : nextStatus === 'live'
+              ? existing.livePeriod || '1st Half'
+              : nextStatus === 'full_time'
+                ? 'Finished'
+                : existing.livePeriod;
+
+        const explicitMinute =
+          body.liveMinute !== undefined && body.liveMinute !== null && body.liveMinute !== ''
+            ? Math.max(0, Math.min(130, Number(body.liveMinute) || 0))
+            : null;
+
+        const currentComputedMinute = computeLiveMinute(existing);
+        const nextBaseMinute =
+          nextStatus === 'live'
+            ? explicitMinute ?? currentComputedMinute ?? 1
+            : explicitMinute ?? existing.liveMinute;
+
+        const shouldRunClock =
+          nextStatus === 'live' &&
+          nextLivePeriod !== 'Half Time' &&
+          nextLivePeriod !== 'Full Time' &&
+          body.clockRunning !== false;
+
+        const nextClockStartedAt =
+          nextStatus !== 'live'
+            ? null
+            : shouldRunClock
+              ? existing.status !== 'live' ||
+                explicitMinute !== null ||
+                body.clockRunning === true ||
+                !existing.liveClockStartedAt
+                ? new Date()
+                : existing.liveClockStartedAt
+              : null;
+
         const { updated, notif } = await db.transaction(async (tx) => {
           const [row] = await tx
             .update(fixtures)
@@ -2794,8 +2946,26 @@ async function startServer() {
               kickoffTime:
                 typeof body.kickoffTime === 'string' && body.kickoffTime ? body.kickoffTime : existing.kickoffTime,
               status: nextStatus,
-              homeScore: body.homeScore !== undefined ? (body.homeScore === null ? null : Number(body.homeScore)) : existing.homeScore,
-              awayScore: body.awayScore !== undefined ? (body.awayScore === null ? null : Number(body.awayScore)) : existing.awayScore,
+              liveMinute: nextBaseMinute,
+              liveBaseMinute: nextBaseMinute,
+              liveClockStartedAt: nextClockStartedAt,
+              livePeriod: nextLivePeriod,
+              homeScore:
+                body.homeScore !== undefined
+                  ? body.homeScore === null
+                    ? null
+                    : Number(body.homeScore)
+                  : nextStatus === 'live' && existing.homeScore === null
+                    ? 0
+                    : existing.homeScore,
+              awayScore:
+                body.awayScore !== undefined
+                  ? body.awayScore === null
+                    ? null
+                    : Number(body.awayScore)
+                  : nextStatus === 'live' && existing.awayScore === null
+                    ? 0
+                    : existing.awayScore,
               notes: typeof body.notes === 'string' ? body.notes : existing.notes,
               updatedAt: new Date(),
             })
@@ -2843,6 +3013,45 @@ async function startServer() {
       } catch (err) {
         console.error('Update fixture error:', err);
         res.status(500).json({ error: 'Failed to update fixture.' });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/admin/fixtures/:id',
+    requireAuth,
+    requireRoles('SUPER_ADMIN', 'LEAGUE_ADMIN'),
+    async (req: AuthRequest, res) => {
+      try {
+        const user = req.dbUser!;
+        const fixtureId = Number(req.params.id);
+        const [existing] = await db.select().from(fixtures).where(eq(fixtures.id, fixtureId)).limit(1);
+        if (!existing) {
+          res.status(404).json({ error: 'Fixture not found.' });
+          return;
+        }
+
+        await db.transaction(async (tx) => {
+          await tx.delete(fixtures).where(eq(fixtures.id, fixtureId));
+          if (existing.status === 'full_time') {
+            await recalculateSeasonStandingsAndPlayers(tx, existing.seasonId);
+          }
+          await tx.insert(adminActivityLogs).values({
+            userId: user.id,
+            actorEmail: user.email,
+            actorRole: user.roleName,
+            action: 'DELETE_FIXTURE',
+            entityType: 'fixture',
+            entityId: String(fixtureId),
+            summary: `Deleted fixture #${fixtureId} (MW ${existing.matchweek}, ${existing.matchDate}).`,
+          });
+        });
+
+        broadcastSyncEvent('sync', { scope: 'fixtures', action: 'deleted', fixtureId });
+        res.json({ deleted: true });
+      } catch (err) {
+        console.error('Delete fixture error:', err);
+        res.status(500).json({ error: 'Failed to delete fixture.' });
       }
     }
   );
@@ -3003,7 +3212,12 @@ async function startServer() {
           matchReport,
           motmPlayerId,
           events,
-          action, // 'draft' | 'confirm'
+          stats,
+          lineups,
+          commentary,
+          liveMinute,
+          livePeriod,
+          action, // 'draft' | 'live' | 'confirm'
         } = req.body ?? {};
 
         const fId = Number(fixtureId);
@@ -3026,6 +3240,7 @@ async function startServer() {
         }
 
         const isConfirm = action === 'confirm';
+        const isLiveUpdate = action === 'live';
         const matchTeams = await db
           .select()
           .from(teams)
@@ -3033,7 +3248,7 @@ async function startServer() {
         const homeTeam = matchTeams.find((t) => t.id === fx.homeTeamId);
         const awayTeam = matchTeams.find((t) => t.id === fx.awayTeamId);
 
-        const validEventTypes = ['goal', 'own_goal', 'penalty_goal', 'yellow_card', 'red_card', 'substitution'];
+        const validEventTypes = ['goal', 'own_goal', 'penalty_goal', 'penalty_missed', 'yellow_card', 'red_card', 'substitution'];
         const cleanEvents = Array.isArray(events)
           ? events
               .filter((e) => e && validEventTypes.includes(String(e.eventType)) && Number(e.teamId) > 0)
@@ -3046,12 +3261,27 @@ async function startServer() {
                 assistPlayerName: typeof e.assistPlayerName === 'string' ? e.assistPlayerName.trim() : '',
                 eventType: String(e.eventType),
                 minute: Math.min(130, Math.max(1, Number(e.minute) || 1)),
-                notes: typeof e.notes === 'string' ? e.notes.trim() : '',
+                notes: typeof e.notes === 'string' ? e.notes.trim().slice(0, 120) : '',
               }))
           : [];
 
+        const statsJsonStr = stats && typeof stats === 'object' ? JSON.stringify(stats) : undefined;
+        const lineupsJsonStr = lineups && typeof lineups === 'object' ? JSON.stringify(lineups) : undefined;
+        const commentaryJsonStr = Array.isArray(commentary)
+          ? JSON.stringify(
+              commentary
+                .filter((c) => c && typeof c.text === 'string' && c.text.trim())
+                .slice(0, 120)
+                .map((c, idx) => ({
+                  id: typeof c.id === 'string' && c.id ? c.id : `c-${idx + 1}`,
+                  minute: Math.min(130, Math.max(0, Number(c.minute) || 1)),
+                  type: typeof c.type === 'string' ? c.type : 'info',
+                  text: String(c.text).trim().slice(0, 400),
+                }))
+            )
+          : undefined;
+
         const txOutcome = await db.transaction(async (tx) => {
-          // 1. Upsert match result
           const [existingRes] = await tx
             .select()
             .from(matchResults)
@@ -3066,11 +3296,14 @@ async function startServer() {
               fixtureId: fId,
               homeGoals: hg,
               awayGoals: ag,
-              halfTimeHome: halfTimeHome !== undefined && halfTimeHome !== '' ? Number(halfTimeHome) : null,
-              halfTimeAway: halfTimeAway !== undefined && halfTimeAway !== '' ? Number(halfTimeAway) : null,
-              attendance: attendance !== undefined && attendance !== '' ? Number(attendance) : null,
+              halfTimeHome: halfTimeHome !== undefined && halfTimeHome !== '' && halfTimeHome !== null ? Number(halfTimeHome) : null,
+              halfTimeAway: halfTimeAway !== undefined && halfTimeAway !== '' && halfTimeAway !== null ? Number(halfTimeAway) : null,
+              attendance: attendance !== undefined && attendance !== '' && attendance !== null ? Number(attendance) : null,
               referee: typeof referee === 'string' ? referee.trim() : '',
               matchReport: typeof matchReport === 'string' ? matchReport.trim() : '',
+              statsJson: statsJsonStr ?? '{}',
+              lineupsJson: lineupsJsonStr ?? '{}',
+              commentaryJson: commentaryJsonStr ?? '[]',
               motmPlayerId: Number(motmPlayerId) > 0 ? Number(motmPlayerId) : null,
               status: isConfirm ? 'confirmed' : 'draft',
               confirmedByUserId: isConfirm ? user.id : null,
@@ -3081,11 +3314,14 @@ async function startServer() {
               set: {
                 homeGoals: hg,
                 awayGoals: ag,
-                halfTimeHome: halfTimeHome !== undefined && halfTimeHome !== '' ? Number(halfTimeHome) : null,
-                halfTimeAway: halfTimeAway !== undefined && halfTimeAway !== '' ? Number(halfTimeAway) : null,
-                attendance: attendance !== undefined && attendance !== '' ? Number(attendance) : null,
+                halfTimeHome: halfTimeHome !== undefined && halfTimeHome !== '' && halfTimeHome !== null ? Number(halfTimeHome) : null,
+                halfTimeAway: halfTimeAway !== undefined && halfTimeAway !== '' && halfTimeAway !== null ? Number(halfTimeAway) : null,
+                attendance: attendance !== undefined && attendance !== '' && attendance !== null ? Number(attendance) : null,
                 referee: typeof referee === 'string' ? referee.trim() : '',
                 matchReport: typeof matchReport === 'string' ? matchReport.trim() : '',
+                ...(statsJsonStr !== undefined ? { statsJson: statsJsonStr } : {}),
+                ...(lineupsJsonStr !== undefined ? { lineupsJson: lineupsJsonStr } : {}),
+                ...(commentaryJsonStr !== undefined ? { commentaryJson: commentaryJsonStr } : {}),
                 motmPlayerId: Number(motmPlayerId) > 0 ? Number(motmPlayerId) : null,
                 status: isConfirm ? 'confirmed' : 'draft',
                 confirmedByUserId: isConfirm ? user.id : existingRes?.confirmedByUserId ?? null,
@@ -3094,21 +3330,61 @@ async function startServer() {
               },
             });
 
-          // 2. Replace match events
           await tx.delete(matchEvents).where(eq(matchEvents.fixtureId, fId));
           if (cleanEvents.length > 0) {
             await tx.insert(matchEvents).values(cleanEvents);
           }
 
-          // 3. If confirmed, update fixture record + recalculate standings & player stats transactionally
           let notif = null;
-          if (isConfirm) {
+          if (isLiveUpdate) {
+            const nextPeriod =
+              typeof livePeriod === 'string' && livePeriod
+                ? livePeriod.slice(0, 40)
+                : fx.livePeriod || '1st Half';
+            const computedCurrent = computeLiveMinute(fx) ?? 1;
+            const targetBaseMin =
+              liveMinute !== undefined && liveMinute !== '' && liveMinute !== null
+                ? Math.max(0, Math.min(130, Number(liveMinute) || 1))
+                : computedCurrent;
+            const clockShouldRun =
+              nextPeriod !== 'Half Time' &&
+              nextPeriod !== 'Full Time' &&
+              req.body?.clockRunning !== false;
+
+            await tx
+              .update(fixtures)
+              .set({
+                status: 'live',
+                homeScore: hg,
+                awayScore: ag,
+                liveMinute: targetBaseMin,
+                liveBaseMinute: targetBaseMin,
+                liveClockStartedAt: clockShouldRun ? new Date() : null,
+                livePeriod: nextPeriod,
+                updatedAt: new Date(),
+              })
+              .where(eq(fixtures.id, fId));
+
+            await tx.insert(adminActivityLogs).values({
+              userId: user.id,
+              actorEmail: user.email,
+              actorRole: user.roleName,
+              action: 'UPDATE_LIVE_MATCH',
+              entityType: 'fixture',
+              entityId: String(fId),
+              summary: `Updated live match ${homeTeam?.name ?? 'Home'} ${hg} - ${ag} ${awayTeam?.name ?? 'Away'} (${targetBaseMin}').`,
+            });
+          } else if (isConfirm) {
             await tx
               .update(fixtures)
               .set({
                 status: 'full_time',
                 homeScore: hg,
                 awayScore: ag,
+                liveMinute: 90,
+                liveBaseMinute: 90,
+                liveClockStartedAt: null,
+                livePeriod: 'Finished',
                 updatedAt: new Date(),
               })
               .where(eq(fixtures.id, fId));
@@ -3149,7 +3425,7 @@ async function startServer() {
         });
 
         broadcastSyncEvent('sync', {
-          scope: isConfirm ? 'results_standings' : 'results_draft',
+          scope: isConfirm ? 'results_standings' : isLiveUpdate ? 'live_match' : 'results_draft',
           fixtureId: fId,
           seasonId: fx.seasonId,
         });
@@ -3158,10 +3434,297 @@ async function startServer() {
           void sendWebPushBroadcast(txOutcome.notif);
         }
 
-        res.json({ saved: true, confirmed: isConfirm });
+        res.json({ saved: true, confirmed: isConfirm, live: isLiveUpdate });
       } catch (err) {
         console.error('Save result error:', err);
         res.status(500).json({ error: 'Failed to save match result.' });
+      }
+    }
+  );
+
+  // --- ADMIN QUICK LIVE MATCH CLOCK & LIVE EVENT UPDATES ---
+  app.post(
+    '/api/admin/matches/:id/live-action',
+    requireAuth,
+    requireRoles('SUPER_ADMIN', 'LEAGUE_ADMIN'),
+    async (req: AuthRequest, res) => {
+      try {
+        const user = req.dbUser!;
+        const fId = Number(req.params.id);
+        if (!Number.isInteger(fId) || fId <= 0) {
+          res.status(400).json({ error: 'Valid fixture ID is required.' });
+          return;
+        }
+
+        const [fx] = await db.select().from(fixtures).where(eq(fixtures.id, fId)).limit(1);
+        if (!fx) {
+          res.status(404).json({ error: 'Fixture not found.' });
+          return;
+        }
+
+        const body = req.body ?? {};
+        const actionType = String(body.actionType || '').trim();
+        const allowedActions = ['kickoff', 'halftime', 'second_half', 'pause', 'resume', 'quick_event'];
+        if (!allowedActions.includes(actionType)) {
+          res.status(400).json({ error: 'Unsupported live match action.' });
+          return;
+        }
+
+        const matchTeams = await db
+          .select()
+          .from(teams)
+          .where(inArray(teams.id, [fx.homeTeamId, fx.awayTeamId]));
+        const homeTeam = matchTeams.find((t) => t.id === fx.homeTeamId);
+        const awayTeam = matchTeams.find((t) => t.id === fx.awayTeamId);
+
+        const currentMinute = computeLiveMinute(fx) ?? 1;
+        const currHome = fx.homeScore ?? 0;
+        const currAway = fx.awayScore ?? 0;
+
+        const outcome = await db.transaction(async (tx) => {
+          const [existingRes] = await tx
+            .select()
+            .from(matchResults)
+            .where(eq(matchResults.fixtureId, fId))
+            .limit(1);
+
+          let existingComm: Array<{ id: string; minute: number; type: string; text: string }> = [];
+          try {
+            const parsed = JSON.parse(existingRes?.commentaryJson || '[]');
+            if (Array.isArray(parsed)) existingComm = parsed;
+          } catch {
+            existingComm = [];
+          }
+
+          let nextHomeGoals = currHome;
+          let nextAwayGoals = currAway;
+          let nextMinute = currentMinute;
+          let nextPeriod = fx.livePeriod || '1st Half';
+          let nextClockStartedAt: Date | null = fx.liveClockStartedAt;
+          let halfTimeHome = existingRes?.halfTimeHome ?? null;
+          let halfTimeAway = existingRes?.halfTimeAway ?? null;
+          let summary = '';
+
+          if (actionType === 'kickoff') {
+            nextHomeGoals = fx.homeScore ?? 0;
+            nextAwayGoals = fx.awayScore ?? 0;
+            nextMinute = 1;
+            nextPeriod = '1st Half';
+            nextClockStartedAt = new Date();
+            existingComm = [
+              {
+                id: `ko-${Date.now()}`,
+                minute: 1,
+                type: 'kickoff',
+                text: `Kick-off! ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'} is underway.`,
+              },
+              ...existingComm,
+            ];
+            summary = `Started live match ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'}.`;
+          } else if (actionType === 'halftime') {
+            nextMinute = Math.max(45, currentMinute);
+            nextPeriod = 'Half Time';
+            nextClockStartedAt = null;
+            halfTimeHome = currHome;
+            halfTimeAway = currAway;
+            existingComm = [
+              {
+                id: `ht-${Date.now()}`,
+                minute: 45,
+                type: 'halftime',
+                text: `Half-time whistle: ${homeTeam?.shortName ?? 'HOME'} ${currHome} - ${currAway} ${awayTeam?.shortName ?? 'AWAY'}.`,
+              },
+              ...existingComm,
+            ];
+            summary = `Half-time paused at ${currHome}-${currAway}.`;
+          } else if (actionType === 'second_half') {
+            nextMinute = 46;
+            nextPeriod = '2nd Half';
+            nextClockStartedAt = new Date();
+            if (halfTimeHome === null) halfTimeHome = currHome;
+            if (halfTimeAway === null) halfTimeAway = currAway;
+            existingComm = [
+              {
+                id: `sh-${Date.now()}`,
+                minute: 46,
+                type: 'kickoff',
+                text: `Second half underway! ${homeTeam?.shortName ?? 'HOME'} ${currHome} - ${currAway} ${awayTeam?.shortName ?? 'AWAY'}.`,
+              },
+              ...existingComm,
+            ];
+            summary = `Started 2nd half (46').`;
+          } else if (actionType === 'pause') {
+            nextMinute = currentMinute;
+            nextClockStartedAt = null;
+            summary = `Paused live clock at ${nextMinute}'.`;
+          } else if (actionType === 'resume') {
+            nextMinute = currentMinute;
+            if (nextPeriod === 'Half Time') nextPeriod = nextMinute >= 46 ? '2nd Half' : '1st Half';
+            nextClockStartedAt = new Date();
+            summary = `Resumed live clock from ${nextMinute}'.`;
+          } else if (actionType === 'quick_event') {
+            const evMinute =
+              body.minute !== undefined && body.minute !== '' && body.minute !== null
+                ? Math.max(1, Math.min(130, Number(body.minute) || currentMinute))
+                : Math.max(1, currentMinute);
+            const evType = String(body.eventType || 'commentary');
+            const evTeamId = Number(body.teamId) || fx.homeTeamId;
+            const playerId = Number(body.playerId) > 0 ? Number(body.playerId) : null;
+            const playerName = typeof body.playerName === 'string' ? body.playerName.trim().slice(0, 120) : '';
+            const assistPlayerName =
+              typeof body.assistPlayerName === 'string' ? body.assistPlayerName.trim().slice(0, 120) : '';
+            const commentText =
+              typeof body.commentaryText === 'string' ? body.commentaryText.trim().slice(0, 400) : '';
+
+            const validEventTypes = [
+              'goal',
+              'own_goal',
+              'penalty_goal',
+              'penalty_missed',
+              'yellow_card',
+              'red_card',
+              'substitution',
+            ];
+            if (validEventTypes.includes(evType)) {
+              await tx.insert(matchEvents).values({
+                fixtureId: fId,
+                teamId: evTeamId,
+                playerId,
+                playerName,
+                assistPlayerName,
+                eventType: evType,
+                minute: evMinute,
+                notes: '',
+              });
+
+              if (evType === 'goal' || evType === 'penalty_goal') {
+                if (evTeamId === fx.homeTeamId) nextHomeGoals += 1;
+                else if (evTeamId === fx.awayTeamId) nextAwayGoals += 1;
+              } else if (evType === 'own_goal') {
+                if (evTeamId === fx.homeTeamId) nextAwayGoals += 1;
+                else if (evTeamId === fx.awayTeamId) nextHomeGoals += 1;
+              }
+            }
+
+            const teamLabel =
+              evTeamId === fx.homeTeamId ? homeTeam?.shortName ?? 'HOME' : awayTeam?.shortName ?? 'AWAY';
+            const autoText =
+              commentText ||
+              (evType === 'goal' || evType === 'penalty_goal' || evType === 'own_goal'
+                ? `GOAL! ${playerName || teamLabel} (${evMinute}') — ${homeTeam?.shortName ?? 'HOME'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.shortName ?? 'AWAY'}.`
+                : evType === 'penalty_missed'
+                  ? `PENALTY MISSED! ${playerName || teamLabel} (${teamLabel}) fails to convert from the spot (${evMinute}').`
+                  : evType === 'yellow_card' || evType === 'red_card'
+                    ? `${evType === 'red_card' ? 'Red' : 'Yellow'} card shown to ${playerName || teamLabel} (${teamLabel}).`
+                    : evType === 'substitution'
+                      ? `Substitution [${teamLabel}]: ${playerName || 'Sub On'} replaces ${assistPlayerName || 'Starter'}.`
+                      : '');
+
+            if (autoText) {
+              const commType =
+                evType === 'goal' || evType === 'penalty_goal' || evType === 'own_goal'
+                  ? 'goal'
+                  : evType === 'penalty_missed'
+                    ? 'chance'
+                    : evType === 'yellow_card' || evType === 'red_card'
+                      ? 'card'
+                      : evType === 'substitution'
+                        ? 'sub'
+                        : 'info';
+              existingComm = [
+                {
+                  id: `live-${Date.now()}`,
+                  minute: evMinute,
+                  type: commType,
+                  text: autoText,
+                },
+                ...existingComm,
+              ].slice(0, 120);
+            }
+
+            if (fx.status !== 'live') {
+              nextPeriod = evMinute > 45 ? '2nd Half' : '1st Half';
+              nextClockStartedAt = new Date();
+              nextMinute = evMinute;
+            }
+            summary = `Live update (${evMinute}'): ${autoText || evType}`;
+          }
+
+          await tx
+            .update(fixtures)
+            .set({
+              status: 'live',
+              homeScore: nextHomeGoals,
+              awayScore: nextAwayGoals,
+              liveMinute: nextMinute,
+              liveBaseMinute: nextMinute,
+              liveClockStartedAt: nextClockStartedAt,
+              livePeriod: nextPeriod,
+              updatedAt: new Date(),
+            })
+            .where(eq(fixtures.id, fId));
+
+          await tx
+            .insert(matchResults)
+            .values({
+              fixtureId: fId,
+              homeGoals: nextHomeGoals,
+              awayGoals: nextAwayGoals,
+              halfTimeHome,
+              halfTimeAway,
+              commentaryJson: JSON.stringify(existingComm),
+              status: 'draft',
+            })
+            .onConflictDoUpdate({
+              target: matchResults.fixtureId,
+              set: {
+                homeGoals: nextHomeGoals,
+                awayGoals: nextAwayGoals,
+                ...(halfTimeHome !== null ? { halfTimeHome } : {}),
+                ...(halfTimeAway !== null ? { halfTimeAway } : {}),
+                commentaryJson: JSON.stringify(existingComm),
+                status: 'draft',
+                updatedAt: new Date(),
+              },
+            });
+
+          await tx.insert(adminActivityLogs).values({
+            userId: user.id,
+            actorEmail: user.email,
+            actorRole: user.roleName,
+            action: 'LIVE_MATCH_ACTION',
+            entityType: 'fixture',
+            entityId: String(fId),
+            summary,
+          });
+
+          const notif =
+            actionType === 'kickoff'
+              ? await dispatchNotification(tx, {
+                  type: 'fixture_change',
+                  title: `LIVE Kick-off: ${homeTeam?.shortName ?? 'HOME'} vs ${awayTeam?.shortName ?? 'AWAY'}`,
+                  message: `${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'} has kicked off! Follow live scores and updates.`,
+                  linkUrl: `/match/${fId}`,
+                  seasonId: fx.seasonId,
+                })
+              : null;
+
+          return { notif, nextMinute, nextPeriod, nextHomeGoals, nextAwayGoals };
+        });
+
+        broadcastSyncEvent('sync', {
+          scope: 'live_match',
+          fixtureId: fId,
+          seasonId: fx.seasonId,
+        });
+        if (outcome.notif) {
+          void sendWebPushBroadcast(outcome.notif);
+        }
+
+        res.json({ ok: true, ...outcome });
+      } catch (err) {
+        console.error('Live match action error:', err);
+        res.status(500).json({ error: 'Failed to apply live match action.' });
       }
     }
   );
@@ -3456,6 +4019,83 @@ async function startServer() {
     }
   );
 
+  app.delete(
+    '/api/admin/seasons/:id',
+    requireAuth,
+    requireRoles('SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      try {
+        const user = req.dbUser!;
+        const seasonId = Number(req.params.id);
+        const [existing] = await db.select().from(seasons).where(eq(seasons.id, seasonId)).limit(1);
+        if (!existing) {
+          res.status(404).json({ error: 'Season not found.' });
+          return;
+        }
+        const total = await db.select({ count: sql<number>`count(*)::int` }).from(seasons);
+        if ((total[0]?.count ?? 0) <= 1) {
+          res.status(400).json({ error: 'Cannot delete the only remaining tournament season.' });
+          return;
+        }
+
+        await db.transaction(async (tx) => {
+          await tx.delete(seasons).where(eq(seasons.id, seasonId));
+          await tx.insert(adminActivityLogs).values({
+            userId: user.id,
+            actorEmail: user.email,
+            actorRole: user.roleName,
+            action: 'DELETE_SEASON',
+            entityType: 'season',
+            entityId: String(seasonId),
+            summary: `Permanently deleted season "${existing.name}".`,
+          });
+        });
+
+        broadcastSyncEvent('sync', { scope: 'seasons', action: 'deleted', seasonId });
+        res.json({ deleted: true });
+      } catch (err) {
+        console.error('Delete season error:', err);
+        res.status(500).json({ error: 'Failed to delete season.' });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/admin/venues/:id',
+    requireAuth,
+    requireRoles('SUPER_ADMIN', 'LEAGUE_ADMIN'),
+    async (req: AuthRequest, res) => {
+      try {
+        const user = req.dbUser!;
+        const venueId = Number(req.params.id);
+        const [existing] = await db.select().from(venues).where(eq(venues.id, venueId)).limit(1);
+        if (!existing) {
+          res.status(404).json({ error: 'Venue not found.' });
+          return;
+        }
+
+        await db.transaction(async (tx) => {
+          await tx.delete(venues).where(eq(venues.id, venueId));
+          await tx.insert(adminActivityLogs).values({
+            userId: user.id,
+            actorEmail: user.email,
+            actorRole: user.roleName,
+            action: 'DELETE_VENUE',
+            entityType: 'venue',
+            entityId: String(venueId),
+            summary: `Deleted stadium venue "${existing.name}".`,
+          });
+        });
+
+        broadcastSyncEvent('sync', { scope: 'seasons', action: 'venue_deleted', venueId });
+        res.json({ deleted: true });
+      } catch (err) {
+        console.error('Delete venue error:', err);
+        res.status(500).json({ error: 'Failed to delete venue.' });
+      }
+    }
+  );
+
   // --- ADMIN NEWS MANAGEMENT ---
   app.get(
     '/api/admin/news',
@@ -3643,6 +4283,46 @@ async function startServer() {
     }
   );
 
+  app.delete(
+    '/api/admin/news/:id',
+    requireAuth,
+    requireRoles('SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR'),
+    async (req: AuthRequest, res) => {
+      try {
+        const user = req.dbUser!;
+        const id = Number(req.params.id);
+        const [existing] = await db
+          .select()
+          .from(newsAnnouncements)
+          .where(eq(newsAnnouncements.id, id))
+          .limit(1);
+        if (!existing) {
+          res.status(404).json({ error: 'Announcement not found.' });
+          return;
+        }
+
+        await db.transaction(async (tx) => {
+          await tx.delete(newsAnnouncements).where(eq(newsAnnouncements.id, id));
+          await tx.insert(adminActivityLogs).values({
+            userId: user.id,
+            actorEmail: user.email,
+            actorRole: user.roleName,
+            action: 'DELETE_ANNOUNCEMENT',
+            entityType: 'news',
+            entityId: String(id),
+            summary: `Permanently deleted announcement "${existing.title}".`,
+          });
+        });
+
+        broadcastSyncEvent('sync', { scope: 'news', action: 'deleted', id });
+        res.json({ deleted: true });
+      } catch (err) {
+        console.error('Delete news error:', err);
+        res.status(500).json({ error: 'Failed to delete announcement.' });
+      }
+    }
+  );
+
   // --- ADMIN USERS & ROLES (SUPER_ADMIN ONLY) ---
   app.get(
     '/api/admin/users',
@@ -3756,6 +4436,82 @@ async function startServer() {
       } catch (err) {
         console.error('Update user role error:', err);
         res.status(500).json({ error: 'Failed to update user role.' });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/admin/users/:id',
+    requireAuth,
+    requireRoles('SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      try {
+        const actor = req.dbUser!;
+        const targetId = Number(req.params.id);
+        if (!Number.isInteger(targetId) || targetId <= 0) {
+          res.status(400).json({ error: 'Invalid account ID.' });
+          return;
+        }
+        if (targetId === actor.id) {
+          res.status(400).json({ error: 'You cannot delete your own active Super Admin account.' });
+          return;
+        }
+
+        const [target] = await db
+          .select({
+            id: users.id,
+            email: users.email,
+            roleName: userRoles.name,
+            managedTeamId: users.managedTeamId,
+          })
+          .from(users)
+          .innerJoin(userRoles, eq(users.roleId, userRoles.id))
+          .where(eq(users.id, targetId))
+          .limit(1);
+
+        if (!target) {
+          res.status(404).json({ error: 'User or manager account not found.' });
+          return;
+        }
+
+        if (target.roleName === 'SUPER_ADMIN') {
+          const superCount = await db
+            .select({ count: sql<number>`count(*)::int` })
+            .from(users)
+            .innerJoin(userRoles, eq(users.roleId, userRoles.id))
+            .where(eq(userRoles.name, 'SUPER_ADMIN'));
+          if ((superCount[0]?.count ?? 0) <= 1) {
+            res.status(400).json({ error: 'Cannot delete the last remaining Super Admin account.' });
+            return;
+          }
+        }
+
+        await db.transaction(async (tx) => {
+          if (target.managedTeamId) {
+            await tx
+              .update(teams)
+              .set({ managerEmail: '', updatedAt: new Date() })
+              .where(and(eq(teams.id, target.managedTeamId), eq(teams.managerEmail, target.email)));
+          }
+
+          await tx.delete(users).where(eq(users.id, targetId));
+
+          await tx.insert(adminActivityLogs).values({
+            userId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.roleName,
+            action: 'DELETE_USER',
+            entityType: 'user',
+            entityId: String(targetId),
+            summary: `Deleted ${target.roleName} account (${target.email}).`,
+          });
+        });
+
+        broadcastSyncEvent('sync', { scope: 'accounts', action: 'deleted', userId: targetId });
+        res.json({ deleted: true });
+      } catch (err) {
+        console.error('Delete user account error:', err);
+        res.status(500).json({ error: 'Failed to delete user account.' });
       }
     }
   );

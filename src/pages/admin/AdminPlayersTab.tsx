@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import {
+  Archive,
   ArrowRightLeft,
   Award,
   CheckCircle2,
@@ -78,6 +79,7 @@ export function AdminPlayersTab({
   const [newShirtNumber, setNewShirtNumber] = useState('');
   const [transferNotes, setTransferNotes] = useState('');
 
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -192,6 +194,24 @@ export function AdminPlayersTab({
       onRefresh();
     } catch (err: unknown) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Status update failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeletePlayer = async (p: AdminPlayerRecord) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/admin/players/${p.id}`, { method: 'DELETE' });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Failed to delete player.');
+      setConfirmDeleteId(null);
+      if (editingPlayer?.id === p.id) resetForm();
+      setFeedback({ type: 'ok', text: `Permanently deleted ${p.fullName} from squad records.` });
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Delete failed.' });
     } finally {
       setBusy(false);
     }
@@ -558,14 +578,48 @@ export function AdminPlayersTab({
                       title={p.isActive ? 'Archive player' : 'Restore player'}
                       className={`min-h-[36px] px-2.5 rounded-lg border text-xs inline-flex items-center gap-1 ${
                         p.isActive
-                          ? 'bg-red-950/60 border-red-800 text-red-200'
+                          ? 'bg-[#091833] border-[#1E3A6B] text-amber-300 hover:border-amber-400'
                           : 'bg-emerald-950/60 border-emerald-700 text-emerald-200'
                       }`}
                     >
-                      {p.isActive ? <Trash2 className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
+                      {p.isActive ? <Archive className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmDeleteId(confirmDeleteId === p.id ? null : p.id)}
+                      title="Delete player permanently"
+                      className="min-h-[36px] px-2.5 rounded-lg bg-red-950/70 border border-red-800 text-red-200 hover:bg-red-900 text-xs inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
+
+                {confirmDeleteId === p.id && (
+                  <div className="bg-red-950/60 border border-red-700 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-red-100">
+                      Permanently delete <strong>{p.fullName}</strong>?
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleDeletePlayer(p)}
+                        className="min-h-[32px] px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold"
+                      >
+                        Confirm Delete
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="min-h-[32px] px-3 rounded-lg bg-[#091833] text-slate-200"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Stats Strip */}
                 <div className="grid grid-cols-6 gap-2 bg-[#091833] border border-[#172D52] rounded-xl p-2 text-center">

@@ -3,6 +3,7 @@
   "appId": "1:393358015950:web:7f4086d92734edaec97f9f",
   "apiKey": "AIzaSyAcB9Wk7Dk8edO1mKSQkZFgmfx-Zw-RaKc",
   "authDomain": "intense-poetry-n4mm2.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-1605d609-67ca-46d5-8ed0-f21db3621ff9",
   "storageBucket": "intense-poetry-n4mm2.firebasestorage.app",
   "messagingSenderId": "393358015950",
   "measurementId": "",

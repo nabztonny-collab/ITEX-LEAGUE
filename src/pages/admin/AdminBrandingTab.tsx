@@ -14,7 +14,13 @@ import { authFetch } from '../../lib/firebase.ts';
 import { DEFAULT_BRANDING_CONFIG } from '../../services/siteDefaults.ts';
 import { ItexLogo } from '../../components/TeamBadge.tsx';
 import { MediaPickerModal } from '../../components/MediaPickerModal.tsx';
-import type { BrandingConfig, SiteConfigAdminEntry } from '../../types/league.ts';
+import type {
+  BodyFontOption,
+  BrandingConfig,
+  DisplayFontOption,
+  SiteConfigAdminEntry,
+  UiRadiusPreset,
+} from '../../types/league.ts';
 
 interface AdminBrandingTabProps {
   entry: SiteConfigAdminEntry<BrandingConfig> | null;
@@ -181,22 +187,51 @@ export function AdminBrandingTab({ entry, onRefresh }: AdminBrandingTabProps) {
             Live Branding Preview (Draft State)
           </p>
           <div
-            style={{ backgroundColor: form.secondaryBg }}
-            className="rounded-xl p-4 border border-white/10 flex flex-wrap items-center justify-between gap-4"
+            style={{
+              backgroundColor: form.secondaryBg,
+              fontFamily: `'${form.bodyFont || 'Plus Jakarta Sans'}', system-ui, sans-serif`,
+              fontSize: `${form.fontScalePct || 100}%`,
+              borderRadius:
+                form.uiRadiusPreset === 'sharp'
+                  ? '6px'
+                  : form.uiRadiusPreset === 'rounded'
+                    ? '22px'
+                    : '12px',
+            }}
+            className="p-4 border border-white/10 flex flex-wrap items-center justify-between gap-4"
           >
             <div className="flex items-center gap-3">
               <ItexLogo size={48} branding={form} />
               <div>
-                <h3 style={{ color: form.highlightColor }} className="font-display text-2xl font-extrabold leading-none">
+                <h3
+                  style={{
+                    color: form.highlightColor,
+                    fontFamily: `'${form.displayFont || 'Barlow Condensed'}', system-ui, sans-serif`,
+                  }}
+                  className="text-2xl font-extrabold leading-none"
+                >
                   {form.leagueName}
                 </h3>
-                <p className="text-xs text-slate-200 mt-1">{form.tagline}</p>
+                <p style={{ color: form.textPrimaryColor || '#FFFFFF' }} className="text-xs font-semibold mt-1">
+                  {form.tagline}
+                </p>
+                <p style={{ color: form.textSecondaryColor || '#CBD5E1' }} className="text-[11px] mt-0.5">
+                  Font: {form.displayFont} / {form.bodyFont} · Size {form.fontScalePct}% · Shape: {form.uiRadiusPreset}
+                </p>
               </div>
             </div>
             <div className="flex items-center gap-2">
               <span
-                style={{ backgroundColor: form.accentColor }}
-                className="px-4 py-2 rounded-lg text-xs font-bold text-white"
+                style={{
+                  backgroundColor: form.accentColor,
+                  borderRadius:
+                    form.uiRadiusPreset === 'sharp'
+                      ? '4px'
+                      : form.uiRadiusPreset === 'rounded'
+                        ? '14px'
+                        : '8px',
+                }}
+                className="px-4 py-2 text-xs font-bold text-white"
               >
                 Primary Accent Button
               </span>
@@ -257,14 +292,16 @@ export function AdminBrandingTab({ entry, onRefresh }: AdminBrandingTabProps) {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             {[
               { key: 'primaryBg', label: 'Primary Bg' },
               { key: 'secondaryBg', label: 'Secondary Bg' },
               { key: 'accentColor', label: 'Accent Blue' },
               { key: 'highlightColor', label: 'Highlight Gold' },
+              { key: 'textPrimaryColor', label: 'Primary Text' },
+              { key: 'textSecondaryColor', label: 'Secondary Text' },
             ].map((c) => {
-              const val = form[c.key as keyof BrandingConfig] as string;
+              const val = (form[c.key as keyof BrandingConfig] as string) || '#FFFFFF';
               return (
                 <div key={c.key}>
                   <label className="block text-xs text-slate-300 mb-1">{c.label}</label>
@@ -282,6 +319,118 @@ export function AdminBrandingTab({ entry, onRefresh }: AdminBrandingTabProps) {
                 </div>
               );
             })}
+          </div>
+
+          {/* Font Style, Text Size Scale & Device-Adaptive Shapes */}
+          <div className="pt-3 border-t border-[#172D52] space-y-3">
+            <div>
+              <h4 className="text-sm font-bold text-white">Typography, Text Size &amp; Responsive Shapes</h4>
+              <p className="text-[11px] text-slate-400">
+                Sizes, cards, and buttons automatically scale to fit mobile phones, tablets, and desktops while honoring your selected base scale.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">Heading / Display Font</label>
+                <select
+                  value={form.displayFont || 'Barlow Condensed'}
+                  onChange={(e) =>
+                    setForm({ ...form, displayFont: e.target.value as DisplayFontOption })
+                  }
+                  className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+                >
+                  <option value="Barlow Condensed">Barlow Condensed (Athletic)</option>
+                  <option value="Oswald">Oswald (Bold Headline)</option>
+                  <option value="Outfit">Outfit (Modern Geometric)</option>
+                  <option value="Playfair Display">Playfair Display (Editorial Serif)</option>
+                  <option value="Plus Jakarta Sans">Plus Jakarta Sans (Clean Sans)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">Body / Page Font</label>
+                <select
+                  value={form.bodyFont || 'Plus Jakarta Sans'}
+                  onChange={(e) =>
+                    setForm({ ...form, bodyFont: e.target.value as BodyFontOption })
+                  }
+                  className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+                >
+                  <option value="Plus Jakarta Sans">Plus Jakarta Sans (Default)</option>
+                  <option value="Manrope">Manrope (Crisp UI)</option>
+                  <option value="DM Sans">DM Sans (Compact Modern)</option>
+                  <option value="Public Sans">Public Sans (Neutral Clear)</option>
+                  <option value="Lora">Lora (Classic Serif)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="bg-[#091833] border border-[#1B335C] rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-200">Page Text Size Scale</span>
+                <span className="font-mono-tabular font-bold text-[#F5C518]">
+                  {form.fontScalePct || 100}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={85}
+                max={125}
+                step={5}
+                value={form.fontScalePct || 100}
+                onChange={(e) => setForm({ ...form, fontScalePct: Number(e.target.value) })}
+                className="w-full accent-[#1D6FF2]"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { pct: 90, label: 'Compact (90%)' },
+                  { pct: 100, label: 'Standard (100%)' },
+                  { pct: 110, label: 'Large (110%)' },
+                  { pct: 120, label: 'Extra Large (120%)' },
+                ].map((opt) => (
+                  <button
+                    key={opt.pct}
+                    type="button"
+                    onClick={() => setForm({ ...form, fontScalePct: opt.pct })}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
+                      (form.fontScalePct || 100) === opt.pct
+                        ? 'bg-[#1D6FF2] border-[#60A5FA] text-white'
+                        : 'bg-[#071428] border-[#1E3A6B] text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1.5">
+                Card &amp; Button Corner Shape (Adaptive Across Screens)
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { key: 'sharp', label: 'Sharp' },
+                    { key: 'balanced', label: 'Balanced' },
+                    { key: 'rounded', label: 'Rounded' },
+                  ] as Array<{ key: UiRadiusPreset; label: string }>
+                ).map((shape) => (
+                  <button
+                    key={shape.key}
+                    type="button"
+                    onClick={() => setForm({ ...form, uiRadiusPreset: shape.key })}
+                    className={`min-h-[38px] px-3 text-xs font-semibold border rounded-lg transition-colors ${
+                      (form.uiRadiusPreset || 'balanced') === shape.key
+                        ? 'bg-[#1D6FF2] border-[#60A5FA] text-white'
+                        : 'bg-[#071428] border-[#1E3A6B] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {shape.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
           <div className="pt-2 border-t border-[#172D52] space-y-3">

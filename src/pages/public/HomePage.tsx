@@ -12,6 +12,7 @@ import type {
 } from '../../types/league.ts';
 import { DEFAULT_SITE_CONFIG_BUNDLE } from '../../services/siteDefaults.ts';
 import { categoryLabel, formatDateShort, formatTimestamp } from '../../utils/format.ts';
+import { formatLiveClockBadge, useLiveClockTick } from '../../utils/liveClock.ts';
 
 interface HomeData {
   season: Season | null;
@@ -50,6 +51,8 @@ export function HomePage({
   onNavigate,
   siteConfig = DEFAULT_SITE_CONFIG_BUNDLE,
 }: HomePageProps) {
+  useLiveClockTick(Boolean(data?.liveMatches?.some((m) => m.liveClockRunning)));
+
   if (loading && !data) {
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
@@ -154,10 +157,13 @@ export function HomePage({
       {data && data.liveMatches.length > 0 && (
         <section className="bg-[#0E2242] border border-[#16A34A] rounded-2xl p-4 sm:p-5">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="font-display text-xl font-bold text-white tracking-wide">
-              Live Matches In Play
-            </h2>
-            <span className="text-xs font-semibold text-emerald-400">Live Official Score</span>
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+              <h2 className="font-display text-xl font-bold text-white tracking-wide">
+                Live Matches In Play
+              </h2>
+            </div>
+            <span className="text-xs font-semibold text-emerald-400">Tap for Live Match Center</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {data.liveMatches.map((m) => (
@@ -180,8 +186,14 @@ export function HomePage({
                     {m.homeTeam?.name}
                   </span>
                 </div>
-                <div className="px-3 py-1 rounded-lg bg-[#16A34A] text-white font-mono-tabular text-base font-bold shrink-0">
-                  {m.homeScore ?? 0} - {m.awayScore ?? 0}
+                <div className="flex flex-col items-center shrink-0 gap-1">
+                  <div className="px-3 py-1 rounded-lg bg-[#16A34A] text-white font-mono-tabular text-base font-bold">
+                    {m.homeScore ?? 0} - {m.awayScore ?? 0}
+                  </div>
+                  <span className="text-[11px] font-bold text-emerald-400 font-mono-tabular">
+                    {formatLiveClockBadge(m) || 'LIVE'}
+                    {m.livePeriod && m.livePeriod !== 'Half Time' ? ` · ${m.livePeriod}` : ''}
+                  </span>
                 </div>
                 <div className="flex items-center justify-end gap-2.5 min-w-0 flex-1">
                   <span className="text-sm font-semibold text-white truncate text-right">

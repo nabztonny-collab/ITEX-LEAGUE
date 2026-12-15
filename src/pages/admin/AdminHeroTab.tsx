@@ -51,8 +51,33 @@ type PickerTarget =
   | { kind: 'replace_slide'; slideId: string }
   | { kind: 'replace_slide_mobile'; slideId: string };
 
+function ensureUniqueSlides(list: HeroSlideItem[]): HeroSlideItem[] {
+  const seen = new Set<string>();
+  return list.map((item, idx) => {
+    const base = (item.id || `slide-${idx + 1}`).trim() || `slide-${idx + 1}`;
+    let id = base;
+    let counter = 2;
+    while (seen.has(id)) {
+      id = `${base}-${counter++}`;
+    }
+    seen.add(id);
+    return id === item.id ? item : { ...item, id };
+  });
+}
+
 export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroTabProps) {
-  const [form, setForm] = useState<HeroConfig>(entry?.draft ?? DEFAULT_HERO_CONFIG);
+  const [form, setForm] = useState<HeroConfig>(() => {
+    const base = entry?.draft ?? DEFAULT_HERO_CONFIG;
+    return {
+      ...DEFAULT_HERO_CONFIG,
+      ...base,
+      slideshow: {
+        ...DEFAULT_HERO_CONFIG.slideshow,
+        ...(base.slideshow || {}),
+        slides: ensureUniqueSlides(base.slideshow?.slides ?? DEFAULT_HERO_SLIDES),
+      },
+    };
+  });
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<{
@@ -73,14 +98,14 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
         slideshow: {
           ...DEFAULT_HERO_CONFIG.slideshow,
           ...(entry.draft.slideshow || {}),
-          slides: entry.draft.slideshow?.slides ?? DEFAULT_HERO_SLIDES,
+          slides: ensureUniqueSlides(entry.draft.slideshow?.slides ?? DEFAULT_HERO_SLIDES),
         },
       });
     }
   }, [entry]);
 
   const slideshow = form.slideshow ?? DEFAULT_HERO_CONFIG.slideshow;
-  const slides = slideshow.slides ?? [];
+  const slides = ensureUniqueSlides(slideshow.slides ?? []);
   const enabledCount = slides.filter((s) => s.enabled).length;
 
   const updateSlideshow = (patch: Partial<HeroConfig['slideshow']>) => {
@@ -89,6 +114,7 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
       slideshow: {
         ...(prev.slideshow ?? DEFAULT_HERO_CONFIG.slideshow),
         ...patch,
+        ...(patch.slides ? { slides: ensureUniqueSlides(patch.slides) } : {}),
       },
     }));
   };
@@ -103,7 +129,17 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Hero update failed.');
-      if (body.entry?.draft) setForm(body.entry.draft);
+      if (body.entry?.draft) {
+        setForm({
+          ...DEFAULT_HERO_CONFIG,
+          ...body.entry.draft,
+          slideshow: {
+            ...DEFAULT_HERO_CONFIG.slideshow,
+            ...(body.entry.draft.slideshow || {}),
+            slides: ensureUniqueSlides(body.entry.draft.slideshow?.slides ?? DEFAULT_HERO_SLIDES),
+          },
+        });
+      }
       setFeedback({
         type: 'ok',
         text:
@@ -176,17 +212,19 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
     setUploadStatus(null);
 
     if (newlyCreatedSlides.length > 0) {
-      updateSlideshow({
-        slides: [...slides, ...newlyCreatedSlides],
+      setForm((prev) => {
+        const existingSlides = prev.slideshow?.slides ?? DEFAULT_HERO_CONFIG.slideshow.slides;
+        const existingIds = new Set(existingSlides.map((s) => s.id));
+        const uniqueNewSlides = newlyCreatedSlides.filter((s) => !existingIds.has(s.id));
+        return {
+          ...prev,
+          backgroundType: 'slideshow',
+          slideshow: {
+            ...(prev.slideshow ?? DEFAULT_HERO_CONFIG.slideshow),
+            slides: ensureUniqueSlides([...existingSlides, ...uniqueNewSlides]),
+          },
+        };
       });
-      setForm((prev) => ({
-        ...prev,
-        backgroundType: 'slideshow',
-        slideshow: {
-          ...(prev.slideshow ?? DEFAULT_HERO_CONFIG.slideshow),
-          slides: [...(prev.slideshow?.slides ?? []), ...newlyCreatedSlides],
-        },
-      }));
     }
 
     if (errors.length > 0) {
@@ -203,24 +241,47 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
   };
 
   const reorderSlides = (fromIdx: number, toIdx: number) => {
-    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= slides.length || toIdx >= slides.length) {
-      return;
-    }
-    const next = [...slides];
-    const [moved] = next.splice(fromIdx, 1);
-    next.splice(toIdx, 0, moved);
-    updateSlideshow({ slides: next });
+    setForm((prev) => {
+      const current = prev.slideshow?.slides ?? [];
+      if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= current.length || toIdx >= current.length) {
+        return prev;
+      }
+      const next = [...current];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return {
+        ...prev,
+        slideshow: {
+          ...(prev.slideshow ?? DEFAULT_HERO_CONFIG.slideshow),
+          slides: next,
+        },
+      };
+    });
   };
 
   const updateSingleSlide = (slideId: string, patch: Partial<HeroSlideItem>) => {
-    updateSlideshow({
-      slides: slides.map((s) => (s.id === slideId ? { ...s, ...patch } : s)),
+    setForm((prev) => {
+      const current = prev.slideshow?.slides ?? [];
+      return {
+        ...prev,
+        slideshow: {
+          ...(prev.slideshow ?? DEFAULT_HERO_CONFIG.slideshow),
+          slides: current.map((s) => (s.id === slideId ? { ...s, ...patch } : s)),
+        },
+      };
     });
   };
 
   const removeSlide = (slideId: string) => {
-    updateSlideshow({
-      slides: slides.filter((s) => s.id !== slideId),
+    setForm((prev) => {
+      const current = prev.slideshow?.slides ?? [];
+      return {
+        ...prev,
+        slideshow: {
+          ...(prev.slideshow ?? DEFAULT_HERO_CONFIG.slideshow),
+          slides: current.filter((s) => s.id !== slideId),
+        },
+      };
     });
   };
 
@@ -917,7 +978,17 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
               category: 'Competitive football matches',
               enabled: true,
             };
-            updateSlideshow({ slides: [...slides, newSlide] });
+            setForm((prev) => {
+              const current = prev.slideshow?.slides ?? [];
+              return {
+                ...prev,
+                backgroundType: 'slideshow',
+                slideshow: {
+                  ...(prev.slideshow ?? DEFAULT_HERO_CONFIG.slideshow),
+                  slides: ensureUniqueSlides([...current, newSlide]),
+                },
+              };
+            });
           } else if (pickerTarget.kind === 'replace_slide') {
             updateSingleSlide(pickerTarget.slideId, {
               imageUrl: asset.url,

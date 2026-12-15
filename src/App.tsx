@@ -86,6 +86,28 @@ export default function App() {
     root.style.setProperty('--itex-bg-secondary', branding.secondaryBg || '#0E2242');
     root.style.setProperty('--itex-accent', branding.accentColor || '#1D6FF2');
     root.style.setProperty('--itex-highlight', branding.highlightColor || '#F5C518');
+    root.style.setProperty('--itex-text-primary', branding.textPrimaryColor || '#FFFFFF');
+    root.style.setProperty('--itex-text-secondary', branding.textSecondaryColor || '#CBD5E1');
+
+    const displayFont = branding.displayFont || 'Barlow Condensed';
+    const bodyFont = branding.bodyFont || 'Plus Jakarta Sans';
+    root.style.setProperty('--font-display', `'${displayFont}', system-ui, sans-serif`);
+    root.style.setProperty('--font-sans', `'${bodyFont}', system-ui, sans-serif`);
+
+    const scale = Math.max(0.85, Math.min(1.25, (branding.fontScalePct || 100) / 100));
+    root.style.setProperty('--itex-font-scale', String(scale));
+
+    const preset = branding.uiRadiusPreset || 'balanced';
+    if (preset === 'sharp') {
+      root.style.setProperty('--itex-card-radius', 'clamp(0.35rem, 0.25rem + 0.3vw, 0.5rem)');
+      root.style.setProperty('--itex-btn-radius', 'clamp(0.25rem, 0.2rem + 0.2vw, 0.375rem)');
+    } else if (preset === 'rounded') {
+      root.style.setProperty('--itex-card-radius', 'clamp(1.1rem, 0.85rem + 0.9vw, 1.65rem)');
+      root.style.setProperty('--itex-btn-radius', 'clamp(0.75rem, 0.6rem + 0.5vw, 1.1rem)');
+    } else {
+      root.style.setProperty('--itex-card-radius', 'clamp(0.75rem, 0.5rem + 0.7vw, 1.125rem)');
+      root.style.setProperty('--itex-btn-radius', 'clamp(0.5rem, 0.4rem + 0.35vw, 0.75rem)');
+    }
 
     const titleBase = branding.leagueName || 'ITEX LEAGUE';
     const tagline = branding.tagline ? ` · ${branding.tagline}` : '';
@@ -209,6 +231,7 @@ export default function App() {
   const pageMeta = (() => {
     const labels = siteConfig.content.navLabels;
     if (path === '/fixtures') return { title: labels.fixtures || 'Fixtures', showBack: false };
+    if (path === '/live') return { title: 'Live Matches', showBack: false };
     if (path === '/results') return { title: labels.results || 'Results', showBack: false };
     if (path === '/table') return { title: labels.table || 'League Table', showBack: false };
     if (path === '/teams') return { title: labels.teams || 'Teams', showBack: false };
@@ -263,13 +286,14 @@ export default function App() {
           />
         )}
 
-        {path === '/fixtures' && (
+        {(path === '/fixtures' || path === '/live') && (
           <FixturesPage
             seasons={seasons}
             selectedSeasonId={selectedSeasonId}
             onSelectSeason={(id) => setSelectedSeasonId(id)}
             onNavigate={navigate}
             syncVersion={syncVersion}
+            initialStatus={path === '/live' ? 'live' : 'all'}
           />
         )}
 

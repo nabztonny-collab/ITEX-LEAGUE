@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Archive, Image as ImageIcon, Plus, Power, RotateCcw, ShieldAlert, Trash2, Upload, UserPlus } from 'lucide-react';
+import { Archive, Image as ImageIcon, Plus, Power, RotateCcw, Trash2, Upload, UserPlus } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
 import { MediaPickerModal } from '../../components/MediaPickerModal.tsx';
@@ -50,6 +50,8 @@ export function AdminTeamsTab({
   const [position, setPosition] = useState('FWD');
   const [nationality, setNationality] = useState('Uganda');
 
+  const [confirmDeleteTeamId, setConfirmDeleteTeamId] = useState<number | null>(null);
+  const [confirmDeletePlayerId, setConfirmDeletePlayerId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -218,10 +220,12 @@ export function AdminTeamsTab({
       const res = await authFetch(`/api/admin/teams/${team.id}`, { method: 'DELETE' });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Cannot delete team.');
-      setFeedback({ type: 'ok', text: `Removed ${team.name}.` });
+      setConfirmDeleteTeamId(null);
+      if (editingTeam?.id === team.id) resetForm();
+      setFeedback({ type: 'ok', text: `Permanently deleted ${team.name} and updated league standings.` });
       onRefresh();
     } catch (err: unknown) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Delete blocked.' });
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Delete failed.' });
     } finally {
       setBusy(false);
     }
@@ -257,14 +261,18 @@ export function AdminTeamsTab({
     }
   };
 
-  const handleArchivePlayer = async (playerId: number) => {
+  const handleDeletePlayer = async (playerId: number, playerFullName: string) => {
     setBusy(true);
+    setFeedback(null);
     try {
       const res = await authFetch(`/api/admin/players/${playerId}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error('Failed to archive player.');
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Failed to delete player.');
+      setConfirmDeletePlayerId(null);
+      setFeedback({ type: 'ok', text: `Permanently deleted ${playerFullName}.` });
       onRefresh();
     } catch (err: unknown) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Action failed.' });
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Delete failed.' });
     } finally {
       setBusy(false);
     }
@@ -367,7 +375,21 @@ export function AdminTeamsTab({
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-300 mb-1">Manager Email</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs text-slate-300">Manager Email</label>
+                  {(managerName || managerEmail) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManagerName('');
+                        setManagerEmail('');
+                      }}
+                      className="text-[11px] text-amber-300 hover:text-amber-200 underline"
+                    >
+                      Clear Manager
+                    </button>
+                  )}
+                </div>
                 <input
                   type="email"
                   value={managerEmail}
@@ -642,28 +664,50 @@ export function AdminTeamsTab({
                             </button>
                           </>
                         )}
-                        {!t.hasHistoricalMatches ? (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteTeam(t)}
-                            className="min-h-[38px] px-2.5 rounded-lg bg-red-950/70 border border-red-800 text-red-200 hover:bg-red-900"
-                            title="Delete club"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        ) : (
-                          <span
-                            title="Protected: team has historical match records"
-                            className="text-[11px] text-slate-400 inline-flex items-center gap-1 px-2"
-                          >
-                            <ShieldAlert className="w-3.5 h-3.5 text-[#F5C518]" />
-                            History Locked
-                          </span>
-                        )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            setConfirmDeleteTeamId(confirmDeleteTeamId === t.id ? null : t.id)
+                          }
+                          className="min-h-[38px] px-2.5 rounded-lg bg-red-950/70 border border-red-800 text-red-200 hover:bg-red-900 inline-flex items-center gap-1 text-xs font-semibold"
+                          title="Delete club permanently"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete
+                        </button>
                       </>
                     )}
                   </div>
                 </div>
+
+                {confirmDeleteTeamId === t.id && (
+                  <div className="bg-red-950/60 border border-red-700 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <p className="text-red-100">
+                      Permanently delete <strong>{t.name}</strong>?{' '}
+                      {t.hasHistoricalMatches
+                        ? 'This will remove its scheduled/played fixtures and recalculate season standings.'
+                        : 'This removes the club and its squad permanently.'}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleDeleteTeam(t)}
+                        className="min-h-[34px] px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold"
+                      >
+                        Confirm Delete
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteTeamId(null)}
+                        className="min-h-[34px] px-3 rounded-lg bg-[#091833] text-slate-200"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {t.players.filter((p) => p.isActive).length > 0 && (
                   <div className="pt-2 border-t border-[#18315A] flex flex-wrap gap-2">
@@ -679,14 +723,34 @@ export function AdminTeamsTab({
                           </span>
                           <span className="text-white">{p.fullName}</span>
                           <span className="text-slate-400">{p.position}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleArchivePlayer(p.id)}
-                            className="text-slate-400 hover:text-red-400 ml-1"
-                            title="Archive player"
-                          >
-                            ×
-                          </button>
+                          {confirmDeletePlayerId === p.id ? (
+                            <span className="inline-flex items-center gap-1 ml-1">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleDeletePlayer(p.id, p.fullName)}
+                                className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-600 text-white"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeletePlayerId(null)}
+                                className="text-[10px] text-slate-300 hover:text-white"
+                              >
+                                No
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeletePlayerId(p.id)}
+                              className="text-slate-400 hover:text-red-400 ml-1"
+                              title="Delete player"
+                            >
+                              ×
+                            </button>
+                          )}
                         </div>
                       ))}
                   </div>

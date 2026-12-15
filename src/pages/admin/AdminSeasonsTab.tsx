@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Archive, Check, MapPin, Plus, Trophy } from 'lucide-react';
+import { Archive, Check, MapPin, Plus, Trash2, Trophy } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import type { RoleName, Season, TeamDetail, Venue } from '../../types/league.ts';
 import { formatDateShort, formatLabel } from '../../utils/format.ts';
@@ -44,6 +44,8 @@ export function AdminSeasonsTab({
   const [venueLocation, setVenueLocation] = useState('');
   const [venueCapacity, setVenueCapacity] = useState('6000');
 
+  const [confirmDeleteSeasonId, setConfirmDeleteSeasonId] = useState<number | null>(null);
+  const [confirmDeleteVenueId, setConfirmDeleteVenueId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -134,6 +136,40 @@ export function AdminSeasonsTab({
       onRefresh();
     } catch (err: unknown) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Venue error.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteSeason = async (s: AdminSeason) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/admin/seasons/${s.id}`, { method: 'DELETE' });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Failed to delete season.');
+      setConfirmDeleteSeasonId(null);
+      setFeedback({ type: 'ok', text: `Deleted season ${s.name}.` });
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Delete failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteVenue = async (v: Venue) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/admin/venues/${v.id}`, { method: 'DELETE' });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Failed to delete venue.');
+      setConfirmDeleteVenueId(null);
+      setFeedback({ type: 'ok', text: `Deleted venue ${v.name}.` });
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Delete failed.' });
     } finally {
       setBusy(false);
     }
@@ -354,6 +390,60 @@ export function AdminSeasonsTab({
             >
               Add Venue ({venues.length} Active)
             </button>
+
+            {venues.length > 0 && (
+              <div className="pt-3 border-t border-[#18315A] space-y-2">
+                {venues.map((v) => (
+                  <div
+                    key={v.id}
+                    className="bg-[#091833] border border-[#18315A] rounded-xl px-3 py-2 text-xs space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-white truncate">{v.name}</p>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {v.location || 'ITEX Venue'}
+                          {v.capacity ? ` · Cap. ${v.capacity.toLocaleString()}` : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          setConfirmDeleteVenueId(confirmDeleteVenueId === v.id ? null : v.id)
+                        }
+                        title="Delete venue"
+                        className="min-h-[32px] px-2 rounded-lg bg-red-950/70 border border-red-800 text-red-200 hover:bg-red-900 shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    {confirmDeleteVenueId === v.id && (
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-red-900/60">
+                        <span className="text-red-200">Delete venue?</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDeleteVenue(v)}
+                            className="px-2.5 py-1 rounded bg-red-600 text-white font-bold"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteVenueId(null)}
+                            className="px-2.5 py-1 rounded bg-[#071428] text-slate-300"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </form>
         </div>
 
@@ -421,9 +511,47 @@ export function AdminSeasonsTab({
                         <Archive className="w-3.5 h-3.5" /> Archive
                       </button>
                     )}
+                    {seasons.length > 1 && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          setConfirmDeleteSeasonId(confirmDeleteSeasonId === s.id ? null : s.id)
+                        }
+                        title="Delete season permanently"
+                        className="min-h-[38px] px-2.5 rounded-lg bg-red-950/70 border border-red-800 text-red-200 hover:bg-red-900 text-xs font-semibold inline-flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
+
+              {confirmDeleteSeasonId === s.id && isSuperAdmin && (
+                <div className="bg-red-950/60 border border-red-700 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-red-100">
+                    Permanently delete <strong>{s.name}</strong> and all its fixtures, standings, and results?
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteSeason(s)}
+                      className="min-h-[32px] px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold"
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteSeasonId(null)}
+                      className="min-h-[32px] px-3 rounded-lg bg-[#091833] text-slate-200"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {isSuperAdmin && (
                 <div className="pt-3 border-t border-[#18315A] flex flex-wrap items-center justify-between gap-2">

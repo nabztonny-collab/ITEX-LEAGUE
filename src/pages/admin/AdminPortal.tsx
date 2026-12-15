@@ -12,6 +12,7 @@ import {
   LogOut,
   Newspaper,
   Palette,
+  Radio,
   Shield,
   ShieldAlert,
   Sparkles,
@@ -57,6 +58,7 @@ type AdminTab =
   | 'teams'
   | 'players'
   | 'fixtures'
+  | 'live'
   | 'results'
   | 'seasons'
   | 'news'
@@ -112,6 +114,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
   const [signingIn, setSigningIn] = useState(false);
 
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [liveTargetFixtureId, setLiveTargetFixtureId] = useState<number | null>(null);
   const [selectedSeasonId, setSelectedSeasonId] = useState<number | null>(null);
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [adminTeams, setAdminTeams] = useState<
@@ -131,6 +134,9 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
           matchReport: string;
           motmPlayerId: number | null;
           status: string;
+          statsJson?: string;
+          lineupsJson?: string;
+          commentaryJson?: string;
         } | null;
         events: MatchEventItem[];
       }
@@ -291,6 +297,11 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
     }
   };
 
+  const openLiveUpdater = (fixtureId?: number) => {
+    if (fixtureId) setLiveTargetFixtureId(fixtureId);
+    setTab('live');
+  };
+
   // Loading auth state
   if (!authReady) {
     return (
@@ -418,6 +429,12 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
       roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
     },
     {
+      key: 'live',
+      label: 'Live',
+      icon: Radio,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
+    },
+    {
       key: 'results',
       label: 'Results',
       icon: CheckSquare,
@@ -489,19 +506,27 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
           <nav className="space-y-1">
             {navItems.map((item) => {
               const Icon = item.icon;
+              const liveCount = item.key === 'live' ? (overview?.stats.liveMatches ?? 0) : 0;
               return (
                 <button
                   key={item.key}
                   type="button"
                   onClick={() => setTab(item.key)}
-                  className={`w-full min-h-[42px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-semibold transition-colors ${
+                  className={`w-full min-h-[42px] px-3.5 rounded-xl flex items-center justify-between gap-2 text-sm font-semibold transition-colors ${
                     tab === item.key
                       ? 'bg-[#1D6FF2] text-white'
                       : 'text-slate-300 hover:bg-[#0E2242] hover:text-white'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon className={`w-4 h-4 shrink-0 ${item.key === 'live' && liveCount > 0 ? 'text-emerald-400 animate-pulse' : ''}`} />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {liveCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-[#071428] text-[10px] font-black font-mono-tabular">
+                      {liveCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -573,20 +598,28 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
 
         {/* Mobile Tab Scroller */}
         <div className="md:hidden flex items-center gap-1.5 px-4 py-2.5 bg-[#050E1E] border-b border-[#162C50] overflow-x-auto">
-          {navItems.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => setTab(item.key)}
-              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
-                tab === item.key
-                  ? 'bg-[#1D6FF2] text-white'
-                  : 'bg-[#0E2242] text-slate-300'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+          {navItems.map((item) => {
+            const liveCount = item.key === 'live' ? (overview?.stats.liveMatches ?? 0) : 0;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setTab(item.key)}
+                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                  tab === item.key
+                    ? 'bg-[#1D6FF2] text-white'
+                    : 'bg-[#0E2242] text-slate-300'
+                }`}
+              >
+                <span>{item.label}</span>
+                {liveCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-[#071428] text-[10px] font-black font-mono-tabular">
+                    {liveCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
@@ -676,8 +709,23 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
           {tab === 'fixtures' && (
             <AdminFixturesTab
               fixtures={adminFixtures}
+              playersByTeam={playersByTeam}
               teams={adminTeams}
               venues={overview?.venues ?? []}
+              seasons={adminSeasons}
+              selectedSeasonId={selectedSeasonId}
+              onSelectSeason={(id) => setSelectedSeasonId(id)}
+              onOpenLiveMatch={(fxId) => openLiveUpdater(fxId)}
+              onRefresh={loadAdminWorkspace}
+            />
+          )}
+
+          {tab === 'live' && (
+            <AdminResultsTab
+              mode="live"
+              initialFixtureId={liveTargetFixtureId}
+              fixtures={adminFixtures}
+              playersByTeam={playersByTeam}
               seasons={adminSeasons}
               selectedSeasonId={selectedSeasonId}
               onSelectSeason={(id) => setSelectedSeasonId(id)}
@@ -687,6 +735,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
 
           {tab === 'results' && (
             <AdminResultsTab
+              mode="results"
               fixtures={adminFixtures}
               playersByTeam={playersByTeam}
               seasons={adminSeasons}
@@ -755,6 +804,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               teams={adminTeams}
               logs={adminLogs}
               currentUserRole={profile.roleName}
+              currentUserEmail={profile.email}
               onRefresh={loadAdminWorkspace}
             />
           )}

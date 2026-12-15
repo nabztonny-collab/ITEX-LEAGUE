@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Archive, Image as ImageIcon, Send, Upload } from 'lucide-react';
+import { Archive, Image as ImageIcon, Send, Trash2, Upload } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { MediaPickerModal } from '../../components/MediaPickerModal.tsx';
 import type { NewsItem, Season } from '../../types/league.ts';
@@ -25,6 +25,7 @@ export function AdminNewsTab({ news, seasons, activeSeasonId, onRefresh }: Admin
   const [isImportant, setIsImportant] = useState(false);
   const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
 
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -124,6 +125,24 @@ export function AdminNewsTab({ news, seasons, activeSeasonId, onRefresh }: Admin
       onRefresh();
     } catch (err: unknown) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Update failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteArticle = async (item: NewsItem) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/admin/news/${item.id}`, { method: 'DELETE' });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Failed to delete announcement.');
+      setConfirmDeleteId(null);
+      if (editingId === item.id) resetForm();
+      setFeedback({ type: 'ok', text: `Deleted announcement "${item.title}".` });
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Delete failed.' });
     } finally {
       setBusy(false);
     }
@@ -306,58 +325,96 @@ export function AdminNewsTab({ news, seasons, activeSeasonId, onRefresh }: Admin
           {news.map((item) => (
             <div
               key={item.id}
-              className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-4 space-y-2.5"
             >
-              <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-2 text-xs text-slate-400">
-                  <span
-                    className={`font-bold ${
-                      item.status === 'published'
-                        ? 'text-emerald-400'
-                        : item.status === 'scheduled'
-                          ? 'text-[#60A5FA]'
-                          : 'text-[#F5C518]'
-                    }`}
-                  >
-                    {item.status.toUpperCase()}
-                  </span>
-                  <span>·</span>
-                  <span>{categoryLabel(item.category)}</span>
-                  <span>·</span>
-                  <span>{formatTimestamp(item.publishedAt || item.createdAt)}</span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 text-xs text-slate-400">
+                    <span
+                      className={`font-bold ${
+                        item.status === 'published'
+                          ? 'text-emerald-400'
+                          : item.status === 'scheduled'
+                            ? 'text-[#60A5FA]'
+                            : 'text-[#F5C518]'
+                      }`}
+                    >
+                      {item.status.toUpperCase()}
+                    </span>
+                    <span>·</span>
+                    <span>{categoryLabel(item.category)}</span>
+                    <span>·</span>
+                    <span>{formatTimestamp(item.publishedAt || item.createdAt)}</span>
+                  </div>
+                  <h3 className="font-bold text-white truncate">{item.title}</h3>
+                  <p className="text-xs text-slate-300 line-clamp-1">{item.summary || item.content}</p>
                 </div>
-                <h3 className="font-bold text-white truncate">{item.title}</h3>
-                <p className="text-xs text-slate-300 line-clamp-1">{item.summary || item.content}</p>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => startEdit(item)}
+                    className="min-h-[36px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D407A] text-white text-xs font-semibold"
+                  >
+                    Edit
+                  </button>
+                  {item.status !== 'published' && (
+                    <button
+                      type="button"
+                      onClick={() => changeArticleStatus(item.id, 'published')}
+                      className="min-h-[36px] px-3 rounded-lg bg-[#16A34A] text-white text-xs font-semibold"
+                    >
+                      Publish
+                    </button>
+                  )}
+                  {item.status !== 'archived' && (
+                    <button
+                      type="button"
+                      onClick={() => changeArticleStatus(item.id, 'archived')}
+                      className="min-h-[36px] px-2.5 rounded-lg bg-[#091833] border border-[#1E3A6B] text-slate-300 hover:text-white text-xs"
+                      title="Archive"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      setConfirmDeleteId(confirmDeleteId === item.id ? null : item.id)
+                    }
+                    className="min-h-[36px] px-2.5 rounded-lg bg-red-950/70 border border-red-800 text-red-200 hover:bg-red-900 text-xs"
+                    title="Delete announcement permanently"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => startEdit(item)}
-                  className="min-h-[36px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D407A] text-white text-xs font-semibold"
-                >
-                  Edit
-                </button>
-                {item.status !== 'published' && (
-                  <button
-                    type="button"
-                    onClick={() => changeArticleStatus(item.id, 'published')}
-                    className="min-h-[36px] px-3 rounded-lg bg-[#16A34A] text-white text-xs font-semibold"
-                  >
-                    Publish
-                  </button>
-                )}
-                {item.status !== 'archived' && (
-                  <button
-                    type="button"
-                    onClick={() => changeArticleStatus(item.id, 'archived')}
-                    className="min-h-[36px] px-2.5 rounded-lg bg-[#091833] border border-[#1E3A6B] text-slate-300 hover:text-white text-xs"
-                    title="Archive"
-                  >
-                    <Archive className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
+              {confirmDeleteId === item.id && (
+                <div className="bg-red-950/60 border border-red-700 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-red-100">
+                    Delete announcement <strong>{item.title}</strong>?
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void deleteArticle(item)}
+                      className="min-h-[32px] px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold"
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="min-h-[32px] px-3 rounded-lg bg-[#091833] text-slate-200"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ))}
         </div>

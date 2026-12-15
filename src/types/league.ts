@@ -49,6 +49,11 @@ export interface FixtureItem {
   kickoffTime: string;
   timezone: string;
   status: 'scheduled' | 'live' | 'full_time' | 'postponed' | 'cancelled';
+  liveMinute?: number | null;
+  liveBaseMinute?: number | null;
+  liveClockStartedAt?: string | null;
+  liveClockRunning?: boolean;
+  livePeriod?: string;
   homeScore: number | null;
   awayScore: number | null;
   notes: string;
@@ -56,6 +61,51 @@ export interface FixtureItem {
   awayTeam: TeamSummary | null;
   resultStatus: string | null;
   hasReport: boolean;
+}
+
+export interface MatchStats {
+  possessionHome: number;
+  possessionAway: number;
+  shotsHome: number;
+  shotsAway: number;
+  shotsOnTargetHome: number;
+  shotsOnTargetAway: number;
+  cornersHome: number;
+  cornersAway: number;
+  foulsHome: number;
+  foulsAway: number;
+  offsidesHome: number;
+  offsidesAway: number;
+  savesHome: number;
+  savesAway: number;
+  passesHome: number;
+  passesAway: number;
+}
+
+export interface MatchLineupPlayer {
+  playerId?: number | null;
+  name: string;
+  shirtNumber: number | null;
+  position: string;
+  isCaptain?: boolean;
+}
+
+export interface MatchLineups {
+  homeFormation: string;
+  awayFormation: string;
+  homeManager: string;
+  awayManager: string;
+  homeStarting: MatchLineupPlayer[];
+  homeSubs: MatchLineupPlayer[];
+  awayStarting: MatchLineupPlayer[];
+  awaySubs: MatchLineupPlayer[];
+}
+
+export interface MatchCommentaryItem {
+  id: string;
+  minute: number;
+  type: 'kickoff' | 'goal' | 'chance' | 'save' | 'card' | 'sub' | 'halftime' | 'fulltime' | 'info';
+  text: string;
 }
 
 export interface StandingRow {
@@ -206,6 +256,22 @@ export interface AuthUserProfile {
   isActive: boolean;
 }
 
+export type DisplayFontOption =
+  | 'Barlow Condensed'
+  | 'Oswald'
+  | 'Outfit'
+  | 'Playfair Display'
+  | 'Plus Jakarta Sans';
+
+export type BodyFontOption =
+  | 'Plus Jakarta Sans'
+  | 'Manrope'
+  | 'DM Sans'
+  | 'Lora'
+  | 'Public Sans';
+
+export type UiRadiusPreset = 'sharp' | 'balanced' | 'rounded';
+
 export interface BrandingConfig {
   leagueName: string;
   tagline: string;
@@ -218,6 +284,12 @@ export interface BrandingConfig {
   secondaryBg: string;
   accentColor: string;
   highlightColor: string;
+  textPrimaryColor: string;
+  textSecondaryColor: string;
+  displayFont: DisplayFontOption;
+  bodyFont: BodyFontOption;
+  fontScalePct: number;
+  uiRadiusPreset: UiRadiusPreset;
   homepageBannerUrl: string;
   homepageBannerTitle: string;
   homepageBannerEnabled: boolean;

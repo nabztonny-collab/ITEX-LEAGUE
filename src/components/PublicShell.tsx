@@ -10,6 +10,7 @@ import {
   Menu,
   MoreHorizontal,
   Newspaper,
+  Radio,
   Shield,
   Trophy,
   Users,
@@ -57,6 +58,7 @@ export function PublicShell({
   };
 
   const isMoreActive =
+    isActive('/live') ||
     isActive('/results') ||
     isActive('/stats') ||
     isActive('/news') ||
@@ -70,6 +72,7 @@ export function PublicShell({
   const navItems = [
     { label: content.navLabels.home || 'Home', path: '/' },
     { label: content.navLabels.fixtures || 'Fixtures', path: '/fixtures' },
+    { label: 'Live', path: '/live' },
     { label: content.navLabels.results || 'Results', path: '/results' },
     { label: content.navLabels.table || 'Table', path: '/table' },
     { label: content.navLabels.teams || 'Teams', path: '/teams' },
@@ -81,7 +84,7 @@ export function PublicShell({
   return (
     <div
       style={{ backgroundColor: branding.primaryBg || '#071428' }}
-      className="min-h-screen text-white flex flex-col pb-20 md:pb-0"
+      className="itex-public-site min-h-screen text-white flex flex-col pb-20 md:pb-0"
     >
       {/* Desktop Header (3-zone contract) */}
       <header
@@ -391,6 +394,7 @@ export function PublicShell({
 
             <div className="grid grid-cols-2 gap-2.5">
               {[
+                { label: 'Live Matches', path: '/live', icon: Radio },
                 { label: `Match ${content.navLabels.results || 'Results'}`, path: '/results', icon: Award },
                 { label: 'Statistics Centre', path: '/stats', icon: BarChart3 },
                 { label: `${content.navLabels.news || 'News'} & Updates`, path: '/news', icon: Newspaper },

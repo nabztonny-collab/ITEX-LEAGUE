@@ -9,14 +9,48 @@
     --itex-bg-secondary: #0E2242;
     --itex-accent: #1D6FF2;
     --itex-highlight: #F5C518;
+    --itex-text-primary: #FFFFFF;
+    --itex-text-secondary: #CBD5E1;
+    --itex-font-scale: 1;
+    --itex-card-radius: clamp(0.75rem, 0.5rem + 0.7vw, 1.125rem);
+    --itex-btn-radius: clamp(0.5rem, 0.4rem + 0.35vw, 0.75rem);
+  }
+
+  html {
+    font-size: calc(clamp(13.5px, 0.45vw + 12px, 16.5px) * var(--itex-font-scale, 1));
   }
 
   body {
     font-family: var(--font-sans);
     background-color: var(--itex-bg-primary);
-    color: #ffffff;
+    color: var(--itex-text-primary);
     overflow-x: hidden;
+    line-height: 1.5;
   }
+}
+
+/* Public site typography colors & responsive card/button shapes */
+.itex-public-site {
+  font-family: var(--font-sans);
+  color: var(--itex-text-primary);
+}
+
+.itex-public-site .text-white:not(button):not(a):not([class*="bg-[#1"]):not([class*="bg-[#0D"]):not([class*="bg-emerald"]):not([class*="bg-green"]):not([class*="bg-blue"]):not([class*="bg-red"]) {
+  color: var(--itex-text-primary);
+}
+
+.itex-public-site .text-slate-200,
+.itex-public-site .text-slate-300,
+.itex-public-site .text-slate-400 {
+  color: var(--itex-text-secondary);
+}
+
+.itex-public-site .rounded-2xl {
+  border-radius: var(--itex-card-radius);
+}
+
+.itex-public-site .rounded-xl {
+  border-radius: var(--itex-btn-radius);
 }
 
 .font-display {
@@ -137,6 +171,25 @@
   }
 }
 
+@keyframes itex-slide-full-zoom {
+  0% {
+    opacity: 0;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  16% {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  26% {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1.16) translate3d(0, 0, 0);
+  }
+}
+
 .animate-slide-crossfade {
   animation: itex-slide-crossfade-in var(--slide-fade-ms, 1100ms) ease-out forwards;
 }
@@ -147,6 +200,12 @@
 
 .animate-slide-slide_fade {
   animation: itex-slide-pan-in var(--slide-fade-ms, 1100ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-slide-full-zoom {
+  transform-origin: center center;
+  will-change: transform, opacity;
+  animation: itex-slide-full-zoom var(--slide-zoom-ms, 6000ms) cubic-bezier(0.25, 0.1, 0.25, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

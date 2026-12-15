@@ -160,6 +160,10 @@ export const fixtures = pgTable(
     kickoffTime: text('kickoff_time').notNull(), // HH:mm
     timezone: text('timezone').notNull().default('EAT'),
     status: text('status').notNull().default('scheduled'), // scheduled | live | full_time | postponed | cancelled
+    liveMinute: integer('live_minute'),
+    liveBaseMinute: integer('live_base_minute'),
+    liveClockStartedAt: timestamp('live_clock_started_at'),
+    livePeriod: text('live_period').notNull().default(''),
     homeScore: integer('home_score'),
     awayScore: integer('away_score'),
     notes: text('notes').notNull().default(''),
@@ -186,6 +190,9 @@ export const matchResults = pgTable('match_results', {
   attendance: integer('attendance'),
   referee: text('referee').notNull().default(''),
   matchReport: text('match_report').notNull().default(''),
+  statsJson: text('stats_json').notNull().default('{}'),
+  lineupsJson: text('lineups_json').notNull().default('{}'),
+  commentaryJson: text('commentary_json').notNull().default('[]'),
   motmPlayerId: integer('motm_player_id').references(() => players.id, { onDelete: 'set null' }),
   status: text('status').notNull().default('draft'), // draft | confirmed
   confirmedByUserId: integer('confirmed_by_user_id').references(() => users.id, { onDelete: 'set null' }),

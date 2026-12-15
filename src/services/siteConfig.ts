@@ -2,14 +2,17 @@ import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { siteConfigs } from '../db/schema.ts';
 import type {
+  BodyFontOption,
   BrandingConfig,
   ContentConfig,
+  DisplayFontOption,
   HeroConfig,
   HeroSlideItem,
   HeroTransitionEffect,
   SiteConfigAdminEntry,
   SiteConfigBundle,
   SiteConfigKey,
+  UiRadiusPreset,
 } from '../types/league.ts';
 import {
   DEFAULT_BRANDING_CONFIG,
@@ -51,8 +54,47 @@ function clampPct(val: unknown, fallback: number): number {
   return Math.max(0, Math.min(100, Math.round(num)));
 }
 
+const ALLOWED_DISPLAY_FONTS: DisplayFontOption[] = [
+  'Barlow Condensed',
+  'Oswald',
+  'Outfit',
+  'Playfair Display',
+  'Plus Jakarta Sans',
+];
+
+const ALLOWED_BODY_FONTS: BodyFontOption[] = [
+  'Plus Jakarta Sans',
+  'Manrope',
+  'DM Sans',
+  'Lora',
+  'Public Sans',
+];
+
+const ALLOWED_RADIUS_PRESETS: UiRadiusPreset[] = ['sharp', 'balanced', 'rounded'];
+
 export function sanitizeBrandingConfig(input: unknown): BrandingConfig {
   const raw = (input && typeof input === 'object' ? input : {}) as Partial<BrandingConfig>;
+  const scaleNum = Number(raw.fontScalePct);
+  const fontScalePct = Number.isFinite(scaleNum)
+    ? Math.max(85, Math.min(125, Math.round(scaleNum)))
+    : DEFAULT_BRANDING_CONFIG.fontScalePct;
+
+  const displayFont: DisplayFontOption = ALLOWED_DISPLAY_FONTS.includes(
+    raw.displayFont as DisplayFontOption
+  )
+    ? (raw.displayFont as DisplayFontOption)
+    : DEFAULT_BRANDING_CONFIG.displayFont;
+
+  const bodyFont: BodyFontOption = ALLOWED_BODY_FONTS.includes(raw.bodyFont as BodyFontOption)
+    ? (raw.bodyFont as BodyFontOption)
+    : DEFAULT_BRANDING_CONFIG.bodyFont;
+
+  const uiRadiusPreset: UiRadiusPreset = ALLOWED_RADIUS_PRESETS.includes(
+    raw.uiRadiusPreset as UiRadiusPreset
+  )
+    ? (raw.uiRadiusPreset as UiRadiusPreset)
+    : DEFAULT_BRANDING_CONFIG.uiRadiusPreset;
+
   return {
     leagueName:
       typeof raw.leagueName === 'string' && raw.leagueName.trim()
@@ -71,6 +113,12 @@ export function sanitizeBrandingConfig(input: unknown): BrandingConfig {
     secondaryBg: sanitizeHexColor(raw.secondaryBg, DEFAULT_BRANDING_CONFIG.secondaryBg),
     accentColor: sanitizeHexColor(raw.accentColor, DEFAULT_BRANDING_CONFIG.accentColor),
     highlightColor: sanitizeHexColor(raw.highlightColor, DEFAULT_BRANDING_CONFIG.highlightColor),
+    textPrimaryColor: sanitizeHexColor(raw.textPrimaryColor, DEFAULT_BRANDING_CONFIG.textPrimaryColor),
+    textSecondaryColor: sanitizeHexColor(raw.textSecondaryColor, DEFAULT_BRANDING_CONFIG.textSecondaryColor),
+    displayFont,
+    bodyFont,
+    fontScalePct,
+    uiRadiusPreset,
     homepageBannerUrl: sanitizeAssetUrl(raw.homepageBannerUrl ?? ''),
     homepageBannerTitle:
       typeof raw.homepageBannerTitle === 'string'
@@ -122,15 +170,22 @@ export function sanitizeHeroConfig(input: unknown): HeroConfig {
   let slides: HeroSlideItem[] = DEFAULT_HERO_SLIDES;
   if (Array.isArray(rawSlideshow.slides)) {
     const cleaned: HeroSlideItem[] = [];
+    const seenIds = new Set<string>();
     for (let i = 0; i < Math.min(rawSlideshow.slides.length, 24); i++) {
       const item = rawSlideshow.slides[i];
       if (!item || typeof item !== 'object') continue;
       const safeImageUrl = sanitizeAssetUrl(item.imageUrl ?? '');
       if (!safeImageUrl) continue;
       const safeMobileUrl = item.mobileImageUrl ? sanitizeAssetUrl(item.mobileImageUrl) : '';
-      const rawId = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 64) : `slide-${i + 1}`;
+      const baseId = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 56) : `slide-${i + 1}`;
+      let uniqueId = baseId;
+      let suffix = 2;
+      while (seenIds.has(uniqueId)) {
+        uniqueId = `${baseId}-${suffix++}`;
+      }
+      seenIds.add(uniqueId);
       cleaned.push({
-        id: rawId,
+        id: uniqueId,
         imageUrl: safeImageUrl,
         ...(safeMobileUrl ? { mobileImageUrl: safeMobileUrl } : {}),
         title: typeof item.title === 'string' ? item.title.trim().slice(0, 120) : 'ITEX League Highlight',
