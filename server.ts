@@ -289,6 +289,10 @@ async function startServer() {
         console.warn('VAPID configuration warning:', err);
       }
       const siteConfig = await getPublishedSiteConfigBundle();
+      const liveRows = await db
+        .select({ id: fixtures.id })
+        .from(fixtures)
+        .where(eq(fixtures.status, 'live'));
 
       res.json({
         seasons: allSeasons,
@@ -297,6 +301,7 @@ async function startServer() {
         notifications: recentNotifications,
         vapidPublicKey,
         siteConfig,
+        liveMatchCount: liveRows.length,
       });
     } catch (err) {
       console.error('Bootstrap error:', err);

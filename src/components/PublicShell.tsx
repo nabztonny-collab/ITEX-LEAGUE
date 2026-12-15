@@ -8,7 +8,6 @@ import {
   History,
   Home,
   Menu,
-  MoreHorizontal,
   Newspaper,
   Radio,
   Trophy,
@@ -29,6 +28,7 @@ interface PublicShellProps {
   selectedSeasonId: number | null;
   onSelectSeason: (id: number) => void;
   unreadCount: number;
+  liveCount?: number;
   onOpenNotifications: () => void;
   siteConfig?: SiteConfigBundle;
   children: ReactNode;
@@ -44,6 +44,7 @@ export function PublicShell({
   selectedSeasonId,
   onSelectSeason,
   unreadCount,
+  liveCount = 0,
   onOpenNotifications,
   siteConfig = DEFAULT_SITE_CONFIG_BUNDLE,
   children,
@@ -55,13 +56,6 @@ export function PublicShell({
     if (prefix === '/') return currentPath === '/';
     return currentPath.startsWith(prefix);
   };
-
-  const isMoreActive =
-    isActive('/live') ||
-    isActive('/results') ||
-    isActive('/stats') ||
-    isActive('/news') ||
-    isActive('/seasons');
 
   const navTo = (path: string) => {
     setMoreOpen(false);
@@ -108,28 +102,39 @@ export function PublicShell({
 
           {/* Zone 2: Concise single-line navigation links */}
           <nav className="flex items-center gap-6 text-sm font-medium">
-            {navItems.map((item) => (
-              <button
-                key={item.path}
-                type="button"
-                onClick={() => navTo(item.path)}
-                style={
-                  isActive(item.path)
-                    ? {
-                        color: branding.highlightColor || '#F5C518',
-                        borderColor: branding.highlightColor || '#F5C518',
-                      }
-                    : undefined
-                }
-                className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                  isActive(item.path)
-                    ? 'font-semibold'
-                    : 'text-slate-300 border-transparent hover:text-white hover:border-[#1D6FF2]'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+            {navItems.map((item) => {
+              const isLiveLink = item.path === '/live';
+              return (
+                <button
+                  key={item.path}
+                  type="button"
+                  onClick={() => navTo(item.path)}
+                  style={
+                    isActive(item.path)
+                      ? {
+                          color: branding.highlightColor || '#F5C518',
+                          borderColor: branding.highlightColor || '#F5C518',
+                        }
+                      : undefined
+                  }
+                  className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors inline-flex items-center gap-1.5 ${
+                    isActive(item.path)
+                      ? 'font-semibold'
+                      : 'text-slate-300 border-transparent hover:text-white hover:border-[#1D6FF2]'
+                  }`}
+                >
+                  {isLiveLink && liveCount > 0 && (
+                    <Radio className="w-3.5 h-3.5 text-rose-500 animate-pulse" />
+                  )}
+                  <span>{item.label}</span>
+                  {isLiveLink && liveCount > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-tabular inline-flex items-center justify-center animate-pulse">
+                      {liveCount > 9 ? '9+' : liveCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </nav>
 
           {/* Zone 3: Season + Alerts + Admin */}
@@ -274,19 +279,10 @@ export function PublicShell({
               {content.navLabels.seasons || 'Seasons'} Archive
             </button>
           </div>
-          <div className="flex flex-col items-start md:items-end justify-between gap-3">
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0E2242] border border-[#1E3A6B] text-xs font-semibold text-slate-200">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>Live Matchday Sync Active</span>
-            </div>
-            <div className="space-y-1 md:text-right">
-              <p className="text-xs font-semibold text-slate-300">
-                {branding.footerCopyright || '© 2026 NABZ TECHNOLOGIES. All rights reserved.'}
-              </p>
-              <p className="text-[11px] text-slate-500">
-                Powered by NABZ TECHNOLOGIES · 2026
-              </p>
-            </div>
+          <div className="flex flex-col items-start md:items-end justify-end gap-2">
+            <p className="text-xs font-semibold text-slate-300 md:text-right">
+              {branding.footerCopyright || '© 2026 NABZ TECHNOLOGIES. All rights reserved.'}
+            </p>
           </div>
         </div>
       </footer>
@@ -296,45 +292,57 @@ export function PublicShell({
         aria-label="Mobile Navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#050E1E]/95 backdrop-blur-md border-t border-[#162C50] pb-safe"
       >
-        <div className="grid grid-cols-5 h-16 items-center">
+        <div className="grid grid-cols-6 h-16 items-center">
           {[
-            { label: content.navLabels.home || 'Home', path: '/', icon: Home, active: isActive('/') },
-            { label: content.navLabels.fixtures || 'Fixtures', path: '/fixtures', icon: Calendar, active: isActive('/fixtures') },
-            { label: content.navLabels.table || 'Table', path: '/table', icon: Trophy, active: isActive('/table') },
+            { label: content.navLabels.home || 'Home', ariaLabel: 'Home', path: '/', icon: Home, active: isActive('/'), isLive: false },
+            { label: content.navLabels.fixtures || 'Fixtures', ariaLabel: 'Fixtures', path: '/fixtures', icon: Calendar, active: isActive('/fixtures'), isLive: false },
+            { label: 'Live', ariaLabel: liveCount > 0 ? `Live Matches (${liveCount})` : 'Live Matches', path: '/live', icon: Radio, active: isActive('/live'), isLive: true },
+            { label: content.navLabels.table || 'Table', ariaLabel: 'Table', path: '/table', icon: Trophy, active: isActive('/table'), isLive: false },
             {
               label: content.navLabels.teams || 'Teams',
+              ariaLabel: 'Teams',
               path: '/teams',
               icon: Users,
               active: isActive('/teams') || isActive('/team/') || isActive('/player/'),
+              isLive: false,
             },
+            { label: content.navLabels.news || 'News', ariaLabel: 'News & Updates', path: '/news', icon: Newspaper, active: isActive('/news'), isLive: false },
           ].map((tab) => {
             const Icon = tab.icon;
+            const hasLive = tab.isLive && liveCount > 0;
             return (
               <button
                 key={tab.path}
                 type="button"
+                aria-label={tab.ariaLabel}
                 onClick={() => navTo(tab.path)}
                 style={tab.active ? { color: branding.accentColor || '#257CFF' } : undefined}
                 className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
                   tab.active ? '' : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span className="text-[11px] font-medium tracking-tight">{tab.label}</span>
+                <span className="relative inline-flex items-center justify-center">
+                  <Icon
+                    className={`w-5 h-5 ${
+                      hasLive ? 'text-rose-500 animate-pulse' : ''
+                    }`}
+                  />
+                  {hasLive && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold font-mono-tabular flex items-center justify-center animate-pulse shadow-sm">
+                      {liveCount > 9 ? '9+' : liveCount}
+                    </span>
+                  )}
+                </span>
+                <span
+                  className={`text-[10px] font-medium tracking-tight truncate max-w-full px-0.5 ${
+                    hasLive && !tab.active ? 'text-rose-400 font-bold' : ''
+                  }`}
+                >
+                  {tab.label}
+                </span>
               </button>
             );
           })}
-          <button
-            type="button"
-            onClick={() => setMoreOpen(true)}
-            style={isMoreActive ? { color: branding.accentColor || '#257CFF' } : undefined}
-            className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-              isMoreActive ? '' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <MoreHorizontal className="w-5 h-5" />
-            <span className="text-[11px] font-medium tracking-tight">More</span>
-          </button>
         </div>
       </nav>
 

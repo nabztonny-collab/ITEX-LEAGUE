@@ -57,6 +57,7 @@ export default function App() {
   const [siteConfig, setSiteConfig] = useState<SiteConfigBundle>(DEFAULT_SITE_CONFIG_BUNDLE);
   const [notifOpen, setNotifOpen] = useState(false);
   const [lastSeenNotifId, setLastSeenNotifId] = useState<number>(0);
+  const [liveMatchCount, setLiveMatchCount] = useState<number>(0);
   const [syncVersion, setSyncVersion] = useState(0);
 
   const [homeData, setHomeData] = useState<HomeDataPayload | null>(null);
@@ -145,6 +146,9 @@ export default function App() {
       setVapidPublicKey(data.vapidPublicKey || '');
       if (data.siteConfig) {
         setSiteConfig(data.siteConfig);
+      }
+      if (typeof data.liveMatchCount === 'number') {
+        setLiveMatchCount(data.liveMatchCount);
       }
       setSelectedSeasonId((prev) => prev ?? data.activeSeasonId ?? data.seasons?.[0]?.id ?? null);
       setBootError('');
@@ -263,6 +267,7 @@ export default function App() {
         selectedSeasonId={selectedSeasonId}
         onSelectSeason={(id) => setSelectedSeasonId(id)}
         unreadCount={unreadCount}
+        liveCount={liveMatchCount}
         onOpenNotifications={openNotifications}
         siteConfig={siteConfig}
       >
