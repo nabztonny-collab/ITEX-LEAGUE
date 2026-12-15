@@ -395,6 +395,10 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
             <ArrowLeft className="w-4 h-4" />
             Return to Public Website
           </button>
+
+          <p className="text-center text-[11px] text-slate-500 pt-1">
+            © 2026 NABZ TECHNOLOGIES. All rights reserved.
+          </p>
         </div>
       </div>
     );
@@ -403,87 +407,111 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
   const playersByTeam = new Map<number, PlayerItem[]>();
   adminTeams.forEach((t) => playersByTeam.set(t.id, t.players));
 
-  const allNavItems: Array<{ key: AdminTab; label: string; icon: typeof LayoutDashboard; roles: string[] }> = [
+  const allNavItems: Array<{
+    key: AdminTab;
+    label: string;
+    group: 'Matchday & League' | 'Website & Media' | 'System';
+    icon: typeof LayoutDashboard;
+    roles: string[];
+  }> = [
     {
       key: 'overview',
       label: 'Dashboard',
+      group: 'Matchday & League',
       icon: LayoutDashboard,
       roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR', 'TEAM_MANAGER'],
     },
     {
-      key: 'teams',
-      label: 'Teams',
-      icon: Users,
-      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'TEAM_MANAGER'],
-    },
-    {
-      key: 'players',
-      label: 'Players',
-      icon: UserCheck,
-      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'TEAM_MANAGER'],
-    },
-    {
       key: 'fixtures',
       label: 'Fixtures',
+      group: 'Matchday & League',
       icon: Calendar,
       roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
     },
     {
       key: 'live',
       label: 'Live',
+      group: 'Matchday & League',
       icon: Radio,
       roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
     },
     {
       key: 'results',
       label: 'Results',
+      group: 'Matchday & League',
       icon: CheckSquare,
       roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
     },
     {
+      key: 'teams',
+      label: 'Teams',
+      group: 'Matchday & League',
+      icon: Users,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'TEAM_MANAGER'],
+    },
+    {
+      key: 'players',
+      label: 'Players',
+      group: 'Matchday & League',
+      icon: UserCheck,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'TEAM_MANAGER'],
+    },
+    {
       key: 'seasons',
       label: 'Seasons',
+      group: 'Matchday & League',
       icon: Trophy,
       roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
     },
     {
       key: 'news',
       label: 'News',
+      group: 'Website & Media',
       icon: Newspaper,
       roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR'],
     },
     {
       key: 'branding',
       label: 'Branding',
+      group: 'Website & Media',
       icon: Palette,
       roles: ['SUPER_ADMIN'],
     },
     {
       key: 'hero',
       label: 'Hero Slideshow',
+      group: 'Website & Media',
       icon: Sparkles,
       roles: ['SUPER_ADMIN'],
     },
     {
       key: 'content',
       label: 'Website Content',
+      group: 'Website & Media',
       icon: FileText,
       roles: ['SUPER_ADMIN', 'EDITOR'],
     },
     {
       key: 'media',
       label: 'Media Library',
+      group: 'Website & Media',
       icon: FolderOpen,
       roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR', 'TEAM_MANAGER'],
     },
     {
       key: 'accounts',
       label: 'Accounts & Logs',
+      group: 'System',
       icon: Activity,
       roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
     },
   ];
   const navItems = allNavItems.filter((item) => item.roles.includes(profile.roleName));
+  const navGroups: Array<'Matchday & League' | 'Website & Media' | 'System'> = [
+    'Matchday & League',
+    'Website & Media',
+    'System',
+  ];
 
   const activeBranding = siteConfigs.branding?.published ?? branding ?? DEFAULT_BRANDING_CONFIG;
   const activeContent = siteConfigs.content?.published ?? DEFAULT_CONTENT_CONFIG;
@@ -492,7 +520,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
     <div className="min-h-screen bg-[#071428] text-white flex flex-col md:flex-row">
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex w-64 shrink-0 bg-[#050E1E] border-r border-[#162C50] flex-col justify-between p-4">
-        <div className="space-y-6">
+        <div className="space-y-5 overflow-y-auto pr-1">
           <div className="flex items-center gap-2.5 px-2">
             <ItexLogo size={34} branding={activeBranding} />
             <div>
@@ -503,31 +531,46 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
             </div>
           </div>
 
-          <nav className="space-y-1">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const liveCount = item.key === 'live' ? (overview?.stats.liveMatches ?? 0) : 0;
+          <nav className="space-y-4">
+            {navGroups.map((group) => {
+              const items = navItems.filter((i) => i.group === group);
+              if (items.length === 0) return null;
               return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => setTab(item.key)}
-                  className={`w-full min-h-[42px] px-3.5 rounded-xl flex items-center justify-between gap-2 text-sm font-semibold transition-colors ${
-                    tab === item.key
-                      ? 'bg-[#1D6FF2] text-white'
-                      : 'text-slate-300 hover:bg-[#0E2242] hover:text-white'
-                  }`}
-                >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <Icon className={`w-4 h-4 shrink-0 ${item.key === 'live' && liveCount > 0 ? 'text-emerald-400 animate-pulse' : ''}`} />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {liveCount > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-[#071428] text-[10px] font-black font-mono-tabular">
-                      {liveCount}
-                    </span>
-                  )}
-                </button>
+                <div key={group} className="space-y-1">
+                  <p className="px-3 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    {group}
+                  </p>
+                  {items.map((item) => {
+                    const Icon = item.icon;
+                    const liveCount = item.key === 'live' ? (overview?.stats.liveMatches ?? 0) : 0;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => setTab(item.key)}
+                        className={`w-full min-h-[40px] px-3 rounded-xl flex items-center justify-between gap-2 text-sm font-semibold transition-colors ${
+                          tab === item.key
+                            ? 'bg-[#1D6FF2] text-white'
+                            : 'text-slate-300 hover:bg-[#0E2242] hover:text-white'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Icon
+                            className={`w-4 h-4 shrink-0 ${
+                              item.key === 'live' && liveCount > 0 ? 'text-emerald-400 animate-pulse' : ''
+                            }`}
+                          />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {liveCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-[#071428] text-[10px] font-black font-mono-tabular">
+                            {liveCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               );
             })}
           </nav>
@@ -552,6 +595,9 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
           >
             <LogOut className="w-3.5 h-3.5" /> Sign Out
           </button>
+          <p className="px-2 pt-1 text-[10px] text-slate-500">
+            © 2026 NABZ TECHNOLOGIES
+          </p>
         </div>
       </aside>
 
@@ -646,22 +692,125 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
                 ))}
               </div>
 
-              {/* Quick Actions */}
-              <div className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-3">
-                <h2 className="font-display text-xl font-bold text-white">Quick Actions</h2>
-                <div className="flex flex-wrap gap-2.5">
-                  {navItems
-                    .filter((i) => i.key !== 'overview')
-                    .map((item) => (
-                      <button
-                        key={item.key}
-                        type="button"
-                        onClick={() => setTab(item.key)}
-                        className="min-h-[42px] px-4 rounded-xl bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-xs sm:text-sm font-semibold"
-                      >
-                        Manage {item.label}
-                      </button>
-                    ))}
+              {/* Live Matches Quick Spotlight */}
+              {adminFixtures.some((fx) => fx.status === 'live') && (
+                <div className="bg-[#091833] border border-emerald-700/70 rounded-2xl p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
+                      <h2 className="font-display text-xl font-bold text-white">
+                        Live Matches In Progress
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTab('live')}
+                      className="text-xs font-bold text-emerald-300 hover:text-white"
+                    >
+                      Open Live Center →
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {adminFixtures
+                      .filter((fx) => fx.status === 'live')
+                      .map((fx) => (
+                        <div
+                          key={fx.id}
+                          className="bg-[#0E2242] border border-[#1E3A6B] rounded-xl p-3.5 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">
+                              MW {fx.matchweek} · {fx.livePeriod || 'In Play'} ({fx.liveMinute ?? 1}&apos;)
+                            </p>
+                            <p className="text-sm font-bold text-white truncate mt-0.5">
+                              {fx.homeTeam?.name} {fx.homeScore ?? 0} - {fx.awayScore ?? 0}{' '}
+                              {fx.awayTeam?.name}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openLiveUpdater(fx.id)}
+                            className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shrink-0"
+                          >
+                            Control Match
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Guided Workflow Cards */}
+              <div className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-4">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-white">
+                    Tournament Control Workflows
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Jump straight to the task you want to perform.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {navItems.some((i) => i.key === 'live') && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('live')}
+                      className="text-left p-4 rounded-xl bg-[#091833] border border-emerald-700/60 hover:border-emerald-400 transition-colors space-y-1.5"
+                    >
+                      <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm">
+                        <Radio className="w-4 h-4" />
+                        Live Match Desk
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        Kick off, end 1st/2nd half, pause clock, and push goals, cards &amp; subs.
+                      </p>
+                    </button>
+                  )}
+                  {navItems.some((i) => i.key === 'fixtures') && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('fixtures')}
+                      className="text-left p-4 rounded-xl bg-[#091833] border border-[#1B335C] hover:border-[#1D6FF2] transition-colors space-y-1.5"
+                    >
+                      <div className="flex items-center gap-2 text-[#60A5FA] font-bold text-sm">
+                        <Calendar className="w-4 h-4" />
+                        Fixtures &amp; Schedule
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        Add fixtures, auto-generate matchweeks, or start live updates directly.
+                      </p>
+                    </button>
+                  )}
+                  {navItems.some((i) => i.key === 'results') && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('results')}
+                      className="text-left p-4 rounded-xl bg-[#091833] border border-[#1B335C] hover:border-[#1D6FF2] transition-colors space-y-1.5"
+                    >
+                      <div className="flex items-center gap-2 text-[#F5C518] font-bold text-sm">
+                        <CheckSquare className="w-4 h-4" />
+                        Results &amp; Lineups
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        Edit starting XIs, stats, match reports, and confirm final scores.
+                      </p>
+                    </button>
+                  )}
+                  {navItems.some((i) => i.key === 'branding') && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('branding')}
+                      className="text-left p-4 rounded-xl bg-[#091833] border border-[#1B335C] hover:border-[#1D6FF2] transition-colors space-y-1.5"
+                    >
+                      <div className="flex items-center gap-2 text-purple-300 font-bold text-sm">
+                        <Palette className="w-4 h-4" />
+                        Branding &amp; Fonts
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        Customize logos, fonts, colors, text scaling, and card shapes.
+                      </p>
+                    </button>
+                  )}
                 </div>
               </div>
 

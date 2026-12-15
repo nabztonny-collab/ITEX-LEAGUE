@@ -11,7 +11,6 @@ import {
   MoreHorizontal,
   Newspaper,
   Radio,
-  Shield,
   Trophy,
   Users,
   X,
@@ -167,15 +166,6 @@ export function PublicShell({
                 </span>
               )}
             </button>
-            <button
-              type="button"
-              onClick={() => navTo('/admin')}
-              style={{ backgroundColor: branding.accentColor || '#1D6FF2' }}
-              className="px-4 py-2 rounded-lg hover:opacity-90 text-white text-xs font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-opacity"
-            >
-              <Shield className="w-3.5 h-3.5" />
-              Admin Portal
-            </button>
           </div>
         </div>
       </header>
@@ -285,17 +275,18 @@ export function PublicShell({
             </button>
           </div>
           <div className="flex flex-col items-start md:items-end justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => navTo('/admin')}
-              className="px-4 py-2 rounded-lg bg-[#0E2242] border border-[#1E3A6B] text-xs font-semibold text-white hover:border-[#1D6FF2] inline-flex items-center gap-2"
-            >
-              <Shield className="w-3.5 h-3.5 text-[#F5C518]" />
-              Administrator Console
-            </button>
-            <p className="text-xs text-slate-400 md:text-right">
-              {branding.footerCopyright || 'ITEX League Competition Platform · Synchronized in real time.'}
-            </p>
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0E2242] border border-[#1E3A6B] text-xs font-semibold text-slate-200">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span>Live Matchday Sync Active</span>
+            </div>
+            <div className="space-y-1 md:text-right">
+              <p className="text-xs font-semibold text-slate-300">
+                {branding.footerCopyright || '© 2026 NABZ TECHNOLOGIES. All rights reserved.'}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Powered by NABZ TECHNOLOGIES · 2026
+              </p>
+            </div>
           </div>
         </div>
       </footer>
@@ -414,15 +405,6 @@ export function PublicShell({
                 );
               })}
             </div>
-
-            <button
-              type="button"
-              onClick={() => navTo('/admin')}
-              className="mt-4 w-full min-h-[48px] rounded-xl bg-[#1D6FF2] hover:bg-[#155AD0] text-white font-semibold text-sm flex items-center justify-center gap-2"
-            >
-              <Shield className="w-4 h-4" />
-              Open Administration Portal
-            </button>
           </div>
         </div>
       )}

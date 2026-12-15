@@ -125,6 +125,17 @@ async function ensureDefaultSiteConfigs() {
         changed = true;
       }
 
+      const oldCopyright = 'ITEX League Competition Platform · Synchronized in real time.';
+      const targetCopyright = DEFAULT_BRANDING_CONFIG.footerCopyright;
+      if (!pubBrand.footerCopyright || pubBrand.footerCopyright === oldCopyright) {
+        pubBrand.footerCopyright = targetCopyright;
+        changed = true;
+      }
+      if (!draftBrand.footerCopyright || draftBrand.footerCopyright === oldCopyright) {
+        draftBrand.footerCopyright = targetCopyright;
+        changed = true;
+      }
+
       if (changed) {
         await db
           .update(siteConfigs)

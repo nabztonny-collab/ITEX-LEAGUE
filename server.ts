@@ -3464,7 +3464,15 @@ async function startServer() {
 
         const body = req.body ?? {};
         const actionType = String(body.actionType || '').trim();
-        const allowedActions = ['kickoff', 'halftime', 'second_half', 'pause', 'resume', 'quick_event'];
+        const allowedActions = [
+          'kickoff',
+          'halftime',
+          'second_half',
+          'end_match',
+          'pause',
+          'resume',
+          'quick_event',
+        ];
         if (!allowedActions.includes(actionType)) {
           res.status(400).json({ error: 'Unsupported live match action.' });
           return;
@@ -3553,6 +3561,22 @@ async function startServer() {
               ...existingComm,
             ];
             summary = `Started 2nd half (46').`;
+          } else if (actionType === 'end_match') {
+            nextMinute = Math.max(90, currentMinute);
+            nextPeriod = 'Finished';
+            nextClockStartedAt = null;
+            if (halfTimeHome === null) halfTimeHome = currHome;
+            if (halfTimeAway === null) halfTimeAway = currAway;
+            existingComm = [
+              {
+                id: `ft-${Date.now()}`,
+                minute: Math.max(90, currentMinute),
+                type: 'fulltime',
+                text: `Full-time whistle! ${homeTeam?.shortName ?? 'HOME'} ${currHome} - ${currAway} ${awayTeam?.shortName ?? 'AWAY'}.`,
+              },
+              ...existingComm,
+            ];
+            summary = `Ended 2nd half & confirmed Full Time: ${homeTeam?.name ?? 'Home'} ${currHome} - ${currAway} ${awayTeam?.name ?? 'Away'}. Standings recalculated.`;
           } else if (actionType === 'pause') {
             nextMinute = currentMinute;
             nextClockStartedAt = null;
@@ -3650,15 +3674,17 @@ async function startServer() {
             summary = `Live update (${evMinute}'): ${autoText || evType}`;
           }
 
+          const isEndMatch = actionType === 'end_match';
+
           await tx
             .update(fixtures)
             .set({
-              status: 'live',
+              status: isEndMatch ? 'full_time' : 'live',
               homeScore: nextHomeGoals,
               awayScore: nextAwayGoals,
               liveMinute: nextMinute,
               liveBaseMinute: nextMinute,
-              liveClockStartedAt: nextClockStartedAt,
+              liveClockStartedAt: isEndMatch ? null : nextClockStartedAt,
               livePeriod: nextPeriod,
               updatedAt: new Date(),
             })
@@ -3673,7 +3699,9 @@ async function startServer() {
               halfTimeHome,
               halfTimeAway,
               commentaryJson: JSON.stringify(existingComm),
-              status: 'draft',
+              status: isEndMatch ? 'confirmed' : 'draft',
+              confirmedByUserId: isEndMatch ? user.id : null,
+              confirmedAt: isEndMatch ? new Date() : null,
             })
             .onConflictDoUpdate({
               target: matchResults.fixtureId,
@@ -3683,16 +3711,21 @@ async function startServer() {
                 ...(halfTimeHome !== null ? { halfTimeHome } : {}),
                 ...(halfTimeAway !== null ? { halfTimeAway } : {}),
                 commentaryJson: JSON.stringify(existingComm),
-                status: 'draft',
+                status: isEndMatch ? 'confirmed' : 'draft',
+                ...(isEndMatch ? { confirmedByUserId: user.id, confirmedAt: new Date() } : {}),
                 updatedAt: new Date(),
               },
             });
+
+          if (isEndMatch) {
+            await recalculateSeasonStandingsAndPlayers(tx, fx.seasonId);
+          }
 
           await tx.insert(adminActivityLogs).values({
             userId: user.id,
             actorEmail: user.email,
             actorRole: user.roleName,
-            action: 'LIVE_MATCH_ACTION',
+            action: isEndMatch ? 'CONFIRM_RESULT' : 'LIVE_MATCH_ACTION',
             entityType: 'fixture',
             entityId: String(fId),
             summary,
@@ -3707,13 +3740,22 @@ async function startServer() {
                   linkUrl: `/match/${fId}`,
                   seasonId: fx.seasonId,
                 })
-              : null;
+              : isEndMatch
+                ? await dispatchNotification(tx, {
+                    type: 'published_result',
+                    title: `Full Time: ${homeTeam?.shortName ?? 'HOME'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.shortName ?? 'AWAY'}`,
+                    message: `${homeTeam?.name ?? 'Home'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.name ?? 'Away'} (Matchday ${fx.matchweek}). Standings updated.`,
+                    linkUrl: `/match/${fId}`,
+                    seasonId: fx.seasonId,
+                    isImportant: true,
+                  })
+                : null;
 
-          return { notif, nextMinute, nextPeriod, nextHomeGoals, nextAwayGoals };
+          return { notif, nextMinute, nextPeriod, nextHomeGoals, nextAwayGoals, isEndMatch };
         });
 
         broadcastSyncEvent('sync', {
-          scope: 'live_match',
+          scope: outcome.isEndMatch ? 'results_standings' : 'live_match',
           fixtureId: fId,
           seasonId: fx.seasonId,
         });

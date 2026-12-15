@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { CheckCircle2, Pause, Play, Plus, Radio, Save, Send, Timer, Trash2 } from 'lucide-react';
+import { CheckCircle2, Flag, Pause, Play, Plus, Radio, Save, Send, Timer, Trash2 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { TacticalLineupPitch } from '../../components/TacticalLineupPitch.tsx';
+import { TeamBadge } from '../../components/TeamBadge.tsx';
 import type {
   FixtureItem,
   MatchCommentaryItem,
@@ -135,7 +136,7 @@ export function AdminResultsTab({
   const [matchReport, setMatchReport] = useState('');
   const [events, setEvents] = useState<EventDraft[]>([]);
 
-  const [detailSection, setDetailSection] = useState<'report' | 'stats' | 'lineups' | 'commentary'>('report');
+  const [workspaceTab, setWorkspaceTab] = useState<'live' | 'events' | 'lineups' | 'stats' | 'report'>('live');
   const [stats, setStats] = useState<MatchStats>(DEFAULT_STATS);
   const [homeFormation, setHomeFormation] = useState('4-3-3');
   const [awayFormation, setAwayFormation] = useState('4-2-3-1');
@@ -148,6 +149,7 @@ export function AdminResultsTab({
   const [commentary, setCommentary] = useState<MatchCommentaryItem[]>([]);
 
   const [confirmDialog, setConfirmDialog] = useState(false);
+  const [confirmEndMatch, setConfirmEndMatch] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -239,6 +241,7 @@ export function AdminResultsTab({
     setCommentary(Array.isArray(parsedCommentary) ? parsedCommentary : []);
 
     setConfirmDialog(false);
+    setConfirmEndMatch(false);
     setQuickTeamId(String(selectedFixture.homeTeamId));
     setQuickPlayerId('');
     setQuickPlayerName('');
@@ -397,12 +400,13 @@ export function AdminResultsTab({
   };
 
   const applyLiveAction = async (
-    actionType: 'kickoff' | 'halftime' | 'second_half' | 'pause' | 'resume' | 'quick_event',
+    actionType: 'kickoff' | 'halftime' | 'second_half' | 'end_match' | 'pause' | 'resume' | 'quick_event',
     overridePayload?: Record<string, unknown>
   ) => {
     if (!selectedFixture) return;
     setBusy(true);
     setFeedback(null);
+    setConfirmEndMatch(false);
     try {
       const payload: Record<string, unknown> = { actionType, ...(overridePayload || {}) };
       const res = await authFetch(`/api/admin/matches/${selectedFixture.id}/live-action`, {
@@ -425,14 +429,16 @@ export function AdminResultsTab({
           actionType === 'kickoff'
             ? 'Match kicked off! Live minute clock started automatically from 1\'.'
             : actionType === 'halftime'
-              ? 'Half-time set and live clock paused at 45\'.'
+              ? '1st half ended! Half-time set and live clock paused at 45\'.'
               : actionType === 'second_half'
-                ? 'Second half started! Live minute clock running from 46\'.'
-                : actionType === 'pause'
-                  ? `Live clock paused at ${body.nextMinute}'.`
-                  : actionType === 'resume'
-                    ? `Live clock resumed from ${body.nextMinute}'.`
-                    : `Live update published (${body.nextHomeGoals}-${body.nextAwayGoals}, ${body.nextMinute}') and pushed to supporters!`,
+                ? '2nd half started! Live minute clock running from 46\'.'
+                : actionType === 'end_match'
+                  ? 'Full-time whistle! Match ended, standings recalculated, and final result published.'
+                  : actionType === 'pause'
+                    ? `Live clock paused at ${body.nextMinute}'.`
+                    : actionType === 'resume'
+                      ? `Live clock resumed from ${body.nextMinute}'.`
+                      : `Live update published (${body.nextHomeGoals}-${body.nextAwayGoals}, ${body.nextMinute}') and pushed to supporters!`,
       });
       onRefresh();
     } catch (err: unknown) {
@@ -572,489 +578,599 @@ export function AdminResultsTab({
           }}
           className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-5"
         >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#18315A] pb-3">
-            <div>
-              <h2 className="font-display text-2xl font-bold text-white">
-                {selectedFixture.homeTeam?.name} vs {selectedFixture.awayTeam?.name}
-              </h2>
-              <p className="text-xs text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
-                <span>
-                  Matchweek {selectedFixture.matchweek} · {formatDateShort(selectedFixture.matchDate)} · Current Status:{' '}
-                </span>
-                <span className="text-[#F5C518] font-semibold inline-flex items-center gap-1.5">
-                  {selectedFixture.status === 'live' ? (
-                    <>
-                      <Timer className="w-3.5 h-3.5 text-emerald-400" />
-                      LIVE {liveClockDisplay} ({selectedFixture.livePeriod || 'In Play'})
-                      {selectedFixture.liveClockRunning ? ' · Clock Running' : ' · Clock Paused'}
-                    </>
-                  ) : selectedFixture.resultDetail?.status === 'draft' ? (
-                    'Draft Saved'
-                  ) : (
-                    statusLabel(selectedFixture.status)
-                  )}
-                </span>
-              </p>
+          {/* Clean Matchday Scoreboard Banner */}
+          <div className="bg-[#091833] border border-[#18315A] rounded-2xl p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+              <span>
+                Matchweek {selectedFixture.matchweek} · {formatDateShort(selectedFixture.matchDate)} {selectedFixture.kickoffTime}
+                {selectedFixture.venueName ? ` · ${selectedFixture.venueName}` : ''}
+              </span>
+              <span className="text-[#F5C518] font-semibold inline-flex items-center gap-1.5">
+                {selectedFixture.status === 'live' ? (
+                  <>
+                    <Timer className="w-3.5 h-3.5 text-emerald-400" />
+                    LIVE {liveClockDisplay} · {selectedFixture.livePeriod || 'In Play'}
+                    {selectedFixture.liveClockRunning ? ' (Running)' : ' (Paused)'}
+                  </>
+                ) : selectedFixture.resultDetail?.status === 'draft' ? (
+                  'Draft Saved'
+                ) : (
+                  statusLabel(selectedFixture.status)
+                )}
+              </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {selectedFixture.status !== 'live' && selectedFixture.status !== 'full_time' && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void applyLiveAction('kickoff')}
-                  className="min-h-[36px] px-3 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold inline-flex items-center gap-1.5"
-                >
-                  <Play className="w-3.5 h-3.5" />
-                  Kick Off Match (Start 1&apos;)
-                </button>
-              )}
-              {selectedFixture.status === 'live' && (
-                <>
-                  {selectedFixture.liveClockRunning ? (
+            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+              <div className="flex items-center justify-end gap-2.5 min-w-0">
+                <span className="font-display text-base sm:text-xl font-bold text-white truncate text-right">
+                  {selectedFixture.homeTeam?.name}
+                </span>
+                <TeamBadge
+                  name={selectedFixture.homeTeam?.name ?? 'Home'}
+                  shortName={selectedFixture.homeTeam?.shortName}
+                  badgeUrl={selectedFixture.homeTeam?.badgeUrl}
+                  primaryColor={selectedFixture.homeTeam?.primaryColor}
+                  secondaryColor={selectedFixture.homeTeam?.secondaryColor}
+                  size={34}
+                />
+              </div>
+              <div className="px-4 py-1.5 rounded-xl bg-[#071428] border border-[#1E3A6B] text-center">
+                <span className="font-mono-tabular text-2xl sm:text-3xl font-extrabold text-[#F5C518]">
+                  {homeGoals} - {awayGoals}
+                </span>
+              </div>
+              <div className="flex items-center justify-start gap-2.5 min-w-0">
+                <TeamBadge
+                  name={selectedFixture.awayTeam?.name ?? 'Away'}
+                  shortName={selectedFixture.awayTeam?.shortName}
+                  badgeUrl={selectedFixture.awayTeam?.badgeUrl}
+                  primaryColor={selectedFixture.awayTeam?.primaryColor}
+                  secondaryColor={selectedFixture.awayTeam?.secondaryColor}
+                  size={34}
+                />
+                <span className="font-display text-base sm:text-xl font-bold text-white truncate">
+                  {selectedFixture.awayTeam?.name}
+                </span>
+              </div>
+            </div>
+
+            {/* Guided Match Phase Stepper */}
+            <div className="border-t border-[#18315A] pt-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedFixture.status !== 'live' && selectedFixture.status !== 'full_time' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void applyLiveAction('kickoff')}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    Kick Off 1st Half (Start 1&apos;)
+                  </button>
+                )}
+
+                {selectedFixture.status === 'live' && (
+                  <>
+                    {selectedFixture.liveClockRunning ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void applyLiveAction('pause')}
+                        className="min-h-[38px] px-3 rounded-xl bg-amber-900/75 hover:bg-amber-800 text-amber-100 text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Pause className="w-3.5 h-3.5" />
+                        Pause Clock
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void applyLiveAction('resume')}
+                        className="min-h-[38px] px-3 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Resume Clock
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void applyLiveAction('pause')}
-                      className="min-h-[36px] px-2.5 rounded-lg bg-amber-900/70 hover:bg-amber-800 text-amber-100 text-xs font-semibold inline-flex items-center gap-1"
+                      onClick={() => void applyLiveAction('halftime')}
+                      className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border transition-colors ${
+                        selectedFixture.livePeriod === '1st Half'
+                          ? 'bg-amber-500 hover:bg-amber-400 text-[#071428] border-amber-300'
+                          : 'bg-[#15315E] hover:bg-[#1D407A] text-white border-[#1E3A6B]'
+                      }`}
                     >
-                      <Pause className="w-3.5 h-3.5" />
-                      Pause
+                      End 1st Half (Half Time)
                     </button>
-                  ) : (
+
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void applyLiveAction('resume')}
-                      className="min-h-[36px] px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1"
+                      onClick={() => void applyLiveAction('second_half')}
+                      className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border transition-colors ${
+                        selectedFixture.livePeriod === 'Half Time'
+                          ? 'bg-[#1D6FF2] hover:bg-[#155AD0] text-white border-blue-400'
+                          : 'bg-[#15315E] hover:bg-[#1D407A] text-white border-[#1E3A6B]'
+                      }`}
                     >
                       <Play className="w-3.5 h-3.5" />
-                      Resume
+                      Start 2nd Half (46&apos;)
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void applyLiveAction('halftime')}
-                    className="min-h-[36px] px-2.5 rounded-lg bg-[#15315E] hover:bg-[#1D407A] text-white text-xs font-semibold"
-                  >
-                    Half Time
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void applyLiveAction('second_half')}
-                    className="min-h-[36px] px-2.5 rounded-lg bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-xs font-semibold"
-                  >
-                    Start 2nd Half (46&apos;)
-                  </button>
-                </>
-              )}
 
-              <div>
-                <label className="block text-[10px] text-slate-400">Set Min</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={130}
-                  value={liveMinute}
-                  onChange={(e) => setLiveMinute(e.target.value)}
-                  className="w-16 min-h-[36px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white font-mono-tabular text-center"
-                />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmEndMatch((v) => !v)}
+                      className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border transition-colors ${
+                        selectedFixture.livePeriod === '2nd Half' || selectedFixture.livePeriod === 'Added Time'
+                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400'
+                          : 'bg-[#0E2242] hover:bg-emerald-800/70 text-emerald-200 border-emerald-700/70'
+                      }`}
+                    >
+                      <Flag className="w-3.5 h-3.5" />
+                      End 2nd Half (Full Time)
+                    </button>
+                  </>
+                )}
               </div>
-              <div>
-                <label className="block text-[10px] text-slate-400">Period</label>
-                <select
-                  value={livePeriod}
-                  onChange={(e) => setLivePeriod(e.target.value)}
-                  className="min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
-                >
-                  <option value="1st Half">1st Half</option>
-                  <option value="Half Time">Half Time</option>
-                  <option value="2nd Half">2nd Half</option>
-                  <option value="Added Time">Added Time</option>
-                  <option value="Full Time">Full Time</option>
-                </select>
+
+              <div className="flex items-end gap-2">
+                <div>
+                  <label className="block text-[10px] text-slate-400">Set Min</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={130}
+                    value={liveMinute}
+                    onChange={(e) => setLiveMinute(e.target.value)}
+                    className="w-16 min-h-[36px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white font-mono-tabular text-center"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-400">Period</label>
+                  <select
+                    value={livePeriod}
+                    onChange={(e) => setLivePeriod(e.target.value)}
+                    className="min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                  >
+                    <option value="1st Half">1st Half</option>
+                    <option value="Half Time">Half Time</option>
+                    <option value="2nd Half">2nd Half</option>
+                    <option value="Added Time">Added Time</option>
+                    <option value="Full Time">Full Time</option>
+                  </select>
+                </div>
               </div>
             </div>
+
+            {confirmEndMatch && selectedFixture.status === 'live' && (
+              <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-emerald-100">
+                  <strong>End 2nd Half &amp; Finish Match?</strong> Final score{' '}
+                  <span className="font-mono-tabular font-bold text-[#F5C518]">
+                    {selectedFixture.homeTeam?.shortName} {homeGoals} - {awayGoals}{' '}
+                    {selectedFixture.awayTeam?.shortName}
+                  </span>{' '}
+                  will be published and standings recalculated.
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void applyLiveAction('end_match')}
+                    className="min-h-[34px] px-3.5 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold"
+                  >
+                    Confirm Full Time
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmEndMatch(false)}
+                    className="min-h-[34px] px-3 rounded-lg bg-[#071428] text-slate-200 text-xs font-semibold"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Instant Live Match Update Bar */}
-          {selectedFixture.status !== 'full_time' && (
-            <div className="bg-[#091833] border border-emerald-700/60 rounded-xl p-3.5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
-                  <h3 className="text-xs sm:text-sm font-bold text-white">
-                    Quick Live Update (Pushes Instantly While Match Is Live)
-                  </h3>
-                </div>
-                <span className="text-[11px] text-emerald-300 font-mono-tabular">
-                  Auto Minute: {selectedFixture.status === 'live' ? liveClockDisplay : `${liveMinute || 1}'`}
-                </span>
-              </div>
+          {/* User-Friendly Match Workspace Tabs */}
+          <div className="flex flex-wrap gap-1.5 bg-[#091833] p-1.5 rounded-xl border border-[#18315A]">
+            {(
+              [
+                { key: 'live', label: 'Live & Score' },
+                { key: 'events', label: `Events & Scorers (${events.length})` },
+                { key: 'lineups', label: 'Lineups & Pitch' },
+                { key: 'stats', label: 'Match Stats' },
+                { key: 'report', label: `Report & Commentary (${commentary.length})` },
+              ] as const
+            ).map((tabItem) => (
+              <button
+                key={tabItem.key}
+                type="button"
+                onClick={() => setWorkspaceTab(tabItem.key)}
+                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-bold transition-colors ${
+                  workspaceTab === tabItem.key
+                    ? 'bg-[#1D6FF2] text-white shadow-sm'
+                    : 'text-slate-300 hover:text-white hover:bg-[#0E2242]'
+                }`}
+              >
+                {tabItem.label}
+              </button>
+            ))}
+          </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                <select
-                  aria-label="Live update team"
-                  value={quickTeamId || String(selectedFixture.homeTeamId)}
-                  onChange={(e) => {
-                    setQuickTeamId(e.target.value);
-                    setQuickPlayerId('');
-                  }}
-                  className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
-                >
-                  <option value={selectedFixture.homeTeamId}>
-                    {selectedFixture.homeTeam?.shortName}
-                  </option>
-                  <option value={selectedFixture.awayTeamId}>
-                    {selectedFixture.awayTeam?.shortName}
-                  </option>
-                </select>
+          {workspaceTab === 'live' && (
+            <div className="space-y-4">
+              {/* Instant Live Match Update Bar */}
+              {selectedFixture.status !== 'full_time' && (
+                <div className="bg-[#091833] border border-emerald-700/60 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
+                      <h3 className="text-xs sm:text-sm font-bold text-white">
+                        Quick Live Event (Updates Score &amp; Pushes Instantly)
+                      </h3>
+                    </div>
+                    <span className="text-[11px] text-emerald-300 font-mono-tabular">
+                      Auto Minute: {selectedFixture.status === 'live' ? liveClockDisplay : `${liveMinute || 1}'`}
+                    </span>
+                  </div>
 
-                <select
-                  aria-label="Live update event type"
-                  value={quickEventType}
-                  onChange={(e) => setQuickEventType(e.target.value)}
-                  className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
-                >
-                  <option value="goal">Goal (+1)</option>
-                  <option value="penalty_goal">Penalty Goal (+1)</option>
-                  <option value="penalty_missed">Penalty Missed (✕)</option>
-                  <option value="own_goal">Own Goal (+1 Opp)</option>
-                  <option value="yellow_card">Yellow Card</option>
-                  <option value="red_card">Red Card</option>
-                  <option value="substitution">Substitution</option>
-                  <option value="commentary">Commentary Note</option>
-                </select>
-
-                <input
-                  type="number"
-                  min={1}
-                  max={130}
-                  value={quickMinute}
-                  onChange={(e) => setQuickMinute(e.target.value)}
-                  placeholder={`${selectedFixture.status === 'live' ? computedLiveMin : 1}'`}
-                  className="sm:col-span-1 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white font-mono-tabular text-center"
-                />
-
-                {quickEventType !== 'commentary' && (
-                  <>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                     <select
-                      value={quickPlayerId}
+                      aria-label="Live update team"
+                      value={quickTeamId || String(selectedFixture.homeTeamId)}
                       onChange={(e) => {
-                        const pid = e.target.value;
-                        const roster =
-                          playersByTeam.get(Number(quickTeamId || selectedFixture.homeTeamId)) ?? [];
-                        const found = roster.find((p) => String(p.id) === pid);
-                        setQuickPlayerId(pid);
-                        if (found) setQuickPlayerName(found.fullName);
+                        setQuickTeamId(e.target.value);
+                        setQuickPlayerId('');
                       }}
                       className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
                     >
-                      <option value="">
-                        {quickEventType === 'substitution' ? 'Sub On (Roster)...' : 'Player (Roster)...'}
+                      <option value={selectedFixture.homeTeamId}>
+                        {selectedFixture.homeTeam?.shortName}
                       </option>
-                      {(playersByTeam.get(Number(quickTeamId || selectedFixture.homeTeamId)) ?? []).map(
-                        (p) => (
-                          <option key={p.id} value={p.id}>
-                            #{p.shirtNumber ?? '-'} {p.fullName}
-                          </option>
-                        )
-                      )}
+                      <option value={selectedFixture.awayTeamId}>
+                        {selectedFixture.awayTeam?.shortName}
+                      </option>
+                    </select>
+
+                    <select
+                      aria-label="Live update event type"
+                      value={quickEventType}
+                      onChange={(e) => setQuickEventType(e.target.value)}
+                      className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                    >
+                      <option value="goal">Goal (+1)</option>
+                      <option value="penalty_goal">Penalty Goal (+1)</option>
+                      <option value="penalty_missed">Penalty Missed (✕)</option>
+                      <option value="own_goal">Own Goal (+1 Opp)</option>
+                      <option value="yellow_card">Yellow Card</option>
+                      <option value="red_card">Red Card</option>
+                      <option value="substitution">Substitution</option>
+                      <option value="commentary">Commentary Note</option>
                     </select>
 
                     <input
-                      value={quickPlayerName}
-                      onChange={(e) => setQuickPlayerName(e.target.value)}
-                      placeholder={
-                        quickEventType === 'substitution' ? 'Player On (In)' : 'Player name'
-                      }
-                      className="sm:col-span-2 min-h-[38px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                      type="number"
+                      min={1}
+                      max={130}
+                      value={quickMinute}
+                      onChange={(e) => setQuickMinute(e.target.value)}
+                      placeholder={`${selectedFixture.status === 'live' ? computedLiveMin : 1}'`}
+                      className="sm:col-span-1 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white font-mono-tabular text-center"
                     />
+
+                    {quickEventType !== 'commentary' && (
+                      <>
+                        <select
+                          value={quickPlayerId}
+                          onChange={(e) => {
+                            const pid = e.target.value;
+                            const roster =
+                              playersByTeam.get(Number(quickTeamId || selectedFixture.homeTeamId)) ?? [];
+                            const found = roster.find((p) => String(p.id) === pid);
+                            setQuickPlayerId(pid);
+                            if (found) setQuickPlayerName(found.fullName);
+                          }}
+                          className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                        >
+                          <option value="">
+                            {quickEventType === 'substitution' ? 'Sub On (Roster)...' : 'Player (Roster)...'}
+                          </option>
+                          {(playersByTeam.get(Number(quickTeamId || selectedFixture.homeTeamId)) ?? []).map(
+                            (p) => (
+                              <option key={p.id} value={p.id}>
+                                #{p.shirtNumber ?? '-'} {p.fullName}
+                              </option>
+                            )
+                          )}
+                        </select>
+
+                        <input
+                          value={quickPlayerName}
+                          onChange={(e) => setQuickPlayerName(e.target.value)}
+                          placeholder={
+                            quickEventType === 'substitution' ? 'Player On (In)' : 'Player name'
+                          }
+                          className="sm:col-span-2 min-h-[38px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                        />
+
+                        <input
+                          value={quickAssistName}
+                          onChange={(e) => setQuickAssistName(e.target.value)}
+                          placeholder={
+                            quickEventType === 'substitution' ? 'Player Off (Out)' : 'Assist / note'
+                          }
+                          className="sm:col-span-3 min-h-[38px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                        />
+                      </>
+                    )}
 
                     <input
-                      value={quickAssistName}
-                      onChange={(e) => setQuickAssistName(e.target.value)}
-                      placeholder={
-                        quickEventType === 'substitution' ? 'Player Off (Out)' : 'Assist / note'
-                      }
-                      className="sm:col-span-3 min-h-[38px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                      value={quickCommentary}
+                      onChange={(e) => setQuickCommentary(e.target.value)}
+                      placeholder="Optional live commentary note (e.g., Brilliant counter-attack finish!)"
+                      className={`${
+                        quickEventType === 'commentary' ? 'sm:col-span-5' : 'sm:col-span-9'
+                      } min-h-[38px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white`}
                     />
-                  </>
-                )}
 
-                <input
-                  value={quickCommentary}
-                  onChange={(e) => setQuickCommentary(e.target.value)}
-                  placeholder="Optional live commentary note (e.g., Brilliant counter-attack finish!)"
-                  className={`${
-                    quickEventType === 'commentary' ? 'sm:col-span-5' : 'sm:col-span-9'
-                  } min-h-[38px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white`}
-                />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void applyLiveAction('quick_event', {
+                          teamId: Number(quickTeamId || selectedFixture.homeTeamId),
+                          eventType: quickEventType,
+                          playerId: quickPlayerId ? Number(quickPlayerId) : null,
+                          playerName: quickPlayerName,
+                          assistPlayerName: quickAssistName,
+                          minute: quickMinute ? Number(quickMinute) : computedLiveMin,
+                          commentaryText: quickCommentary,
+                        })
+                      }
+                      className="sm:col-span-3 min-h-[38px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Push Live Update
+                    </button>
+                  </div>
+                </div>
+              )}
 
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void applyLiveAction('quick_event', {
-                      teamId: Number(quickTeamId || selectedFixture.homeTeamId),
-                      eventType: quickEventType,
-                      playerId: quickPlayerId ? Number(quickPlayerId) : null,
-                      playerName: quickPlayerName,
-                      assistPlayerName: quickAssistName,
-                      minute: quickMinute ? Number(quickMinute) : computedLiveMin,
-                      commentaryText: quickCommentary,
-                    })
-                  }
-                  className="sm:col-span-3 min-h-[38px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  Push Live Update
-                </button>
+              {/* Score Inputs */}
+              <div className="bg-[#091833] border border-[#18315A] rounded-xl p-4 space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                  Match Scoreboard Override
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1 font-semibold">
+                      {selectedFixture.homeTeam?.shortName} Goals *
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      value={homeGoals}
+                      onChange={(e) => setHomeGoals(e.target.value)}
+                      className="w-full min-h-[48px] px-3 rounded-xl bg-[#071428] border border-[#1E3A6B] font-mono-tabular text-2xl font-bold text-[#F5C518] text-center"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1 font-semibold">
+                      {selectedFixture.awayTeam?.shortName} Goals *
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      value={awayGoals}
+                      onChange={(e) => setAwayGoals(e.target.value)}
+                      className="w-full min-h-[48px] px-3 rounded-xl bg-[#071428] border border-[#1E3A6B] font-mono-tabular text-2xl font-bold text-[#F5C518] text-center"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">Half-Time Home</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={halfTimeHome}
+                      onChange={(e) => setHalfTimeHome(e.target.value)}
+                      placeholder="-"
+                      className="w-full min-h-[48px] px-3 rounded-xl bg-[#071428] border border-[#1E3A6B] font-mono-tabular text-lg text-white text-center"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">Half-Time Away</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={halfTimeAway}
+                      onChange={(e) => setHalfTimeAway(e.target.value)}
+                      placeholder="-"
+                      className="w-full min-h-[48px] px-3 rounded-xl bg-[#071428] border border-[#1E3A6B] font-mono-tabular text-lg text-white text-center"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
           )}
 
-          {/* Score Inputs */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <div>
-              <label className="block text-xs text-slate-300 mb-1 font-semibold">
-                {selectedFixture.homeTeam?.shortName} Goals *
-              </label>
-              <input
-                type="number"
-                min={0}
-                required
-                value={homeGoals}
-                onChange={(e) => setHomeGoals(e.target.value)}
-                className="w-full min-h-[48px] px-3 rounded-xl bg-[#071428] border border-[#1E3A6B] font-mono-tabular text-2xl font-bold text-[#F5C518] text-center"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-300 mb-1 font-semibold">
-                {selectedFixture.awayTeam?.shortName} Goals *
-              </label>
-              <input
-                type="number"
-                min={0}
-                required
-                value={awayGoals}
-                onChange={(e) => setAwayGoals(e.target.value)}
-                className="w-full min-h-[48px] px-3 rounded-xl bg-[#071428] border border-[#1E3A6B] font-mono-tabular text-2xl font-bold text-[#F5C518] text-center"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">Half-Time Home</label>
-              <input
-                type="number"
-                min={0}
-                value={halfTimeHome}
-                onChange={(e) => setHalfTimeHome(e.target.value)}
-                placeholder="-"
-                className="w-full min-h-[48px] px-3 rounded-xl bg-[#071428] border border-[#1E3A6B] font-mono-tabular text-lg text-white text-center"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">Half-Time Away</label>
-              <input
-                type="number"
-                min={0}
-                value={halfTimeAway}
-                onChange={(e) => setHalfTimeAway(e.target.value)}
-                placeholder="-"
-                className="w-full min-h-[48px] px-3 rounded-xl bg-[#071428] border border-[#1E3A6B] font-mono-tabular text-lg text-white text-center"
-              />
-            </div>
-          </div>
-
-          {/* Match Events Builder */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white">
-                Match Events (Goals, Cards, Substitutions)
-              </h3>
-              <button
-                type="button"
-                onClick={addEventRow}
-                className="min-h-[36px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D407A] text-white text-xs font-semibold inline-flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add Event
-              </button>
-            </div>
-
-            {events.map((ev, idx) => {
-              const teamRoster = playersByTeam.get(Number(ev.teamId)) ?? [];
-              const isSub = ev.eventType === 'substitution';
-              return (
-                <div
-                  key={idx}
-                  className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-[#091833] border border-[#18315A] rounded-xl p-2.5 items-center"
-                >
-                  <select
-                    value={ev.teamId}
-                    onChange={(e) => updateEventRow(idx, { teamId: Number(e.target.value), playerId: '' })}
-                    className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
-                  >
-                    <option value={selectedFixture.homeTeamId}>
-                      {selectedFixture.homeTeam?.shortName}
-                    </option>
-                    <option value={selectedFixture.awayTeamId}>
-                      {selectedFixture.awayTeam?.shortName}
-                    </option>
-                  </select>
-
-                  <select
-                    value={ev.eventType}
-                    onChange={(e) => updateEventRow(idx, { eventType: e.target.value })}
-                    className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
-                  >
-                    <option value="goal">Goal</option>
-                    <option value="penalty_goal">Penalty Goal</option>
-                    <option value="penalty_missed">Penalty Missed</option>
-                    <option value="own_goal">Own Goal</option>
-                    <option value="yellow_card">Yellow Card</option>
-                    <option value="red_card">Red Card</option>
-                    <option value="substitution">Substitution</option>
-                  </select>
-
-                  <input
-                    type="number"
-                    min={1}
-                    max={130}
-                    value={ev.minute}
-                    onChange={(e) => updateEventRow(idx, { minute: Number(e.target.value) })}
-                    placeholder="Min"
-                    title="Minute"
-                    className="sm:col-span-1 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white font-mono-tabular"
-                  />
-
-                  <select
-                    value={ev.playerId}
-                    onChange={(e) => {
-                      const pid = e.target.value;
-                      const found = teamRoster.find((p) => String(p.id) === pid);
-                      updateEventRow(idx, {
-                        playerId: pid,
-                        playerName: found ? found.fullName : ev.playerName,
-                      });
-                    }}
-                    className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
-                  >
-                    <option value="">{isSub ? 'Player On...' : 'Roster Player...'}</option>
-                    {teamRoster.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        #{p.shirtNumber ?? '-'} {p.fullName}
-                      </option>
-                    ))}
-                  </select>
-
-                  <input
-                    value={ev.playerName}
-                    onChange={(e) => updateEventRow(idx, { playerName: e.target.value })}
-                    placeholder={isSub ? 'Player On (In)' : 'Player name'}
-                    className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
-                  />
-
-                  <input
-                    value={ev.assistPlayerName}
-                    onChange={(e) => updateEventRow(idx, { assistPlayerName: e.target.value })}
-                    placeholder={isSub ? 'Player Off (Out)' : 'Assist'}
-                    className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={() => removeEventRow(idx)}
-                    aria-label="Remove event"
-                    className="sm:col-span-1 min-h-[38px] flex items-center justify-center rounded-lg bg-red-950/70 text-red-200 hover:bg-red-900"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Detail Sections Switcher: Report | Stats | Lineups | Commentary */}
-          <div className="border-t border-[#18315A] pt-4 space-y-4">
-            <div className="flex flex-wrap gap-1.5 bg-[#091833] p-1 rounded-xl border border-[#18315A] w-fit">
-              {(
-                [
-                  { key: 'report', label: 'Report & Facts' },
-                  { key: 'stats', label: 'Match Stats' },
-                  { key: 'lineups', label: 'Lineups' },
-                  { key: 'commentary', label: `Commentary (${commentary.length})` },
-                ] as const
-              ).map((sec) => (
+          {workspaceTab === 'events' && (
+            <div className="space-y-2.5 bg-[#091833] border border-[#18315A] rounded-xl p-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-white">
+                  Match Events (Goals, Cards, Penalties, Substitutions)
+                </h3>
                 <button
-                  key={sec.key}
                   type="button"
-                  onClick={() => setDetailSection(sec.key)}
-                  className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold ${
-                    detailSection === sec.key
-                      ? 'bg-[#1D6FF2] text-white'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
+                  onClick={addEventRow}
+                  className="min-h-[36px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D407A] text-white text-xs font-semibold inline-flex items-center gap-1"
                 >
-                  {sec.label}
+                  <Plus className="w-3.5 h-3.5" /> Add Event
                 </button>
-              ))}
-            </div>
+              </div>
 
-            {detailSection === 'report' && (
-              <div className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Referee</label>
-                    <input
-                      value={referee}
-                      onChange={(e) => setReferee(e.target.value)}
-                      placeholder="Match official"
-                      className="w-full min-h-[42px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Attendance</label>
+              {events.length === 0 && (
+                <p className="text-xs text-slate-400 py-3">
+                  No match events recorded yet. Use Quick Live Event or click &quot;Add Event&quot; above.
+                </p>
+              )}
+
+              {events.map((ev, idx) => {
+                const teamRoster = playersByTeam.get(Number(ev.teamId)) ?? [];
+                const isSub = ev.eventType === 'substitution';
+                return (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-[#0E2242] border border-[#18315A] rounded-xl p-2.5 items-center"
+                  >
+                    <select
+                      value={ev.teamId}
+                      onChange={(e) => updateEventRow(idx, { teamId: Number(e.target.value), playerId: '' })}
+                      className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                    >
+                      <option value={selectedFixture.homeTeamId}>
+                        {selectedFixture.homeTeam?.shortName}
+                      </option>
+                      <option value={selectedFixture.awayTeamId}>
+                        {selectedFixture.awayTeam?.shortName}
+                      </option>
+                    </select>
+
+                    <select
+                      value={ev.eventType}
+                      onChange={(e) => updateEventRow(idx, { eventType: e.target.value })}
+                      className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                    >
+                      <option value="goal">Goal</option>
+                      <option value="penalty_goal">Penalty Goal</option>
+                      <option value="penalty_missed">Penalty Missed</option>
+                      <option value="own_goal">Own Goal</option>
+                      <option value="yellow_card">Yellow Card</option>
+                      <option value="red_card">Red Card</option>
+                      <option value="substitution">Substitution</option>
+                    </select>
+
                     <input
                       type="number"
-                      min={0}
-                      value={attendance}
-                      onChange={(e) => setAttendance(e.target.value)}
-                      placeholder="Spectators"
-                      className="w-full min-h-[42px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+                      min={1}
+                      max={130}
+                      value={ev.minute}
+                      onChange={(e) => updateEventRow(idx, { minute: Number(e.target.value) })}
+                      placeholder="Min"
+                      title="Minute"
+                      className="sm:col-span-1 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white font-mono-tabular"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">Player of the Match</label>
+
                     <select
-                      value={motmPlayerId}
-                      onChange={(e) => setMotmPlayerId(e.target.value)}
-                      className="w-full min-h-[42px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+                      value={ev.playerId}
+                      onChange={(e) => {
+                        const pid = e.target.value;
+                        const found = teamRoster.find((p) => String(p.id) === pid);
+                        updateEventRow(idx, {
+                          playerId: pid,
+                          playerName: found ? found.fullName : ev.playerName,
+                        });
+                      }}
+                      className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
                     >
-                      <option value="">None Selected</option>
-                      {combinedPlayers.map((p) => (
+                      <option value="">{isSub ? 'Player On...' : 'Roster Player...'}</option>
+                      {teamRoster.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.fullName}
+                          #{p.shirtNumber ?? '-'} {p.fullName}
                         </option>
                       ))}
                     </select>
+
+                    <input
+                      value={ev.playerName}
+                      onChange={(e) => updateEventRow(idx, { playerName: e.target.value })}
+                      placeholder={isSub ? 'Player On (In)' : 'Player name'}
+                      className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                    />
+
+                    <input
+                      value={ev.assistPlayerName}
+                      onChange={(e) => updateEventRow(idx, { assistPlayerName: e.target.value })}
+                      placeholder={isSub ? 'Player Off (Out)' : 'Assist'}
+                      className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                    />
+
+                    <button
+                      type="button"
+                      onClick={() => removeEventRow(idx)}
+                      aria-label="Remove event"
+                      className="sm:col-span-1 min-h-[38px] flex items-center justify-center rounded-lg bg-red-950/70 text-red-200 hover:bg-red-900"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1">Official Match Report</label>
-                  <textarea
-                    rows={3}
-                    value={matchReport}
-                    onChange={(e) => setMatchReport(e.target.value)}
-                    placeholder="Write tactical summary, key turning points, and disciplinary notes..."
-                    className="w-full p-3 rounded-xl bg-[#071428] border border-[#1E3A6B] text-sm text-white"
-                  />
+                );
+              })}
+            </div>
+          )}
+
+          {workspaceTab === 'report' && (
+              <div className="space-y-4">
+                <div className="bg-[#091833] border border-[#18315A] rounded-xl p-4 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs text-slate-300 mb-1">Referee</label>
+                      <input
+                        value={referee}
+                        onChange={(e) => setReferee(e.target.value)}
+                        placeholder="Match official"
+                        className="w-full min-h-[42px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-300 mb-1">Attendance</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={attendance}
+                        onChange={(e) => setAttendance(e.target.value)}
+                        placeholder="Spectators"
+                        className="w-full min-h-[42px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-300 mb-1">Player of the Match</label>
+                      <select
+                        value={motmPlayerId}
+                        onChange={(e) => setMotmPlayerId(e.target.value)}
+                        className="w-full min-h-[42px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+                      >
+                        <option value="">None Selected</option>
+                        {combinedPlayers.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.fullName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">Official Match Report</label>
+                    <textarea
+                      rows={3}
+                      value={matchReport}
+                      onChange={(e) => setMatchReport(e.target.value)}
+                      placeholder="Write tactical summary, key turning points, and disciplinary notes..."
+                      className="w-full p-3 rounded-xl bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+                    />
+                  </div>
                 </div>
               </div>
             )}
 
-            {detailSection === 'stats' && (
+            {workspaceTab === 'stats' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#091833] border border-[#18315A] rounded-xl p-4">
                 {(
                   [
@@ -1097,7 +1213,7 @@ export function AdminResultsTab({
               </div>
             )}
 
-            {detailSection === 'lineups' && (
+            {workspaceTab === 'lineups' && (
               <div className="space-y-4 bg-[#091833] border border-[#18315A] rounded-xl p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs text-slate-300">
@@ -1297,7 +1413,7 @@ export function AdminResultsTab({
               </div>
             )}
 
-            {detailSection === 'commentary' && (
+            {workspaceTab === 'report' && (
               <div className="space-y-2.5 bg-[#091833] border border-[#18315A] rounded-xl p-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-300">
@@ -1371,7 +1487,6 @@ export function AdminResultsTab({
                 ))}
               </div>
             )}
-          </div>
 
           {confirmDialog && (
             <div className="p-4 rounded-xl bg-amber-950/70 border border-[#F5C518] space-y-3">

@@ -31,7 +31,7 @@ export const DEFAULT_BRANDING_CONFIG: BrandingConfig = {
   homepageBannerEnabled: false,
   footerBrandText: 'ITEX LEAGUE',
   footerTagline: 'Play · Compete · Excel — Official Football Tournament Management Platform.',
-  footerCopyright: 'ITEX League Competition Platform · Synchronized in real time.',
+  footerCopyright: '© 2026 NABZ TECHNOLOGIES. All rights reserved.',
 };
 
 export const HERO_SLIDE_CATEGORIES = [

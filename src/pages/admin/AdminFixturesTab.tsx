@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { CalendarPlus, Pause, Play, Radio, RefreshCw, Send, Trash2, Wand2 } from 'lucide-react';
+import { CalendarPlus, Flag, Pause, Play, Radio, RefreshCw, Send, Trash2, Wand2 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
 import type { FixtureItem, PlayerItem, Season, TeamDetail, Venue } from '../../types/league.ts';
@@ -43,6 +43,7 @@ export function AdminFixturesTab({
   const [liveMinute, setLiveMinute] = useState('');
   const [livePeriod, setLivePeriod] = useState('1st Half');
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [confirmEndFixtureId, setConfirmEndFixtureId] = useState<number | null>(null);
 
   // Inline live match updater state inside Fixtures
   const [inlineLiveId, setInlineLiveId] = useState<number | null>(null);
@@ -196,11 +197,12 @@ export function AdminFixturesTab({
 
   const submitFixtureLiveAction = async (
     fx: FixtureItem,
-    actionType: 'kickoff' | 'halftime' | 'second_half' | 'pause' | 'resume' | 'quick_event',
+    actionType: 'kickoff' | 'halftime' | 'second_half' | 'end_match' | 'pause' | 'resume' | 'quick_event',
     extra?: Record<string, unknown>
   ) => {
     setBusy(true);
     setFeedback(null);
+    setConfirmEndFixtureId(null);
     try {
       const res = await authFetch(`/api/admin/matches/${fx.id}/live-action`, {
         method: 'POST',
@@ -216,12 +218,21 @@ export function AdminFixturesTab({
         setLiveCustomMin('');
         setLiveNote('');
       }
+      if (actionType === 'end_match') {
+        setInlineLiveId(null);
+      }
       setFeedback({
         type: 'ok',
         text:
-          actionType === 'quick_event'
-            ? `Live update published (${body.nextHomeGoals}-${body.nextAwayGoals}, ${body.nextMinute}')!`
-            : `Match live status updated (${body.nextPeriod}, ${body.nextMinute}').`,
+          actionType === 'end_match'
+            ? `Full-time whistle for ${fx.homeTeam?.shortName} vs ${fx.awayTeam?.shortName}! Result confirmed and standings updated.`
+            : actionType === 'halftime'
+              ? `1st half ended for ${fx.homeTeam?.shortName} vs ${fx.awayTeam?.shortName} (Half Time · 45').`
+              : actionType === 'second_half'
+                ? `2nd half started for ${fx.homeTeam?.shortName} vs ${fx.awayTeam?.shortName} (46').`
+                : actionType === 'quick_event'
+                  ? `Live update published (${body.nextHomeGoals}-${body.nextAwayGoals}, ${body.nextMinute}')!`
+                  : `Match live status updated (${body.nextPeriod}, ${body.nextMinute}').`,
       });
       onRefresh();
     } catch (err: unknown) {
@@ -654,20 +665,64 @@ export function AdminFixturesTab({
                         type="button"
                         disabled={busy}
                         onClick={() => void submitFixtureLiveAction(fx, 'halftime')}
-                        className="min-h-[32px] px-2.5 rounded-lg bg-[#15315E] text-white text-[11px] font-semibold"
+                        className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold ${
+                          fx.livePeriod === '1st Half'
+                            ? 'bg-amber-500 text-[#071428]'
+                            : 'bg-[#15315E] text-white'
+                        }`}
                       >
-                        Half Time
+                        End 1st Half (HT)
                       </button>
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => void submitFixtureLiveAction(fx, 'second_half')}
-                        className="min-h-[32px] px-2.5 rounded-lg bg-[#1D6FF2] text-white text-[11px] font-semibold"
+                        className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold ${
+                          fx.livePeriod === 'Half Time'
+                            ? 'bg-[#1D6FF2] text-white'
+                            : 'bg-[#15315E] text-white'
+                        }`}
                       >
-                        2nd Half (46&apos;)
+                        Start 2nd Half (46&apos;)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          setConfirmEndFixtureId(confirmEndFixtureId === fx.id ? null : fx.id)
+                        }
+                        className="min-h-[32px] px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                      >
+                        <Flag className="w-3 h-3" />
+                        End 2nd Half (FT)
                       </button>
                     </div>
                   </div>
+
+                  {confirmEndFixtureId === fx.id && (
+                    <div className="p-2.5 rounded-lg bg-emerald-950/70 border border-emerald-500 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-emerald-100">
+                        Finish match <strong>{fx.homeTeam?.shortName} {fx.homeScore ?? 0}-{fx.awayScore ?? 0} {fx.awayTeam?.shortName}</strong> and update standings?
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void submitFixtureLiveAction(fx, 'end_match')}
+                          className="min-h-[30px] px-3 rounded-md bg-[#16A34A] hover:bg-[#15803D] text-white font-bold"
+                        >
+                          Confirm Full Time
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmEndFixtureId(null)}
+                          className="min-h-[30px] px-2.5 rounded-md bg-[#071428] text-slate-200"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                     <select
