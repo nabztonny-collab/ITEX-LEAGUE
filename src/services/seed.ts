@@ -105,24 +105,19 @@ async function ensureDefaultSiteConfigs() {
       const pubBrand = JSON.parse(brandingRow.publishedJson || '{}') as Record<string, unknown>;
       const draftBrand = JSON.parse(brandingRow.draftJson || '{}') as Record<string, unknown>;
       const logoPath = DEFAULT_BRANDING_CONFIG.logoUrl;
+      const oldDefaultLogo = '/assets/aistudio/IMG-20261211-WA2025_4aaffd09.jpg';
+      const logoKeys = ['logoUrl', 'logoLightUrl', 'logoDarkUrl', 'appIconUrl', 'faviconUrl'] as const;
       let changed = false;
 
-      if (!pubBrand.logoUrl) {
-        pubBrand.logoUrl = logoPath;
-        if (!pubBrand.logoLightUrl) pubBrand.logoLightUrl = logoPath;
-        if (!pubBrand.logoDarkUrl) pubBrand.logoDarkUrl = logoPath;
-        if (!pubBrand.appIconUrl) pubBrand.appIconUrl = logoPath;
-        if (!pubBrand.faviconUrl) pubBrand.faviconUrl = logoPath;
-        changed = true;
-      }
-
-      if (!draftBrand.logoUrl) {
-        draftBrand.logoUrl = logoPath;
-        if (!draftBrand.logoLightUrl) draftBrand.logoLightUrl = logoPath;
-        if (!draftBrand.logoDarkUrl) draftBrand.logoDarkUrl = logoPath;
-        if (!draftBrand.appIconUrl) draftBrand.appIconUrl = logoPath;
-        if (!draftBrand.faviconUrl) draftBrand.faviconUrl = logoPath;
-        changed = true;
+      for (const key of logoKeys) {
+        if (!pubBrand[key] || pubBrand[key] === oldDefaultLogo) {
+          pubBrand[key] = logoPath;
+          changed = true;
+        }
+        if (!draftBrand[key] || draftBrand[key] === oldDefaultLogo) {
+          draftBrand[key] = logoPath;
+          changed = true;
+        }
       }
 
       const oldCopyright = 'ITEX League Competition Platform · Synchronized in real time.';

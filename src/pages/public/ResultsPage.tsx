@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Award, MapPin } from 'lucide-react';
+import { ClubFormModal } from '../../components/ClubFormModal.tsx';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
-import type { FixtureItem, Season, TeamDetail } from '../../types/league.ts';
+import type { FixtureItem, Season, TeamDetail, TeamSummary } from '../../types/league.ts';
 import { formatDateShort } from '../../utils/format.ts';
 
 interface ResultsPageProps {
@@ -23,6 +24,7 @@ export function ResultsPage({
   const [teams, setTeams] = useState<TeamDetail[]>([]);
   const [teamFilter, setTeamFilter] = useState('');
   const [loading, setLoading] = useState(true);
+  const [selectedClub, setSelectedClub] = useState<{ team: TeamSummary; seasonId: number } | null>(null);
 
   useEffect(() => {
     if (!selectedSeasonId) return;
@@ -108,11 +110,18 @@ export function ResultsPage({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           {results.map((m) => (
-            <button
+            <div
               key={m.id}
-              type="button"
+              role="button"
+              tabIndex={0}
               onClick={() => onNavigate(`/match/${m.id}`)}
-              className="w-full text-left bg-[#0E2242] hover:bg-[#122B52] border border-[#1B335C] hover:border-[#1D6FF2] rounded-2xl p-4 transition-colors"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onNavigate(`/match/${m.id}`);
+                }
+              }}
+              className="w-full text-left cursor-pointer bg-[#0E2242] hover:bg-[#122B52] border border-[#1B335C] hover:border-[#1D6FF2] rounded-2xl p-4 transition-colors"
             >
               <div className="flex items-center justify-between text-xs text-slate-400 mb-3">
                 <span>
@@ -123,14 +132,27 @@ export function ResultsPage({
 
               <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <TeamBadge
-                    name={m.homeTeam?.name ?? 'Home'}
-                    shortName={m.homeTeam?.shortName}
-                    badgeUrl={m.homeTeam?.badgeUrl}
-                    primaryColor={m.homeTeam?.primaryColor}
-                    secondaryColor={m.homeTeam?.secondaryColor}
-                    size={40}
-                  />
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (m.homeTeam) {
+                        setSelectedClub({ team: m.homeTeam, seasonId: m.seasonId });
+                      }
+                    }}
+                    title="View club Last 5 form"
+                    aria-label={`View ${m.homeTeam?.name ?? 'Home'} Last 5 form`}
+                    className="shrink-0 rounded-full hover:ring-2 hover:ring-[#F5C518] transition-all cursor-pointer"
+                  >
+                    <TeamBadge
+                      name={m.homeTeam?.name ?? 'Home'}
+                      shortName={m.homeTeam?.shortName}
+                      badgeUrl={m.homeTeam?.badgeUrl}
+                      primaryColor={m.homeTeam?.primaryColor}
+                      secondaryColor={m.homeTeam?.secondaryColor}
+                      size={40}
+                    />
+                  </button>
                   <span className="text-sm sm:text-base font-bold text-white truncate">
                     {m.homeTeam?.name}
                   </span>
@@ -144,14 +166,27 @@ export function ResultsPage({
                   <span className="text-sm sm:text-base font-bold text-white truncate text-right">
                     {m.awayTeam?.name}
                   </span>
-                  <TeamBadge
-                    name={m.awayTeam?.name ?? 'Away'}
-                    shortName={m.awayTeam?.shortName}
-                    badgeUrl={m.awayTeam?.badgeUrl}
-                    primaryColor={m.awayTeam?.primaryColor}
-                    secondaryColor={m.awayTeam?.secondaryColor}
-                    size={40}
-                  />
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (m.awayTeam) {
+                        setSelectedClub({ team: m.awayTeam, seasonId: m.seasonId });
+                      }
+                    }}
+                    title="View club Last 5 form"
+                    aria-label={`View ${m.awayTeam?.name ?? 'Away'} Last 5 form`}
+                    className="shrink-0 rounded-full hover:ring-2 hover:ring-[#F5C518] transition-all cursor-pointer"
+                  >
+                    <TeamBadge
+                      name={m.awayTeam?.name ?? 'Away'}
+                      shortName={m.awayTeam?.shortName}
+                      badgeUrl={m.awayTeam?.badgeUrl}
+                      primaryColor={m.awayTeam?.primaryColor}
+                      secondaryColor={m.awayTeam?.secondaryColor}
+                      size={40}
+                    />
+                  </button>
                 </div>
               </div>
 
@@ -162,10 +197,17 @@ export function ResultsPage({
                 </span>
                 <span className="text-[#60A5FA] font-semibold">Match Details →</span>
               </div>
-            </button>
+            </div>
           ))}
         </div>
       )}
+
+      <ClubFormModal
+        team={selectedClub?.team ?? null}
+        seasonId={selectedClub?.seasonId ?? selectedSeasonId}
+        onClose={() => setSelectedClub(null)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 }

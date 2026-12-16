@@ -11,6 +11,8 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
+import { ClubFormModal } from '../../components/ClubFormModal.tsx';
+import { FormBadges } from '../../components/FormBadges.tsx';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
 import { TacticalLineupPitch } from '../../components/TacticalLineupPitch.tsx';
 import {
@@ -28,6 +30,7 @@ import type {
   MatchStats,
   PlayerItem,
   StandingRow,
+  TeamSummary,
 } from '../../types/league.ts';
 import { formatDateShort, statusLabel } from '../../utils/format.ts';
 import { formatLiveClockBadge, getDisplayLiveMinute, useLiveClockTick } from '../../utils/liveClock.ts';
@@ -76,6 +79,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [activeTab, setActiveTab] = useState<MatchTab>('summary');
+  const [selectedClub, setSelectedClub] = useState<{ team: TeamSummary; seasonId: number } | null>(null);
 
   const fetchMatch = useCallback(
     async (isManual = false) => {
@@ -512,8 +516,11 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
           <div className="w-full grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-6">
             <button
               type="button"
-              onClick={() => match.homeTeam && onNavigate(`/team/${match.homeTeam.id}`)}
-              className="flex flex-col items-center gap-2 group min-w-0"
+              onClick={() =>
+                match.homeTeam && setSelectedClub({ team: match.homeTeam, seasonId: match.seasonId })
+              }
+              title="View club Last 5 form"
+              className="flex flex-col items-center gap-2 group min-w-0 cursor-pointer"
             >
               <TeamBadge
                 name={match.homeTeam?.name ?? 'Home'}
@@ -569,8 +576,11 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
 
             <button
               type="button"
-              onClick={() => match.awayTeam && onNavigate(`/team/${match.awayTeam.id}`)}
-              className="flex flex-col items-center gap-2 group min-w-0"
+              onClick={() =>
+                match.awayTeam && setSelectedClub({ team: match.awayTeam, seasonId: match.seasonId })
+              }
+              title="View club Last 5 form"
+              className="flex flex-col items-center gap-2 group min-w-0 cursor-pointer"
             >
               <TeamBadge
                 name={match.awayTeam?.name ?? 'Away'}
@@ -966,7 +976,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
             </button>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs sm:text-sm">
+            <table className="w-full text-xs sm:text-sm min-w-[600px]">
               <thead>
                 <tr className="text-slate-400 border-b border-[#18315A]">
                   <th className="py-2.5 pl-4 pr-2 text-left">#</th>
@@ -976,7 +986,8 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                   <th className="py-2.5 px-2 text-right">D</th>
                   <th className="py-2.5 px-2 text-right">L</th>
                   <th className="py-2.5 px-2 text-right">GD</th>
-                  <th className="py-2.5 pl-2 pr-4 text-right">Pts</th>
+                  <th className="py-2.5 px-2 text-right">Pts</th>
+                  <th className="py-2.5 pl-2 pr-4 text-center">Last 5</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#172D52]">
@@ -1030,8 +1041,11 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                       <td className="py-2.5 px-2 text-right font-mono-tabular text-slate-200">
                         {row.goalDifference > 0 ? `+${row.goalDifference}` : row.goalDifference}
                       </td>
-                      <td className="py-2.5 pl-2 pr-4 text-right font-mono-tabular font-extrabold text-white">
+                      <td className="py-2.5 px-2 text-right font-mono-tabular font-extrabold text-white">
                         {row.points}
+                      </td>
+                      <td className="py-2.5 pl-2 pr-4">
+                        <FormBadges form={row.form} size="sm" align="center" />
                       </td>
                     </tr>
                   );
@@ -1103,6 +1117,13 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
           )}
         </section>
       )}
+
+      <ClubFormModal
+        team={selectedClub?.team ?? null}
+        seasonId={selectedClub?.seasonId ?? match.seasonId}
+        onClose={() => setSelectedClub(null)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 }

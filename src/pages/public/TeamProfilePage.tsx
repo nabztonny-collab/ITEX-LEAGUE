@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Calendar, ChevronLeft, MapPin, Shield, Trophy, Users } from 'lucide-react';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
+import { FormBadges } from '../../components/FormBadges.tsx';
 import type { FixtureItem, PlayerItem, StandingRow, TeamDetail } from '../../types/league.ts';
 import { formatDateShort } from '../../utils/format.ts';
 
@@ -131,7 +132,7 @@ export function TeamProfilePage({
         </div>
 
         {currentStanding && (
-          <div className="flex items-center gap-4 bg-[#071428] border border-[#1B335C] rounded-xl px-4 py-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-4 bg-[#071428] border border-[#1B335C] rounded-xl px-4 py-3 shrink-0">
             <div className="text-center">
               <p className="text-[11px] text-slate-400">Position</p>
               <p className="font-mono-tabular text-2xl font-extrabold text-[#F5C518]">
@@ -144,6 +145,11 @@ export function TeamProfilePage({
               <p className="font-mono-tabular text-2xl font-extrabold text-white">
                 {currentStanding.points}
               </p>
+            </div>
+            <div className="w-px h-8 bg-[#1B335C]" />
+            <div className="text-center">
+              <p className="text-[11px] text-slate-400 mb-1">Last 5</p>
+              <FormBadges form={currentStanding.form} size="sm" align="center" />
             </div>
           </div>
         )}
@@ -204,6 +210,10 @@ export function TeamProfilePage({
                   <span className="font-mono-tabular font-bold text-white">{stat.value}</span>
                 </div>
               ))}
+              <div className="py-2.5 flex items-center justify-between gap-3">
+                <span className="text-slate-300">Last 5 Form</span>
+                <FormBadges form={currentStanding?.form} size="sm" align="right" />
+              </div>
             </div>
           </div>
 

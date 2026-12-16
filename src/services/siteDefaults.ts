@@ -6,7 +6,7 @@ import type {
   SiteConfigBundle,
 } from '../types/league.ts';
 
-export const OFFICIAL_ITEX_LOGO_URL = '/assets/aistudio/IMG-20261211-WA2025_4aaffd09.jpg';
+export const OFFICIAL_ITEX_LOGO_URL = '/assets/aistudio/EAL_ITEX_LOGO_438f4501.png';
 
 export const DEFAULT_BRANDING_CONFIG: BrandingConfig = {
   leagueName: 'ITEX LEAGUE',

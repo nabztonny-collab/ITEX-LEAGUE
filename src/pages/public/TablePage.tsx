@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Trophy } from 'lucide-react';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
+import { FormBadges } from '../../components/FormBadges.tsx';
 import type { PlayerRanking, Season, StandingRow } from '../../types/league.ts';
 
 interface TablePageProps {
@@ -93,20 +94,20 @@ export function TablePage({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-xs sm:text-sm">
+            <table className="w-full text-xs sm:text-sm min-w-[680px]">
               <thead>
-                <tr className="bg-[#091833] text-slate-300 border-b border-[#1B335C]">
+                <tr className="bg-[#091833] text-slate-300 border-b border-[#1B335C] text-[11px] uppercase tracking-wider">
                   <th className="py-3 pl-3 sm:pl-5 pr-2 text-left font-bold">#</th>
-                  <th className="py-3 px-2 text-left font-bold">Team</th>
-                  <th className="py-3 px-1.5 sm:px-2.5 text-right font-bold">P</th>
-                  <th className="py-3 px-1.5 sm:px-2.5 text-right font-bold">W</th>
-                  <th className="py-3 px-1.5 sm:px-2.5 text-right font-bold">D</th>
-                  <th className="py-3 px-1.5 sm:px-2.5 text-right font-bold">L</th>
-                  <th className="py-3 px-1.5 sm:px-2.5 text-right font-bold hidden sm:table-cell">GF</th>
-                  <th className="py-3 px-1.5 sm:px-2.5 text-right font-bold hidden sm:table-cell">GA</th>
-                  <th className="py-3 px-1.5 sm:px-2.5 text-right font-bold">GD</th>
-                  <th className="py-3 px-2 sm:px-3 text-right font-bold">PTS</th>
-                  <th className="py-3 pl-2 pr-4 text-right font-bold hidden md:table-cell">Form</th>
+                  <th className="py-3 px-2 text-left font-bold">Club</th>
+                  <th className="py-3 px-1.5 sm:px-2.5 text-center font-bold">MP</th>
+                  <th className="py-3 px-1.5 sm:px-2.5 text-center font-bold">W</th>
+                  <th className="py-3 px-1.5 sm:px-2.5 text-center font-bold">D</th>
+                  <th className="py-3 px-1.5 sm:px-2.5 text-center font-bold">L</th>
+                  <th className="py-3 px-1.5 sm:px-2.5 text-center font-bold">GF</th>
+                  <th className="py-3 px-1.5 sm:px-2.5 text-center font-bold">GA</th>
+                  <th className="py-3 px-1.5 sm:px-2.5 text-center font-bold">GD</th>
+                  <th className="py-3 px-2 sm:px-3 text-center font-bold text-white">PTS</th>
+                  <th className="py-3 pl-2 pr-4 text-center font-bold">Last 5</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#172D52]">
@@ -116,11 +117,15 @@ export function TablePage({
                     onClick={() => onNavigate(`/team/${row.teamId}`)}
                     className={`cursor-pointer transition-colors ${
                       row.position === 1
-                        ? 'bg-[#15803D] hover:bg-[#166534]'
+                        ? 'bg-[#15803D]/85 hover:bg-[#166534]'
                         : 'hover:bg-[#13294E]'
                     }`}
                   >
-                    <td className="py-3.5 pl-3 sm:pl-5 pr-2 font-mono-tabular font-bold text-white">
+                    <td
+                      className={`py-3.5 pl-3 sm:pl-5 pr-2 font-mono-tabular font-bold text-white ${
+                        row.position === 1 ? 'border-l-2 border-[#F5C518]' : ''
+                      }`}
+                    >
                       {row.position}
                     </td>
                     <td className="py-3.5 px-2">
@@ -133,52 +138,37 @@ export function TablePage({
                           secondaryColor={row.secondaryColor}
                           size={28}
                         />
-                        <span className="font-bold text-white truncate max-w-[115px] sm:max-w-none">
+                        <span className="font-bold text-white whitespace-nowrap">
                           {row.teamName}
                         </span>
                       </div>
                     </td>
-                    <td className="py-3.5 px-1.5 sm:px-2.5 text-right font-mono-tabular text-slate-100">
+                    <td className="py-3.5 px-1.5 sm:px-2.5 text-center font-mono-tabular text-slate-100">
                       {row.played}
                     </td>
-                    <td className="py-3.5 px-1.5 sm:px-2.5 text-right font-mono-tabular text-slate-100">
+                    <td className="py-3.5 px-1.5 sm:px-2.5 text-center font-mono-tabular text-white font-semibold">
                       {row.won}
                     </td>
-                    <td className="py-3.5 px-1.5 sm:px-2.5 text-right font-mono-tabular text-slate-100">
+                    <td className="py-3.5 px-1.5 sm:px-2.5 text-center font-mono-tabular text-slate-100">
                       {row.drawn}
                     </td>
-                    <td className="py-3.5 px-1.5 sm:px-2.5 text-right font-mono-tabular text-slate-100">
+                    <td className="py-3.5 px-1.5 sm:px-2.5 text-center font-mono-tabular text-slate-100">
                       {row.lost}
                     </td>
-                    <td className="py-3.5 px-1.5 sm:px-2.5 text-right font-mono-tabular text-slate-200 hidden sm:table-cell">
+                    <td className="py-3.5 px-1.5 sm:px-2.5 text-center font-mono-tabular text-slate-200">
                       {row.goalsFor}
                     </td>
-                    <td className="py-3.5 px-1.5 sm:px-2.5 text-right font-mono-tabular text-slate-200 hidden sm:table-cell">
+                    <td className="py-3.5 px-1.5 sm:px-2.5 text-center font-mono-tabular text-slate-200">
                       {row.goalsAgainst}
                     </td>
-                    <td className="py-3.5 px-1.5 sm:px-2.5 text-right font-mono-tabular text-slate-100">
+                    <td className="py-3.5 px-1.5 sm:px-2.5 text-center font-mono-tabular text-slate-100">
                       {row.goalDifference > 0 ? `+${row.goalDifference}` : row.goalDifference}
                     </td>
-                    <td className="py-3.5 px-2 sm:px-3 text-right font-mono-tabular font-extrabold text-white">
+                    <td className="py-3.5 px-2 sm:px-3 text-center font-mono-tabular font-extrabold text-white">
                       {row.points}
                     </td>
-                    <td className="py-3.5 pl-2 pr-4 hidden md:table-cell">
-                      <div className="flex items-center justify-end gap-1">
-                        {(row.form ? row.form.split(',') : []).map((res, i) => (
-                          <span
-                            key={i}
-                            className={`w-5 h-5 rounded text-[11px] font-bold flex items-center justify-center ${
-                              res === 'W'
-                                ? 'bg-[#16A34A] text-white'
-                                : res === 'D'
-                                  ? 'bg-slate-600 text-white'
-                                  : 'bg-[#DC2626] text-white'
-                            }`}
-                          >
-                            {res}
-                          </span>
-                        ))}
-                      </div>
+                    <td className="py-3.5 pl-2 pr-4">
+                      <FormBadges form={row.form} align="center" />
                     </td>
                   </tr>
                 ))}

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Calendar, Filter, MapPin, RotateCcw } from 'lucide-react';
+import { ClubFormModal } from '../../components/ClubFormModal.tsx';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
-import type { FixtureItem, Season, TeamDetail } from '../../types/league.ts';
+import type { FixtureItem, Season, TeamDetail, TeamSummary } from '../../types/league.ts';
 import { formatDateLong, statusLabel } from '../../utils/format.ts';
 import { formatLiveClockBadge, useLiveClockTick } from '../../utils/liveClock.ts';
 
@@ -32,6 +33,7 @@ export function FixturesPage({
   const [teamFilter, setTeamFilter] = useState<string>('');
   const [matchweekFilter, setMatchweekFilter] = useState<string>('');
   const [dateFilter, setDateFilter] = useState<string>('');
+  const [selectedClub, setSelectedClub] = useState<{ team: TeamSummary; seasonId: number } | null>(null);
 
   useEffect(() => {
     setStatusFilter(initialStatus);
@@ -228,11 +230,18 @@ export function FixturesPage({
                   const isCompleted = fx.status === 'full_time';
                   const isLive = fx.status === 'live';
                   return (
-                    <button
+                    <div
                       key={fx.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       onClick={() => onNavigate(`/match/${fx.id}`)}
-                      className="w-full text-left bg-[#F8FAFC] hover:bg-white text-[#0A1A36] rounded-2xl p-4 shadow-sm border border-slate-200 transition-transform active:scale-[0.99]"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onNavigate(`/match/${fx.id}`);
+                        }
+                      }}
+                      className="w-full text-left cursor-pointer bg-[#F8FAFC] hover:bg-white text-[#0A1A36] rounded-2xl p-4 shadow-sm border border-slate-200 transition-transform active:scale-[0.99]"
                     >
                       <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 mb-2">
                         <span>Matchweek {fx.matchweek}</span>
@@ -259,14 +268,27 @@ export function FixturesPage({
 
                       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
                         <div className="flex flex-col items-center text-center gap-1.5 min-w-0">
-                          <TeamBadge
-                            name={fx.homeTeam?.name ?? 'Home'}
-                            shortName={fx.homeTeam?.shortName}
-                            badgeUrl={fx.homeTeam?.badgeUrl}
-                            primaryColor={fx.homeTeam?.primaryColor}
-                            secondaryColor={fx.homeTeam?.secondaryColor}
-                            size={44}
-                          />
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (fx.homeTeam) {
+                                setSelectedClub({ team: fx.homeTeam, seasonId: fx.seasonId });
+                              }
+                            }}
+                            title="View club Last 5 form"
+                            aria-label={`View ${fx.homeTeam?.name ?? 'Home'} Last 5 form`}
+                            className="rounded-full p-0.5 hover:ring-2 hover:ring-[#1D6FF2] transition-all cursor-pointer"
+                          >
+                            <TeamBadge
+                              name={fx.homeTeam?.name ?? 'Home'}
+                              shortName={fx.homeTeam?.shortName}
+                              badgeUrl={fx.homeTeam?.badgeUrl}
+                              primaryColor={fx.homeTeam?.primaryColor}
+                              secondaryColor={fx.homeTeam?.secondaryColor}
+                              size={44}
+                            />
+                          </button>
                           <span className="text-xs sm:text-sm font-bold text-[#071428] truncate max-w-full">
                             {fx.homeTeam?.name}
                           </span>
@@ -296,14 +318,27 @@ export function FixturesPage({
                         </div>
 
                         <div className="flex flex-col items-center text-center gap-1.5 min-w-0">
-                          <TeamBadge
-                            name={fx.awayTeam?.name ?? 'Away'}
-                            shortName={fx.awayTeam?.shortName}
-                            badgeUrl={fx.awayTeam?.badgeUrl}
-                            primaryColor={fx.awayTeam?.primaryColor}
-                            secondaryColor={fx.awayTeam?.secondaryColor}
-                            size={44}
-                          />
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (fx.awayTeam) {
+                                setSelectedClub({ team: fx.awayTeam, seasonId: fx.seasonId });
+                              }
+                            }}
+                            title="View club Last 5 form"
+                            aria-label={`View ${fx.awayTeam?.name ?? 'Away'} Last 5 form`}
+                            className="rounded-full p-0.5 hover:ring-2 hover:ring-[#1D6FF2] transition-all cursor-pointer"
+                          >
+                            <TeamBadge
+                              name={fx.awayTeam?.name ?? 'Away'}
+                              shortName={fx.awayTeam?.shortName}
+                              badgeUrl={fx.awayTeam?.badgeUrl}
+                              primaryColor={fx.awayTeam?.primaryColor}
+                              secondaryColor={fx.awayTeam?.secondaryColor}
+                              size={44}
+                            />
+                          </button>
                           <span className="text-xs sm:text-sm font-bold text-[#071428] truncate max-w-full">
                             {fx.awayTeam?.name}
                           </span>
@@ -314,7 +349,7 @@ export function FixturesPage({
                         <MapPin className="w-3.5 h-3.5 text-[#1D6FF2]" />
                         <span>{fx.venueName}</span>
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -322,6 +357,13 @@ export function FixturesPage({
           ))}
         </div>
       )}
+
+      <ClubFormModal
+        team={selectedClub?.team ?? null}
+        seasonId={selectedClub?.seasonId ?? selectedSeasonId}
+        onClose={() => setSelectedClub(null)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 }

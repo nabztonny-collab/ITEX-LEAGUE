@@ -23,14 +23,18 @@ export function ItexLogo({ size = 40, branding, variant = 'default' }: ItexLogoP
 
   if (chosenUrl && !imgFailed) {
     return (
-      <img
-        src={chosenUrl}
-        alt={branding?.leagueName || 'ITEX League logo'}
-        referrerPolicy="no-referrer"
-        onError={() => setImgFailed(true)}
-        style={{ width: Math.round(size * 1.15), height: size }}
-        className="object-contain bg-white rounded-xl p-0.5 shadow-sm border border-white/20 shrink-0"
-      />
+      <span
+        style={{ width: size, height: size }}
+        className="inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 shadow-sm"
+      >
+        <img
+          src={chosenUrl}
+          alt={branding?.leagueName || 'ITEX League logo'}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-cover scale-[1.04]"
+        />
+      </span>
     );
   }
 

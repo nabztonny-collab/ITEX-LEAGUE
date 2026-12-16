@@ -515,11 +515,21 @@ export function AdminBrandingTab({ entry, onRefresh }: AdminBrandingTabProps) {
 
                   <div className="h-20 rounded-lg bg-[#071428] border border-[#162C50] flex items-center justify-center overflow-hidden p-2">
                     {currentUrl ? (
-                      <img
-                        src={currentUrl}
-                        alt={slot.label}
-                        className="max-h-full max-w-full object-contain"
-                      />
+                      slot.key === 'homepageBannerUrl' ? (
+                        <img
+                          src={currentUrl}
+                          alt={slot.label}
+                          className="max-h-full max-w-full object-contain"
+                        />
+                      ) : (
+                        <span className="w-16 h-16 rounded-full overflow-hidden inline-flex items-center justify-center">
+                          <img
+                            src={currentUrl}
+                            alt={slot.label}
+                            className="w-full h-full object-cover scale-[1.04]"
+                          />
+                        </span>
+                      )
                     ) : (
                       <div className="flex flex-col items-center gap-1 text-slate-500">
                         <ImageIcon className="w-5 h-5" />

@@ -137,19 +137,47 @@ async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) 
   const allVenues = await db.select().from(venues);
   const allSeasons = await db.select().from(seasons);
   const fixtureIds = fixtureRows.map((f) => f.id);
+  const seasonIds = Array.from(new Set(fixtureRows.map((f) => f.seasonId)));
   const results = await db
     .select()
     .from(matchResults)
     .where(inArray(matchResults.fixtureId, fixtureIds));
+  const standingRows =
+    seasonIds.length > 0
+      ? await db
+          .select()
+          .from(seasonStandings)
+          .where(inArray(seasonStandings.seasonId, seasonIds))
+      : [];
 
   const teamMap = new Map(allTeams.map((t) => [t.id, t]));
   const venueMap = new Map(allVenues.map((v) => [v.id, v]));
   const seasonMap = new Map(allSeasons.map((s) => [s.id, s]));
   const resultMap = new Map(results.map((r) => [r.fixtureId, r]));
+  const standingMap = new Map(standingRows.map((s) => [`${s.seasonId}-${s.teamId}`, s]));
+
+  const buildStanding = (seasonId: number, teamId: number) => {
+    const st = standingMap.get(`${seasonId}-${teamId}`);
+    if (!st) return null;
+    return {
+      position: st.position,
+      played: st.played,
+      won: st.won,
+      drawn: st.drawn,
+      lost: st.lost,
+      goalsFor: st.goalsFor,
+      goalsAgainst: st.goalsAgainst,
+      goalDifference: st.goalDifference,
+      points: st.points,
+      form: st.form,
+    };
+  };
 
   return fixtureRows.map((f) => {
     const home = teamMap.get(f.homeTeamId);
     const away = teamMap.get(f.awayTeamId);
+    const homeStanding = buildStanding(f.seasonId, f.homeTeamId);
+    const awayStanding = buildStanding(f.seasonId, f.awayTeamId);
     const venue = f.venueId ? venueMap.get(f.venueId) : null;
     const season = seasonMap.get(f.seasonId);
     const res = resultMap.get(f.id);
@@ -171,6 +199,8 @@ async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) 
             badgeUrl: home.badgeUrl,
             primaryColor: home.primaryColor,
             secondaryColor: home.secondaryColor,
+            form: homeStanding?.form ?? '',
+            standing: homeStanding,
           }
         : null,
       awayTeam: away
@@ -181,6 +211,8 @@ async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) 
             badgeUrl: away.badgeUrl,
             primaryColor: away.primaryColor,
             secondaryColor: away.secondaryColor,
+            form: awayStanding?.form ?? '',
+            standing: awayStanding,
           }
         : null,
       resultStatus: res?.status ?? null,
