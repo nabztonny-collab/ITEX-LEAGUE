@@ -26,6 +26,7 @@ import type {
   Season,
   TeamDetail,
 } from '../../types/league.ts';
+import { normalizePlayerPosition, PLAYER_POSITIONS } from '../../utils/matchHelpers.ts';
 
 export interface AdminPlayerRecord extends PlayerItem {
   transfers: PlayerTransferItem[];
@@ -54,9 +55,10 @@ export function AdminPlayersTab({
   const [editingPlayer, setEditingPlayer] = useState<AdminPlayerRecord | null>(null);
   const [teamId, setTeamId] = useState<number>(activeClubs[0]?.id ?? 0);
   const [fullName, setFullName] = useState('');
+  const [jerseyName, setJerseyName] = useState('');
   const [photoUrl, setPhotoUrl] = useState('');
   const [shirtNumber, setShirtNumber] = useState('');
-  const [position, setPosition] = useState('FWD');
+  const [position, setPosition] = useState<string>('Centre Forward');
   const [nationality, setNationality] = useState('Uganda');
   const [biography, setBiography] = useState('');
   const [awardsSummary, setAwardsSummary] = useState('');
@@ -87,9 +89,10 @@ export function AdminPlayersTab({
     setEditingPlayer(null);
     setTeamId(activeClubs[0]?.id ?? 0);
     setFullName('');
+    setJerseyName('');
     setPhotoUrl('');
     setShirtNumber('');
-    setPosition('FWD');
+    setPosition('Centre Forward');
     setNationality('Uganda');
     setBiography('');
     setAwardsSummary('');
@@ -100,9 +103,10 @@ export function AdminPlayersTab({
     setEditingPlayer(p);
     setTeamId(p.teamId);
     setFullName(p.fullName);
+    setJerseyName(p.jerseyName || '');
     setPhotoUrl(p.photoUrl || '');
     setShirtNumber(p.shirtNumber ? String(p.shirtNumber) : '');
-    setPosition(p.position || 'MID');
+    setPosition(normalizePlayerPosition(p.position));
     setNationality(p.nationality || 'Uganda');
     setBiography(p.biography || '');
     setAwardsSummary(p.awardsSummary || '');
@@ -143,6 +147,7 @@ export function AdminPlayersTab({
       const payload = {
         teamId: resolvedTeamId,
         fullName,
+        jerseyName,
         photoUrl,
         shirtNumber: shirtNumber ? Number(shirtNumber) : null,
         position,
@@ -264,6 +269,7 @@ export function AdminPlayersTab({
       const q = search.toLowerCase();
       if (
         !p.fullName.toLowerCase().includes(q) &&
+        !(p.jerseyName || '').toLowerCase().includes(q) &&
         !(p.teamName || '').toLowerCase().includes(q) &&
         !p.nationality.toLowerCase().includes(q)
       ) {
@@ -387,6 +393,19 @@ export function AdminPlayersTab({
             </div>
           </div>
 
+          <div>
+            <label className="block text-xs text-slate-300 mb-1">
+              Jersey Name / Display Nickname
+            </label>
+            <input
+              value={jerseyName}
+              onChange={(e) => setJerseyName(e.target.value)}
+              placeholder="Optional kit back name (e.g. SSEMAKULA)"
+              maxLength={40}
+              className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+            />
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2">
               <label className="block text-xs text-slate-300 mb-1">Club Affiliation *</label>
@@ -409,16 +428,17 @@ export function AdminPlayersTab({
               )}
             </div>
             <div>
-              <label className="block text-xs text-slate-300 mb-1">Position</label>
+              <label className="block text-xs text-slate-300 mb-1">Position *</label>
               <select
                 value={position}
                 onChange={(e) => setPosition(e.target.value)}
                 className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
               >
-                <option value="GK">GK</option>
-                <option value="DEF">DEF</option>
-                <option value="MID">MID</option>
-                <option value="FWD">FWD</option>
+                {PLAYER_POSITIONS.map((pos) => (
+                  <option key={pos} value={pos}>
+                    {pos}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -534,17 +554,22 @@ export function AdminPlayersTab({
                       />
                     )}
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-mono-tabular text-xs font-extrabold text-[#F5C518]">
                           #{p.shirtNumber ?? '-'}
                         </span>
                         <h3 className="font-bold text-white truncate">{p.fullName}</h3>
+                        {p.jerseyName && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#071428] border border-[#1E3A6B] text-[10px] font-bold text-[#60A5FA]">
+                            Kit: {p.jerseyName}
+                          </span>
+                        )}
                         {!p.isActive && (
                           <span className="text-[10px] font-bold text-red-400">ARCHIVED</span>
                         )}
                       </div>
                       <p className="text-xs text-slate-300 truncate">
-                        {p.teamName} · {p.position} · {p.nationality}
+                        {p.teamName} · {normalizePlayerPosition(p.position)} · {p.nationality}
                       </p>
                       {p.awardsSummary && (
                         <p className="text-[11px] text-[#F5C518] inline-flex items-center gap-1 mt-0.5">

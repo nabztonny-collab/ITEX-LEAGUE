@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Calendar, ChevronLeft, MapPin, Shield, Trophy, Users } from 'lucide-react';
+import { Calendar, ChevronLeft, MapPin, Shield, Users } from 'lucide-react';
+import { ModernTrophyIcon } from '../../components/MatchEventIcons.tsx';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
+import { PlayerAvatar } from '../../components/PlayerAvatar.tsx';
 import { FormBadges } from '../../components/FormBadges.tsx';
 import type { FixtureItem, PlayerItem, StandingRow, TeamDetail } from '../../types/league.ts';
 import { formatDateShort } from '../../utils/format.ts';
+import { formatStageLabel, normalizePlayerPosition } from '../../utils/matchHelpers.ts';
+import { safeFetchJson } from '../../utils/safeFetch.ts';
 
 interface TeamProfileData {
   team: TeamDetail;
@@ -45,27 +49,29 @@ export function TeamProfilePage({
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
+    const controller = new AbortController();
+    setLoading((prev) => (!data || data.team.id !== teamId ? true : prev));
     const qs = selectedSeasonId ? `?seasonId=${selectedSeasonId}` : '';
-    fetch(`/api/public/teams/${teamId}${qs}`)
-      .then((r) => (r.ok ? r.json() : null))
+    void safeFetchJson<TeamProfileData>(`/api/public/teams/${teamId}${qs}`, {
+      signal: controller.signal,
+    })
       .then((res) => {
-        if (!cancelled) setData(res);
+        if (!controller.signal.aborted && res) setData(res);
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [teamId, selectedSeasonId, syncVersion]);
 
-  if (loading) {
+  if (loading && !data) {
     return (
       <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-4">
-        <div className="h-40 rounded-2xl bg-[#0E2242] animate-pulse" />
-        <div className="h-64 rounded-2xl bg-[#0E2242] animate-pulse" />
+        <div className="h-40 rounded-2xl bg-slate-200 dark:bg-[#0E2242] animate-pulse" />
+        <div className="h-64 rounded-2xl bg-slate-200 dark:bg-[#0E2242] animate-pulse" />
       </div>
     );
   }
@@ -73,7 +79,7 @@ export function TeamProfilePage({
   if (!data) {
     return (
       <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 text-center space-y-3">
-        <p className="text-lg font-semibold text-white">Team profile not found.</p>
+        <p className="text-lg font-semibold text-slate-900 dark:text-white">Team profile not found.</p>
         <button
           type="button"
           onClick={() => onNavigate('/teams')}
@@ -92,14 +98,14 @@ export function TeamProfilePage({
       <button
         type="button"
         onClick={() => onNavigate('/teams')}
-        className="hidden md:inline-flex items-center gap-1.5 text-sm text-slate-300 hover:text-white font-medium"
+        className="hidden md:inline-flex items-center gap-1.5 text-sm text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium"
       >
         <ChevronLeft className="w-4 h-4" />
         All Teams
       </button>
 
       {/* Team Hero Header */}
-      <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+      <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
         <div className="flex items-center gap-4 sm:gap-5">
           <TeamBadge
             name={team.name}
@@ -110,19 +116,19 @@ export function TeamProfilePage({
             size={76}
           />
           <div>
-            <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-white tracking-wide">
+            <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-wide">
               {team.name}
             </h1>
-            <p className="text-sm text-[#F5C518] font-medium mt-0.5">
+            <p className="text-sm text-[#B45309] dark:text-[#F5C518] font-medium mt-0.5">
               {team.motto || 'ITEX League Member Club'}
             </p>
-            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-300">
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
               <span>Manager: {team.managerName || 'TBA'}</span>
               {team.homeVenue && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="inline-flex items-center gap-1">
-                    <MapPin className="w-3.5 h-3.5 text-[#60A5FA]" />
+                    <MapPin className="w-3.5 h-3.5 text-[#1D6FF2] dark:text-[#60A5FA]" />
                     {team.homeVenue.name}
                   </span>
                 </>
@@ -132,31 +138,31 @@ export function TeamProfilePage({
         </div>
 
         {currentStanding && (
-          <div className="flex flex-wrap items-center gap-4 bg-[#071428] border border-[#1B335C] rounded-xl px-4 py-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-4 bg-slate-50 dark:bg-[#071428] border border-slate-200 dark:border-[#1B335C] rounded-xl px-4 py-3 shrink-0">
             <div className="text-center">
-              <p className="text-[11px] text-slate-400">Position</p>
-              <p className="font-mono-tabular text-2xl font-extrabold text-[#F5C518]">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Position</p>
+              <p className="font-mono-tabular text-2xl font-extrabold text-[#B45309] dark:text-[#F5C518]">
                 #{currentStanding.position}
               </p>
             </div>
-            <div className="w-px h-8 bg-[#1B335C]" />
+            <div className="w-px h-8 bg-slate-200 dark:bg-[#1B335C]" />
             <div className="text-center">
-              <p className="text-[11px] text-slate-400">Points</p>
-              <p className="font-mono-tabular text-2xl font-extrabold text-white">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Points</p>
+              <p className="font-mono-tabular text-2xl font-extrabold text-slate-900 dark:text-white">
                 {currentStanding.points}
               </p>
             </div>
-            <div className="w-px h-8 bg-[#1B335C]" />
+            <div className="w-px h-8 bg-slate-200 dark:bg-[#1B335C]" />
             <div className="text-center">
-              <p className="text-[11px] text-slate-400 mb-1">Last 5</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-1">Last 5</p>
               <FormBadges form={currentStanding.form} size="sm" align="center" />
             </div>
           </div>
         )}
       </section>
 
-      {/* Segmented Tabs (matching Team Profile screenshot) */}
-      <div className="flex items-center gap-1 p-1 bg-[#0E2242] border border-[#1B335C] rounded-xl w-full sm:w-fit">
+      {/* Segmented Tabs */}
+      <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-xl w-full sm:w-fit">
         {[
           { key: 'overview', label: 'Overview' },
           { key: 'players', label: `Players (${squad.length})` },
@@ -169,7 +175,7 @@ export function TeamProfilePage({
             className={`flex-1 sm:flex-initial min-h-[42px] px-5 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors ${
               tab === item.key
                 ? 'bg-[#1D6FF2] text-white'
-                : 'text-slate-300 hover:text-white hover:bg-[#15315E]'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#15315E]'
             }`}
           >
             {item.label}
@@ -179,11 +185,11 @@ export function TeamProfilePage({
 
       {tab === 'overview' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-6 bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-4">
-            <h2 className="font-display text-xl font-bold text-white tracking-wide">
+          <div className="lg:col-span-6 bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5 space-y-4">
+            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white tracking-wide">
               Season Statistics
             </h2>
-            <div className="divide-y divide-[#172D52] text-sm">
+            <div className="divide-y divide-slate-200 dark:divide-[#172D52] text-sm">
               {[
                 { label: 'Manager', value: team.managerName || 'TBA' },
                 { label: 'Matches Played', value: currentStanding?.played ?? 0 },
@@ -206,27 +212,29 @@ export function TeamProfilePage({
                 },
               ].map((stat) => (
                 <div key={stat.label} className="py-2.5 flex items-center justify-between">
-                  <span className="text-slate-300">{stat.label}</span>
-                  <span className="font-mono-tabular font-bold text-white">{stat.value}</span>
+                  <span className="text-slate-600 dark:text-slate-300">{stat.label}</span>
+                  <span className="font-mono-tabular font-bold text-slate-900 dark:text-white">
+                    {stat.value}
+                  </span>
                 </div>
               ))}
               <div className="py-2.5 flex items-center justify-between gap-3">
-                <span className="text-slate-300">Last 5 Form</span>
+                <span className="text-slate-600 dark:text-slate-300">Last 5 Form</span>
                 <FormBadges form={currentStanding?.form} size="sm" align="right" />
               </div>
             </div>
           </div>
 
           <div className="lg:col-span-6 space-y-5">
-            <div className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5">
+            <div className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5">
               <div className="flex items-center gap-2 mb-3">
-                <Shield className="w-4 h-4 text-[#F5C518]" />
-                <h2 className="font-display text-xl font-bold text-white tracking-wide">
+                <Shield className="w-4 h-4 text-[#B45309] dark:text-[#F5C518]" />
+                <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white tracking-wide">
                   Club Profile
                 </h2>
               </div>
               {team.teamPhotoUrl && (
-                <div className="mb-3 rounded-xl overflow-hidden border border-[#1B335C] bg-[#071428]">
+                <div className="mb-3 rounded-xl overflow-hidden border border-slate-200 dark:border-[#1B335C] bg-slate-100 dark:bg-[#071428]">
                   <img
                     src={team.teamPhotoUrl}
                     alt={`${team.name} squad`}
@@ -235,36 +243,40 @@ export function TeamProfilePage({
                   />
                 </div>
               )}
-              <p className="text-sm text-slate-300 leading-relaxed">
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                 {team.description || 'Official registered club competing in the ITEX League.'}
               </p>
             </div>
 
-            <div className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5">
+            <div className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5">
               <div className="flex items-center gap-2 mb-3">
-                <Trophy className="w-4 h-4 text-[#F5C518]" />
-                <h2 className="font-display text-xl font-bold text-white tracking-wide">
+                <ModernTrophyIcon className="w-4 h-4 text-[#B45309] dark:text-[#F5C518]" />
+                <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white tracking-wide">
                   Previous Season Performance
                 </h2>
               </div>
               {historicalStandings.length === 0 ? (
-                <p className="text-xs text-slate-400">No historical season archive recorded yet.</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  No historical season archive recorded yet.
+                </p>
               ) : (
                 <div className="space-y-2.5">
                   {historicalStandings.map((hs) => (
                     <div
                       key={hs.seasonId}
-                      className="bg-[#091833] border border-[#18315A] rounded-xl p-3 flex items-center justify-between text-xs sm:text-sm"
+                      className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] rounded-xl p-3 flex items-center justify-between text-xs sm:text-sm"
                     >
                       <div>
-                        <p className="font-bold text-white">{hs.seasonName}</p>
-                        <p className="text-xs text-slate-400">
+                        <p className="font-bold text-slate-900 dark:text-white">{hs.seasonName}</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
                           {hs.played} P · {hs.won} W · {hs.drawn} D · {hs.lost} L
                         </p>
                       </div>
                       <div className="text-right font-mono-tabular">
-                        <p className="font-bold text-[#F5C518]">#{hs.position} Place</p>
-                        <p className="text-xs text-slate-300">{hs.points} PTS</p>
+                        <p className="font-bold text-[#B45309] dark:text-[#F5C518]">
+                          #{hs.position} Place
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-slate-300">{hs.points} PTS</p>
                       </div>
                     </div>
                   ))}
@@ -276,20 +288,22 @@ export function TeamProfilePage({
       )}
 
       {tab === 'players' && (
-        <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#1B335C] flex items-center gap-2">
-            <Users className="w-5 h-5 text-[#F5C518]" />
-            <h2 className="font-display text-xl font-bold text-white tracking-wide">
+        <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 dark:border-[#1B335C] flex items-center gap-2">
+            <Users className="w-5 h-5 text-[#B45309] dark:text-[#F5C518]" />
+            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white tracking-wide">
               Registered Squad
             </h2>
           </div>
           {squad.length === 0 ? (
-            <p className="p-6 text-sm text-slate-300">No players currently registered for this squad.</p>
+            <p className="p-6 text-sm text-slate-600 dark:text-slate-300">
+              No players currently registered for this squad.
+            </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs sm:text-sm">
                 <thead>
-                  <tr className="bg-[#091833] text-slate-300 border-b border-[#1B335C]">
+                  <tr className="bg-slate-50 dark:bg-[#091833] text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-[#1B335C]">
                     <th className="py-3 pl-5 pr-2 text-left">#</th>
                     <th className="py-3 px-2 text-left">Player</th>
                     <th className="py-3 px-2 text-left">Pos</th>
@@ -299,36 +313,52 @@ export function TeamProfilePage({
                     <th className="py-3 pl-2 pr-5 text-right">Cards (Y/R)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#172D52]">
+                <tbody className="divide-y divide-slate-200 dark:divide-[#172D52]">
                   {squad.map((p) => (
                     <tr
                       key={p.id}
                       onClick={() => onNavigate(`/player/${p.id}`)}
-                      className="hover:bg-[#13294E] cursor-pointer transition-colors"
+                      className="hover:bg-slate-50 dark:hover:bg-[#13294E] cursor-pointer transition-colors"
                     >
-                      <td className="py-3 pl-5 pr-2 font-mono-tabular font-bold text-[#F5C518]">
+                      <td className="py-3 pl-5 pr-2 font-mono-tabular font-bold text-[#B45309] dark:text-[#F5C518]">
                         {p.shirtNumber ?? '-'}
                       </td>
-                      <td className="py-3 px-2 font-semibold text-white">
-                        <span className="inline-flex items-center gap-2">
-                          {p.photoUrl && (
-                            <img
-                              src={p.photoUrl}
-                              alt={p.fullName}
-                              className="w-6 h-6 rounded-full object-cover border border-[#1E3A6B]"
-                              referrerPolicy="no-referrer"
-                            />
-                          )}
-                          <span className="hover:text-[#F5C518] transition-colors">{p.fullName}</span>
+                      <td className="py-3 px-2 font-semibold text-slate-900 dark:text-white">
+                        <span className="inline-flex items-center gap-2.5">
+                          <PlayerAvatar
+                            name={p.fullName}
+                            photoUrl={p.photoUrl}
+                            shirtNumber={p.shirtNumber}
+                            size={30}
+                          />
+                          <span className="min-w-0">
+                            <span className="block hover:text-[#1D6FF2] dark:hover:text-[#F5C518] transition-colors">
+                              {p.fullName}
+                              {p.jerseyName ? (
+                                <span className="ml-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                                  ({p.jerseyName})
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B] text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                              {team.name}
+                            </span>
+                          </span>
                         </span>
                       </td>
-                      <td className="py-3 px-2 text-slate-300">{p.position}</td>
-                      <td className="py-3 px-2 text-right font-mono-tabular">{p.appearances}</td>
-                      <td className="py-3 px-2 text-right font-mono-tabular font-bold text-white">
+                      <td className="py-3 px-2 text-slate-600 dark:text-slate-300">
+                        {normalizePlayerPosition(p.position)}
+                      </td>
+                      <td className="py-3 px-2 text-right font-mono-tabular text-slate-700 dark:text-slate-200">
+                        {p.appearances}
+                      </td>
+                      <td className="py-3 px-2 text-right font-mono-tabular font-bold text-slate-900 dark:text-white">
                         {p.goals}
                       </td>
-                      <td className="py-3 px-2 text-right font-mono-tabular">{p.assists}</td>
-                      <td className="py-3 pl-2 pr-5 text-right font-mono-tabular text-slate-300">
+                      <td className="py-3 px-2 text-right font-mono-tabular text-slate-700 dark:text-slate-200">
+                        {p.assists}
+                      </td>
+                      <td className="py-3 pl-2 pr-5 text-right font-mono-tabular text-slate-600 dark:text-slate-300">
                         {p.yellowCards}/{p.redCards}
                       </td>
                     </tr>
@@ -342,29 +372,31 @@ export function TeamProfilePage({
 
       {tab === 'matches' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-3">
-            <h2 className="font-display text-xl font-bold text-white tracking-wide">
+          <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5 space-y-3">
+            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white tracking-wide">
               Recent Results
             </h2>
             {recentResults.length === 0 ? (
-              <p className="text-xs text-slate-300">No recent completed matches in this season.</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                No recent completed matches in this season.
+              </p>
             ) : (
               recentResults.map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => onNavigate(`/match/${m.id}`)}
-                  className="w-full text-left bg-[#091833] border border-[#1A335C] hover:border-[#1D6FF2] rounded-xl p-3 flex items-center justify-between gap-2"
+                  className="w-full text-left bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#1A335C] hover:border-[#1D6FF2] rounded-xl p-3 flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
-                    <p className="text-xs text-slate-400">
-                      MW {m.matchweek} · {formatDateShort(m.matchDate)}
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {formatStageLabel(m.stage, m.matchweek)} · {formatDateShort(m.matchDate)}
                     </p>
-                    <p className="text-sm font-bold text-white truncate">
+                    <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
                       {m.homeTeam?.name} vs {m.awayTeam?.name}
                     </p>
                   </div>
-                  <span className="font-mono-tabular text-base font-extrabold text-[#F5C518] shrink-0">
+                  <span className="font-mono-tabular text-base font-extrabold text-[#B45309] dark:text-[#F5C518] shrink-0">
                     {m.homeScore} - {m.awayScore}
                   </span>
                 </button>
@@ -372,34 +404,40 @@ export function TeamProfilePage({
             )}
           </section>
 
-          <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-3">
+          <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5 space-y-3">
             <div className="flex items-center gap-2">
-              <Calendar className="w-4 h-4 text-[#F5C518]" />
-              <h2 className="font-display text-xl font-bold text-white tracking-wide">
+              <Calendar className="w-4 h-4 text-[#B45309] dark:text-[#F5C518]" />
+              <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white tracking-wide">
                 Upcoming Fixtures
               </h2>
             </div>
             {upcomingFixtures.length === 0 ? (
-              <p className="text-xs text-slate-300">No upcoming scheduled fixtures.</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                No upcoming scheduled fixtures.
+              </p>
             ) : (
               upcomingFixtures.map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => onNavigate(`/match/${m.id}`)}
-                  className="w-full text-left bg-[#091833] border border-[#1A335C] hover:border-[#1D6FF2] rounded-xl p-3 flex items-center justify-between gap-2"
+                  className="w-full text-left bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#1A335C] hover:border-[#1D6FF2] rounded-xl p-3 flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
-                    <p className="text-xs text-slate-400">
-                      MW {m.matchweek} · {m.venueName}
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {formatStageLabel(m.stage, m.matchweek)} · {m.venueName}
                     </p>
-                    <p className="text-sm font-bold text-white truncate">
+                    <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
                       {m.homeTeam?.name} vs {m.awayTeam?.name}
                     </p>
                   </div>
                   <div className="text-right font-mono-tabular shrink-0">
-                    <p className="text-xs text-slate-300">{formatDateShort(m.matchDate)}</p>
-                    <p className="text-sm font-bold text-[#60A5FA]">{m.kickoffTime}</p>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      {formatDateShort(m.matchDate)}
+                    </p>
+                    <p className="text-sm font-bold text-[#1D6FF2] dark:text-[#60A5FA]">
+                      {m.kickoffTime}
+                    </p>
                   </div>
                 </button>
               ))

@@ -1,5 +1,33 @@
 export type RoleName = 'SUPER_ADMIN' | 'LEAGUE_ADMIN' | 'EDITOR' | 'TEAM_MANAGER' | 'VIEWER';
 
+export interface CompetitionGroup {
+  id?: number;
+  seasonId?: number;
+  name: string;
+  qualifiersCount: number;
+  sortOrder: number;
+  teamIds?: number[];
+}
+
+export interface KnockoutTeamSource {
+  type: 'group_rank' | 'match_winner' | 'team' | 'tbd';
+  group?: string;
+  rank?: number;
+  bracketKey?: string;
+  teamId?: number | null;
+  label?: string;
+}
+
+export interface KnockoutPairingRule {
+  bracketKey: string;
+  stage: 'round_of_16' | 'quarter_final' | 'semi_final' | 'final' | string;
+  label: string;
+  homeSource: KnockoutTeamSource;
+  awaySource: KnockoutTeamSource;
+  matchDate?: string;
+  kickoffTime?: string;
+}
+
 export interface Season {
   id: number;
   name: string;
@@ -8,6 +36,13 @@ export interface Season {
   endDate: string;
   status: 'upcoming' | 'active' | 'closed' | 'archived';
   competitionFormat: string;
+  competitionType?: 'league' | 'cup_groups_knockout' | 'knockout' | 'friendly' | string;
+  defaultHalfMinutes?: number;
+  qualifiersPerGroup?: number;
+  knockoutRounds?: string;
+  knockoutRulesJson?: string;
+  currentStage?: string;
+  currentStageLabel?: string;
   pointsWin: number;
   pointsDraw: number;
   pointsLoss: number;
@@ -15,6 +50,9 @@ export interface Season {
   championTeamId: number | null;
   description: string;
   isDemo: boolean;
+  groups?: CompetitionGroup[];
+  registeredTeamIds?: number[];
+  groupAssignments?: Record<string, number[]>;
 }
 
 export interface Venue {
@@ -53,8 +91,16 @@ export interface FixtureItem {
   seasonId: number;
   seasonName: string;
   matchweek: number;
-  homeTeamId: number;
-  awayTeamId: number;
+  stage?: string;
+  groupName?: string;
+  halfDurationMinutes?: number;
+  homeTeamId: number | null;
+  awayTeamId: number | null;
+  homePlaceholder?: string;
+  awayPlaceholder?: string;
+  bracketKey?: string;
+  homeSourceRule?: string;
+  awaySourceRule?: string;
   venueId: number | null;
   venueName: string;
   venueLocation: string;
@@ -67,6 +113,12 @@ export interface FixtureItem {
   liveClockStartedAt?: string | null;
   liveClockRunning?: boolean;
   livePeriod?: string;
+  addedTimeFirstHalf?: number;
+  addedTimeSecondHalf?: number;
+  activePlayersHome?: number;
+  activePlayersAway?: number;
+  redCardsHome?: number;
+  redCardsAway?: number;
   homeScore: number | null;
   awayScore: number | null;
   notes: string;
@@ -91,23 +143,46 @@ export interface MatchStats {
   offsidesAway: number;
   savesHome: number;
   savesAway: number;
-  passesHome: number;
-  passesAway: number;
+  throwInsHome?: number;
+  throwInsAway?: number;
+  freeKicksHome?: number;
+  freeKicksAway?: number;
+  goalKicksHome?: number;
+  goalKicksAway?: number;
+  yellowCardsHome?: number;
+  yellowCardsAway?: number;
+  redCardsHome?: number;
+  redCardsAway?: number;
+  passesHome?: number;
+  passesAway?: number;
 }
 
 export interface MatchLineupPlayer {
   playerId?: number | null;
   name: string;
+  jerseyName?: string;
   shirtNumber: number | null;
   position: string;
   isCaptain?: boolean;
+  slotX?: number;
+  slotY?: number;
 }
 
 export interface MatchLineups {
+  published?: boolean;
+  publishedAt?: string;
   homeFormation: string;
   awayFormation: string;
   homeManager: string;
   awayManager: string;
+  homeKitColor?: string;
+  homeNumberColor?: string;
+  homeGkKitColor?: string;
+  homeGkNumberColor?: string;
+  awayKitColor?: string;
+  awayNumberColor?: string;
+  awayGkKitColor?: string;
+  awayGkNumberColor?: string;
   homeStarting: MatchLineupPlayer[];
   homeSubs: MatchLineupPlayer[];
   awayStarting: MatchLineupPlayer[];
@@ -117,8 +192,42 @@ export interface MatchLineups {
 export interface MatchCommentaryItem {
   id: string;
   minute: number;
-  type: 'kickoff' | 'goal' | 'chance' | 'save' | 'card' | 'sub' | 'halftime' | 'fulltime' | 'info';
+  displayMinute?: string;
+  teamId?: number | null;
+  playerId?: number | null;
+  eventType?: string;
+  type:
+    | 'kickoff'
+    | 'goal'
+    | 'penalty_goal'
+    | 'penalty_missed'
+    | 'own_goal'
+    | 'chance'
+    | 'save'
+    | 'card'
+    | 'yellow_card'
+    | 'second_yellow'
+    | 'red_card'
+    | 'corner'
+    | 'foul'
+    | 'offside'
+    | 'throw_in'
+    | 'free_kick'
+    | 'goal_kick'
+    | 'sub'
+    | 'halftime'
+    | 'fulltime'
+    | 'info';
   text: string;
+}
+
+export interface LiveTeamMatchTag {
+  fixtureId: number;
+  score: string; // e.g. "2-1"
+  minuteDisplay: string; // e.g. "34'" or "HT"
+  outcome: 'winning' | 'losing' | 'drawing';
+  opponentShortName: string;
+  isHome: boolean;
 }
 
 export interface StandingRow {
@@ -141,6 +250,20 @@ export interface StandingRow {
   badgeUrl: string;
   primaryColor: string;
   secondaryColor: string;
+  liveTag?: LiveTeamMatchTag | null;
+  qualifies?: boolean;
+  clinchedQualification?: boolean;
+  clinchedPosition?: number | null;
+  eliminated?: boolean;
+  remainingMatches?: number;
+  maxPossiblePoints?: number;
+}
+
+export interface GroupTablePayload {
+  groupId: number | null;
+  groupName: string;
+  qualifiersCount: number;
+  standings: StandingRow[];
 }
 
 export interface PlayerRanking {
@@ -215,6 +338,7 @@ export interface PlayerItem {
   teamPrimaryColor?: string;
   teamSecondaryColor?: string;
   fullName: string;
+  jerseyName?: string;
   photoUrl?: string;
   shirtNumber: number | null;
   position: string;
@@ -251,11 +375,31 @@ export interface MatchEventItem {
   teamId: number;
   playerId: number | null;
   playerName: string;
+  playerJerseyName?: string;
   assistPlayerId: number | null;
   assistPlayerName: string;
+  assistJerseyName?: string;
   eventType: string;
   minute: number;
+  displayMinute?: string;
+  dismissalReason?: string;
+  subReason?: 'tactical' | 'injury' | '' | string;
+  recordedByEmail?: string;
   notes: string;
+}
+
+export interface AdminInvitationItem {
+  id: number;
+  email: string;
+  displayName: string;
+  roleName: RoleName;
+  managedTeamId: number | null;
+  status: 'pending' | 'verified' | 'accepted' | 'revoked';
+  attempts: number;
+  invitedByEmail: string;
+  expiresAt: string;
+  acceptedAt: string | null;
+  createdAt: string;
 }
 
 export interface AuthUserProfile {

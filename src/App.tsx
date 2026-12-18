@@ -18,7 +18,10 @@ import { StatsPage } from './pages/public/StatsPage.tsx';
 import { NewsPage } from './pages/public/NewsPage.tsx';
 import { SeasonsPage } from './pages/public/SeasonsPage.tsx';
 import { AdminPortal } from './pages/admin/AdminPortal.tsx';
+import { ThemeProvider } from './utils/theme.tsx';
 import { DEFAULT_SITE_CONFIG_BUNDLE } from './services/siteDefaults.ts';
+import { subscribePhoneNotifications } from './utils/pushNotifications.ts';
+import { safeFetchJson } from './utils/safeFetch.ts';
 import type {
   FixtureItem,
   NewsItem,
@@ -56,7 +59,28 @@ export default function App() {
   const [vapidPublicKey, setVapidPublicKey] = useState('');
   const [siteConfig, setSiteConfig] = useState<SiteConfigBundle>(DEFAULT_SITE_CONFIG_BUNDLE);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [lastSeenNotifId, setLastSeenNotifId] = useState<number>(0);
+  const [lastSeenNotifId, setLastSeenNotifId] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('itex_last_seen_notif_id') || '0');
+      return Number.isFinite(saved) ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [pushBannerVisible, setPushBannerVisible] = useState<boolean>(() => {
+    try {
+      if (typeof window === 'undefined') return false;
+      if (window.localStorage.getItem('itex_push_prompt_dismissed') === '1') return false;
+      if (window.ItexAndroid?.isNativeApp()) {
+        return !window.ItexAndroid.isNotificationsAllowed();
+      }
+      if (!('Notification' in window)) return false;
+      return Notification.permission === 'default';
+    } catch {
+      return false;
+    }
+  });
+  const [pushBannerBusy, setPushBannerBusy] = useState(false);
   const [liveMatchCount, setLiveMatchCount] = useState<number>(0);
   const [syncVersion, setSyncVersion] = useState(0);
 
@@ -64,12 +88,27 @@ export default function App() {
   const [homeLoading, setHomeLoading] = useState(true);
   const [bootError, setBootError] = useState('');
 
+  const persistSeenNotifId = useCallback((maxId: number) => {
+    setLastSeenNotifId((prev) => {
+      const next = Math.max(prev, maxId);
+      try {
+        window.localStorage.setItem('itex_last_seen_notif_id', String(next));
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  }, []);
+
   const navigate = useCallback((nextPath: string) => {
     const clean = nextPath.startsWith('/') ? nextPath : `/${nextPath}`;
-    if (window.location.pathname !== clean) {
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    if (currentFull !== clean) {
       window.history.pushState({}, '', clean);
     }
-    setPath(clean);
+    const cleanPathname = clean.split('?')[0] || '/';
+    setPath(cleanPathname);
+    setSyncVersion((v) => v + 1);
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, []);
 
@@ -137,31 +176,43 @@ export default function App() {
 
   // Load bootstrap config (seasons, active season, notifications, VAPID key, siteConfig)
   const fetchBootstrap = useCallback(async () => {
-    try {
-      const res = await fetch('/api/public/bootstrap');
-      if (!res.ok) throw new Error('Bootstrap failed');
-      const data = await res.json();
-      setSeasons(data.seasons || []);
-      setNotifications(data.notifications || []);
-      setVapidPublicKey(data.vapidPublicKey || '');
-      if (data.siteConfig) {
-        setSiteConfig(data.siteConfig);
-      }
-      if (typeof data.liveMatchCount === 'number') {
-        setLiveMatchCount(data.liveMatchCount);
-      }
-      setSelectedSeasonId((prev) => prev ?? data.activeSeasonId ?? data.seasons?.[0]?.id ?? null);
-      setBootError('');
-    } catch {
+    const data = await safeFetchJson<{
+      seasons?: Season[];
+      notifications?: NotificationItem[];
+      vapidPublicKey?: string;
+      siteConfig?: SiteConfigBundle;
+      liveMatchCount?: number;
+      activeSeasonId?: number | null;
+    }>('/api/public/bootstrap', { retries: 2 });
+    if (!data) {
       setBootError('Unable to reach the ITEX League server. Please refresh.');
+      return;
     }
+    setSeasons(data.seasons || []);
+    setNotifications(data.notifications || []);
+    setVapidPublicKey(data.vapidPublicKey || '');
+    if (data.siteConfig) {
+      setSiteConfig(data.siteConfig);
+    }
+    if (typeof data.liveMatchCount === 'number') {
+      setLiveMatchCount(data.liveMatchCount);
+    }
+    setSelectedSeasonId((prev) => prev ?? data.activeSeasonId ?? data.seasons?.[0]?.id ?? null);
+    setBootError('');
   }, []);
 
   useEffect(() => {
     void fetchBootstrap();
   }, [fetchBootstrap, syncVersion]);
 
-  // Real-time Server-Sent Events synchronization across public & admin
+  // Automatically mark incoming notifications as read while the drawer is open
+  useEffect(() => {
+    if (notifOpen && notifications.length > 0) {
+      persistSeenNotifId(Math.max(...notifications.map((n) => n.id)));
+    }
+  }, [notifOpen, notifications, persistSeenNotifId]);
+
+  // Real-time Server-Sent Events synchronization + focus/live polling fallback
   useEffect(() => {
     const es = new EventSource('/api/public/events');
     const handleSync = () => {
@@ -171,40 +222,96 @@ export default function App() {
       try {
         const payload = JSON.parse(ev.data) as NotificationItem;
         setNotifications((prev) => [payload, ...prev.filter((n) => n.id !== payload.id)].slice(0, 30));
+        if (window.ItexAndroid?.isNativeApp() && window.ItexAndroid.isNotificationsAllowed()) {
+          window.ItexAndroid.showNotification(
+            payload.title,
+            payload.message,
+            payload.linkUrl || '/',
+            payload.id || Date.now()
+          );
+        } else if (
+          !window.location.pathname.startsWith('/admin') &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          const notifTag = payload.id ? `itex-notif-${payload.id}` : `itex-live-${Date.now()}`;
+          const notifOpts = {
+            body: payload.message,
+            tag: notifTag,
+            data: { url: payload.linkUrl || '/' },
+          };
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.ready
+              .then((reg) => reg.showNotification(payload.title, notifOpts))
+              .catch(() => {
+                try {
+                  new Notification(payload.title, { body: payload.message, tag: notifTag });
+                } catch {
+                  // ignore
+                }
+              });
+          } else {
+            try {
+              new Notification(payload.title, { body: payload.message, tag: notifTag });
+            } catch {
+              // ignore
+            }
+          }
+        }
       } catch {
         // Ignore malformed event
       }
       setSyncVersion((v) => v + 1);
     };
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setSyncVersion((v) => v + 1);
+      }
+    };
     es.addEventListener('sync', handleSync);
     es.addEventListener('notification', handleNotif);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       es.removeEventListener('sync', handleSync);
       es.removeEventListener('notification', handleNotif);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
       es.close();
     };
   }, []);
 
+  // Lightweight polling while matches are live so ended matches clear without page refresh
+  useEffect(() => {
+    const shouldPoll = liveMatchCount > 0 || path === '/live' || path === '/' || path === '/table';
+    if (!shouldPoll) return;
+    const ms = liveMatchCount > 0 || path === '/live' ? 10000 : 25000;
+    const id = window.setInterval(() => {
+      setSyncVersion((v) => v + 1);
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [liveMatchCount, path]);
+
   // Fetch home data whenever on `/` or selectedSeasonId/syncVersion changes
   useEffect(() => {
     if (path !== '/' || !selectedSeasonId) return;
-    let cancelled = false;
-    setHomeLoading(true);
-    fetch(`/api/public/home?seasonId=${selectedSeasonId}`)
-      .then((r) => r.json())
+    const controller = new AbortController();
+    setHomeLoading((prev) => (homeData === null || homeData.season?.id !== selectedSeasonId ? true : prev));
+    void safeFetchJson<HomeDataPayload>(`/api/public/home?seasonId=${selectedSeasonId}`, {
+      signal: controller.signal,
+    })
       .then((res) => {
-        if (!cancelled) {
-          setHomeData(res);
-          if (res?.siteConfig) {
-            setSiteConfig(res.siteConfig);
-          }
+        if (controller.signal.aborted || !res) return;
+        setHomeData(res);
+        if (res?.siteConfig) {
+          setSiteConfig(res.siteConfig);
         }
       })
       .finally(() => {
-        if (!cancelled) setHomeLoading(false);
+        if (!controller.signal.aborted) setHomeLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [path, selectedSeasonId, syncVersion]);
 
@@ -219,11 +326,38 @@ export default function App() {
     );
   }
 
-  const unreadCount = notifications.filter((n) => n.id > lastSeenNotifId).length;
+  const unreadCount = notifOpen ? 0 : notifications.filter((n) => n.id > lastSeenNotifId).length;
   const openNotifications = () => {
     setNotifOpen(true);
     if (notifications.length > 0) {
-      setLastSeenNotifId(Math.max(...notifications.map((n) => n.id)));
+      persistSeenNotifId(Math.max(...notifications.map((n) => n.id)));
+    }
+  };
+  const closeNotifications = () => {
+    if (notifications.length > 0) {
+      persistSeenNotifId(Math.max(...notifications.map((n) => n.id)));
+    }
+    setNotifOpen(false);
+  };
+
+  const handleEnablePhonePushBanner = async () => {
+    setPushBannerBusy(true);
+    try {
+      const res = await subscribePhoneNotifications(vapidPublicKey);
+      if (res.ok) {
+        setPushBannerVisible(false);
+      }
+    } finally {
+      setPushBannerBusy(false);
+    }
+  };
+
+  const dismissPhonePushBanner = () => {
+    setPushBannerVisible(false);
+    try {
+      window.localStorage.setItem('itex_push_prompt_dismissed', '1');
+    } catch {
+      // ignore
     }
   };
 
@@ -256,7 +390,7 @@ export default function App() {
   };
 
   return (
-    <>
+    <ThemeProvider>
       <PublicShell
         currentPath={path}
         pageTitle={pageMeta.title}
@@ -275,6 +409,34 @@ export default function App() {
           <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4">
             <div className="p-3.5 rounded-xl bg-red-950/60 border border-red-700 text-red-200 text-sm">
               {bootError}
+            </div>
+          </div>
+        )}
+
+        {pushBannerVisible && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-3">
+            <div className="rounded-xl bg-[#0D2B6B] dark:bg-[#0E2242] border border-[#1D6FF2]/60 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-white shadow-xs">
+              <div className="text-xs sm:text-sm">
+                <span className="font-bold text-[#F5C518]">Live Phone Alerts:</span>{' '}
+                <span>Allow ITEX League to send goals, kickoffs &amp; results directly to your phone notification bar.</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={dismissPhonePushBanner}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white"
+                >
+                  Not now
+                </button>
+                <button
+                  type="button"
+                  disabled={pushBannerBusy}
+                  onClick={() => void handleEnablePhonePushBanner()}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold disabled:opacity-60"
+                >
+                  {pushBannerBusy ? 'Enabling...' : 'Allow Notifications'}
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -380,11 +542,14 @@ export default function App() {
 
       <NotificationDrawer
         open={notifOpen}
-        onClose={() => setNotifOpen(false)}
+        onClose={closeNotifications}
         notifications={notifications}
         vapidPublicKey={vapidPublicKey}
         onNavigate={navigate}
+        onPushStatusChange={(enabled) => {
+          if (enabled) setPushBannerVisible(false);
+        }}
       />
-    </>
+    </ThemeProvider>
   );
 }

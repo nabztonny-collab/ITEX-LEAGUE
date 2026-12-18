@@ -119,7 +119,15 @@ export async function ensureVapidConfig(): Promise<{ publicKey: string; privateK
 export async function dispatchNotification(
   tx: DbLike,
   input: {
-    type: 'new_fixture' | 'fixture_change' | 'published_result' | 'announcement' | 'new_season';
+    type:
+      | 'new_fixture'
+      | 'fixture_change'
+      | 'published_result'
+      | 'announcement'
+      | 'new_season'
+      | 'lineups'
+      | 'live_goal'
+      | 'table_leader';
     title: string;
     message: string;
     linkUrl?: string;
@@ -157,6 +165,7 @@ export async function sendWebPushBroadcast(notification: {
     if (subs.length === 0) return;
 
     const payload = JSON.stringify({
+      id: notification.id,
       title: notification.title,
       body: notification.message,
       url: notification.linkUrl,

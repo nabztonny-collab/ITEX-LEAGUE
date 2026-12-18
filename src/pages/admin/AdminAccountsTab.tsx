@@ -1,7 +1,12 @@
-import { useState } from 'react';
-import { Activity, ShieldCheck, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Activity, MailPlus, ShieldCheck, Trash2, XCircle } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
-import type { AuthUserProfile, RoleName, TeamDetail } from '../../types/league.ts';
+import type {
+  AdminInvitationItem,
+  AuthUserProfile,
+  RoleName,
+  TeamDetail,
+} from '../../types/league.ts';
 import { formatTimestamp } from '../../utils/format.ts';
 
 interface ActivityLogRow {
@@ -32,13 +37,96 @@ export function AdminAccountsTab({
   onRefresh,
 }: AdminAccountsTabProps) {
   const isSuperAdmin = currentUserRole === 'SUPER_ADMIN';
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const [invitations, setInvitations] = useState<AdminInvitationItem[]>([]);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteName, setInviteName] = useState('');
+  const [inviteRole, setInviteRole] = useState<RoleName>('LEAGUE_ADMIN');
+  const [inviteTeamId, setInviteTeamId] = useState<string>('');
+
+  const loadInvitations = useCallback(async () => {
+    if (!isSuperAdmin) return;
+    try {
+      const res = await authFetch('/api/admin/invitations');
+      if (!res.ok) return;
+      const body = await res.json();
+      setInvitations(Array.isArray(body.invitations) ? body.invitations : []);
+    } catch {
+      // Ignore background fetch error
+    }
+  }, [isSuperAdmin]);
+
+  useEffect(() => {
+    void loadInvitations();
+  }, [loadInvitations]);
 
   const activeSuperAdminCount = users.filter(
     (u) => u.roleName === 'SUPER_ADMIN' && u.isActive
   ).length;
+
+  const handleSendInvite = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/admin/invitations', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: inviteEmail.trim(),
+          displayName: inviteName.trim(),
+          roleName: inviteRole,
+          managedTeamId: inviteRole === 'TEAM_MANAGER' && inviteTeamId ? Number(inviteTeamId) : null,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Failed to create co-admin invitation.');
+
+      setInviteEmail('');
+      setInviteName('');
+      setInviteRole('LEAGUE_ADMIN');
+      setInviteTeamId('');
+
+      if (body.emailSent) {
+        setFeedback({
+          type: 'ok',
+          text: body.message || 'Co-admin invitation and 6-digit verification code sent by email.',
+        });
+      } else {
+        setFeedback({
+          type: 'warn',
+          text:
+            body.message ||
+            'Invitation created in the database, but automatic email delivery requires setting RESEND_API_KEY in environment settings.',
+        });
+      }
+      await loadInvitations();
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Invitation failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revokeInvitation = async (inv: AdminInvitationItem) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/admin/invitations/${inv.id}`, { method: 'DELETE' });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Failed to revoke invitation.');
+      setFeedback({ type: 'ok', text: `Revoked pending invitation for ${inv.email}.` });
+      await loadInvitations();
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Revoke failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const updateAccount = async (userId: number, patch: Record<string, unknown>) => {
     setBusy(true);
@@ -83,11 +171,150 @@ export function AdminAccountsTab({
           className={`p-3.5 rounded-xl border text-sm font-medium ${
             feedback.type === 'ok'
               ? 'bg-emerald-950/60 border-emerald-600 text-emerald-200'
-              : 'bg-red-950/60 border-red-600 text-red-200'
+              : feedback.type === 'warn'
+                ? 'bg-amber-950/70 border-amber-500 text-amber-100'
+                : 'bg-red-950/60 border-red-600 text-red-200'
           }`}
         >
           {feedback.text}
         </div>
+      )}
+
+      {isSuperAdmin && (
+        <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#1B335C] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <MailPlus className="w-5 h-5 text-[#F5C518]" />
+              <div>
+                <h2 className="font-display text-xl font-bold text-white">
+                  Invite Co-Administrator
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Issue a 6-digit email verification code so a co-admin can activate their password.
+                </p>
+              </div>
+            </div>
+            <span className="text-xs text-slate-400">15-Min Expiry</span>
+          </div>
+
+          <form onSubmit={handleSendInvite} className="p-5 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+            <div className="sm:col-span-4">
+              <label className="block text-xs text-slate-300 mb-1">Co-Admin Email *</label>
+              <input
+                type="email"
+                required
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="coadmin@itexleague.org"
+                className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+              />
+            </div>
+
+            <div className="sm:col-span-3">
+              <label className="block text-xs text-slate-300 mb-1">Full Name</label>
+              <input
+                value={inviteName}
+                onChange={(e) => setInviteName(e.target.value)}
+                placeholder="e.g. Sarah Namukasa"
+                className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+              />
+            </div>
+
+            <div className={inviteRole === 'TEAM_MANAGER' ? 'sm:col-span-2' : 'sm:col-span-3'}>
+              <label className="block text-xs text-slate-300 mb-1">Admin Role *</label>
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as RoleName)}
+                className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white font-semibold"
+              >
+                <option value="LEAGUE_ADMIN">LEAGUE_ADMIN</option>
+                <option value="EDITOR">EDITOR</option>
+                <option value="TEAM_MANAGER">TEAM_MANAGER</option>
+                <option value="SUPER_ADMIN">SUPER_ADMIN</option>
+              </select>
+            </div>
+
+            {inviteRole === 'TEAM_MANAGER' && (
+              <div className="sm:col-span-3">
+                <label className="block text-xs text-slate-300 mb-1">Assigned Club</label>
+                <select
+                  value={inviteTeamId}
+                  onChange={(e) => setInviteTeamId(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                >
+                  <option value="">Select Club...</option>
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className={inviteRole === 'TEAM_MANAGER' ? 'sm:col-span-12 flex justify-end' : 'sm:col-span-2'}>
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full sm:w-auto min-h-[40px] px-4 rounded-xl bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+              >
+                <MailPlus className="w-3.5 h-3.5" />
+                Send Invite
+              </button>
+            </div>
+          </form>
+
+          {invitations.length > 0 && (
+            <div className="border-t border-[#172D52] divide-y divide-[#172D52]">
+              {invitations.map((inv) => {
+                const isExpired =
+                  (inv.status === 'pending' || inv.status === 'verified') &&
+                  new Date(inv.expiresAt).getTime() < Date.now();
+                const displayStatus = isExpired ? 'expired' : inv.status;
+                return (
+                  <div
+                    key={inv.id}
+                    className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-white truncate">
+                        {inv.email}
+                        {inv.displayName ? ` (${inv.displayName})` : ''}
+                      </p>
+                      <p className="text-slate-400">
+                        Role: <span className="text-[#F5C518] font-semibold">{inv.roleName}</span> ·
+                        Invited by {inv.invitedByEmail} · Expires {formatTimestamp(inv.expiresAt)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
+                          displayStatus === 'accepted'
+                            ? 'bg-emerald-950/70 border border-emerald-700 text-emerald-200'
+                            : displayStatus === 'revoked' || displayStatus === 'expired'
+                              ? 'bg-red-950/70 border border-red-800 text-red-200'
+                              : 'bg-amber-950/70 border border-amber-600 text-amber-200'
+                        }`}
+                      >
+                        {displayStatus}
+                      </span>
+                      {(inv.status === 'pending' || inv.status === 'verified') && !isExpired && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void revokeInvitation(inv)}
+                          className="min-h-[30px] px-2.5 rounded-lg bg-red-950/70 border border-red-800 text-red-200 hover:bg-red-900 inline-flex items-center gap-1 text-[11px] font-semibold"
+                        >
+                          <XCircle className="w-3 h-3" /> Revoke
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       )}
 
       {isSuperAdmin && (

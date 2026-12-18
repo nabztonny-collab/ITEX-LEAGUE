@@ -91,6 +91,8 @@ interface TeamBadgeProps {
   primaryColor?: string;
   secondaryColor?: string;
   size?: number;
+  className?: string;
+  redCardsCount?: number;
 }
 
 export function TeamBadge({
@@ -100,57 +102,73 @@ export function TeamBadge({
   primaryColor = '#1D6FF2',
   secondaryColor = '#F5C518',
   size = 40,
+  className = '',
+  redCardsCount = 0,
 }: TeamBadgeProps) {
   const [imgFailed, setImgFailed] = useState(false);
-
-  if (badgeUrl && !imgFailed) {
-    return (
-      <img
-        src={badgeUrl}
-        alt={`${name} crest`}
-        referrerPolicy="no-referrer"
-        onError={() => setImgFailed(true)}
-        style={{ width: size, height: size }}
-        className="rounded-lg object-contain shrink-0 bg-[#0A1D3B] p-0.5"
-      />
-    );
-  }
-
   const label = (shortName || name.slice(0, 3)).toUpperCase().slice(0, 4);
+  const hasRedCards = redCardsCount > 0;
+  const badgeDims =
+    size <= 26
+      ? 'min-w-[14px] h-[14px] px-0.5 text-[9px] -top-1 -right-1'
+      : size <= 44
+        ? 'min-w-[16px] h-[16px] px-1 text-[10px] -top-1 -right-1.5'
+        : 'min-w-[19px] h-[19px] px-1 text-[11px] -top-1 -right-1.5';
 
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 48 48"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      aria-label={`${name} crest`}
-      className="shrink-0"
-    >
-      <path
-        d="M24 3L42 9.5V23.5C42 34.4 34.3 42.3 24 45C13.7 42.3 6 34.4 6 23.5V9.5L24 3Z"
-        fill={primaryColor}
-        stroke={secondaryColor}
-        strokeWidth="2.8"
-      />
-      <path
-        d="M24 6.5L38.5 11.8V23.3C38.5 32.1 32.3 38.6 24 41.1C15.7 38.6 9.5 32.1 9.5 23.3V11.8L24 6.5Z"
-        fill="#071428"
-        fillOpacity="0.32"
-      />
-      <text
-        x="24"
-        y="27"
-        textAnchor="middle"
-        fill="#FFFFFF"
-        fontSize={label.length >= 4 ? '10' : '12'}
-        fontWeight="800"
-        fontFamily="Barlow Condensed, sans-serif"
-        letterSpacing="0.5"
-      >
-        {label}
-      </text>
-    </svg>
+    <span className="relative inline-flex items-center justify-center shrink-0">
+      {badgeUrl && !imgFailed ? (
+        <img
+          src={badgeUrl}
+          alt={`${name} crest`}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          style={{ width: size, height: size }}
+          className={`object-contain shrink-0 ${className}`}
+        />
+      ) : (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 48 48"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          aria-label={`${name} crest`}
+          className={`shrink-0 ${className}`}
+        >
+          <path
+            d="M24 3L42 9.5V23.5C42 34.4 34.3 42.3 24 45C13.7 42.3 6 34.4 6 23.5V9.5L24 3Z"
+            fill={primaryColor}
+            stroke={secondaryColor}
+            strokeWidth="2.8"
+          />
+          <path
+            d="M24 6.5L38.5 11.8V23.3C38.5 32.1 32.3 38.6 24 41.1C15.7 38.6 9.5 32.1 9.5 23.3V11.8L24 6.5Z"
+            fill="#071428"
+            fillOpacity="0.32"
+          />
+          <text
+            x="24"
+            y="27"
+            textAnchor="middle"
+            fill="#FFFFFF"
+            fontSize={label.length >= 4 ? '10' : '12'}
+            fontWeight="800"
+            fontFamily="Barlow Condensed, sans-serif"
+            letterSpacing="0.5"
+          >
+            {label}
+          </text>
+        </svg>
+      )}
+      {hasRedCards && (
+        <span
+          title={`${redCardsCount} red card${redCardsCount > 1 ? 's' : ''}`}
+          className={`absolute ${badgeDims} rounded-[4px] bg-[#DC2626] border border-white/90 text-white font-mono-tabular font-black leading-none flex items-center justify-center shadow-md pointer-events-none z-10`}
+        >
+          {redCardsCount}
+        </span>
+      )}
+    </span>
   );
 }

@@ -61,7 +61,12 @@ export const seasons = pgTable(
     startDate: text('start_date').notNull(), // YYYY-MM-DD
     endDate: text('end_date').notNull(), // YYYY-MM-DD
     status: text('status').notNull().default('upcoming'), // upcoming | active | closed | archived
-    competitionFormat: text('competition_format').notNull().default('round_robin_double'), // round_robin_single | round_robin_double | group_knockout
+    competitionFormat: text('competition_format').notNull().default('round_robin_double'), // round_robin_single | round_robin_double | group_knockout | knockout_bracket | friendly_series
+    competitionType: text('competition_type').notNull().default('league'), // league | cup_groups_knockout | knockout | friendly
+    defaultHalfMinutes: integer('default_half_minutes').notNull().default(45),
+    qualifiersPerGroup: integer('qualifiers_per_group').notNull().default(2),
+    knockoutRounds: text('knockout_rounds').notNull().default(''),
+    knockoutRulesJson: text('knockout_rules_json').notNull().default('[]'),
     pointsWin: integer('points_win').notNull().default(3),
     pointsDraw: integer('points_draw').notNull().default(1),
     pointsLoss: integer('points_loss').notNull().default(0),
@@ -73,6 +78,24 @@ export const seasons = pgTable(
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [index('seasons_status_idx').on(table.status)]
+);
+
+export const competitionGroups = pgTable(
+  'competition_groups',
+  {
+    id: serial('id').primaryKey(),
+    seasonId: integer('season_id')
+      .references(() => seasons.id, { onDelete: 'cascade' })
+      .notNull(),
+    name: text('name').notNull(),
+    qualifiersCount: integer('qualifiers_count').notNull().default(2),
+    sortOrder: integer('sort_order').notNull().default(1),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('comp_groups_season_name_uidx').on(table.seasonId, table.name),
+    index('comp_groups_season_idx').on(table.seasonId),
+  ]
 );
 
 export const users = pgTable(
@@ -87,6 +110,8 @@ export const users = pgTable(
       .references(() => userRoles.id)
       .notNull(),
     managedTeamId: integer('managed_team_id').references(() => teams.id, { onDelete: 'set null' }),
+    passwordHash: text('password_hash').notNull().default(''),
+    passwordSalt: text('password_salt').notNull().default(''),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -122,9 +147,10 @@ export const players = pgTable(
       .references(() => teams.id, { onDelete: 'cascade' })
       .notNull(),
     fullName: text('full_name').notNull(),
+    jerseyName: text('jersey_name').notNull().default(''),
     photoUrl: text('photo_url').notNull().default(''),
     shirtNumber: integer('shirt_number'),
-    position: text('position').notNull().default('MID'), // GK | DEF | MID | FWD
+    position: text('position').notNull().default('Central Midfielder'), // Goalkeeper | Left Back | Right Back | Centre Back | Defensive Midfielder | Central Midfielder | Attacking Midfielder | Centre Forward | Left Winger | Right Winger (plus legacy GK/DEF/MID/FWD)
     nationality: text('nationality').notNull().default('Uganda'),
     biography: text('biography').notNull().default(''),
     awardsSummary: text('awards_summary').notNull().default(''),
@@ -149,12 +175,16 @@ export const fixtures = pgTable(
       .references(() => seasons.id, { onDelete: 'cascade' })
       .notNull(),
     matchweek: integer('matchweek').notNull().default(1),
-    homeTeamId: integer('home_team_id')
-      .references(() => teams.id, { onDelete: 'restrict' })
-      .notNull(),
-    awayTeamId: integer('away_team_id')
-      .references(() => teams.id, { onDelete: 'restrict' })
-      .notNull(),
+    stage: text('stage').notNull().default('matchday'),
+    groupName: text('group_name').notNull().default(''),
+    halfDurationMinutes: integer('half_duration_minutes').notNull().default(45),
+    homeTeamId: integer('home_team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    awayTeamId: integer('away_team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    homePlaceholder: text('home_placeholder').notNull().default(''),
+    awayPlaceholder: text('away_placeholder').notNull().default(''),
+    bracketKey: text('bracket_key').notNull().default(''),
+    homeSourceRule: text('home_source_rule').notNull().default(''),
+    awaySourceRule: text('away_source_rule').notNull().default(''),
     venueId: integer('venue_id').references(() => venues.id, { onDelete: 'set null' }),
     matchDate: text('match_date').notNull(), // YYYY-MM-DD
     kickoffTime: text('kickoff_time').notNull(), // HH:mm
@@ -164,6 +194,8 @@ export const fixtures = pgTable(
     liveBaseMinute: integer('live_base_minute'),
     liveClockStartedAt: timestamp('live_clock_started_at'),
     livePeriod: text('live_period').notNull().default(''),
+    addedTimeFirstHalf: integer('added_time_first_half').notNull().default(0),
+    addedTimeSecondHalf: integer('added_time_second_half').notNull().default(0),
     homeScore: integer('home_score'),
     awayScore: integer('away_score'),
     notes: text('notes').notNull().default(''),
@@ -215,8 +247,13 @@ export const matchEvents = pgTable(
     playerName: text('player_name').notNull().default(''),
     assistPlayerId: integer('assist_player_id').references(() => players.id, { onDelete: 'set null' }),
     assistPlayerName: text('assist_player_name').notNull().default(''),
-    eventType: text('event_type').notNull(), // goal | own_goal | penalty_goal | yellow_card | red_card | substitution
+    eventType: text('event_type').notNull(), // goal | own_goal | penalty_goal | penalty_missed | yellow_card | second_yellow | red_card | substitution | shot_on_target | shot_off_target | foul | offside | save | corner | throw_in | free_kick | goal_kick
     minute: integer('minute').notNull().default(1),
+    displayMinute: text('display_minute').notNull().default(''),
+    dismissalReason: text('dismissal_reason').notNull().default(''),
+    subReason: text('sub_reason').notNull().default(''),
+    recordedByUserId: integer('recorded_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    recordedByEmail: text('recorded_by_email').notNull().default(''),
     notes: text('notes').notNull().default(''),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
@@ -392,4 +429,40 @@ export const siteConfigs = pgTable('site_configs', {
   draftUpdatedAt: timestamp('draft_updated_at').defaultNow().notNull(),
   publishedAt: timestamp('published_at').defaultNow().notNull(),
 });
+
+export const adminInvitations = pgTable(
+  'admin_invitations',
+  {
+    id: serial('id').primaryKey(),
+    email: text('email').notNull(),
+    displayName: text('display_name').notNull().default(''),
+    roleName: text('role_name').notNull().default('LEAGUE_ADMIN'),
+    managedTeamId: integer('managed_team_id').references(() => teams.id, { onDelete: 'set null' }),
+    codeHash: text('code_hash').notNull(),
+    codeSalt: text('code_salt').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    status: text('status').notNull().default('pending'), // pending | verified | accepted | revoked
+    invitedByUserId: integer('invited_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    invitedByEmail: text('invited_by_email').notNull().default(''),
+    expiresAt: timestamp('expires_at').notNull(),
+    acceptedAt: timestamp('accepted_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('admin_invitations_email_idx').on(table.email)]
+);
+
+export const adminSessions = pgTable(
+  'admin_sessions',
+  {
+    id: serial('id').primaryKey(),
+    tokenHash: text('token_hash').notNull().unique(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('admin_sessions_user_idx').on(table.userId)]
+);
+
 

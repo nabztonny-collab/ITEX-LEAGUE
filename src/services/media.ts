@@ -16,7 +16,7 @@ export const ALLOWED_MEDIA_CATEGORIES: MediaCategory[] = [
 
 export const MAX_IMAGE_BYTES = 6 * 1024 * 1024; // 6 MB
 export const MAX_VIDEO_BYTES = 22 * 1024 * 1024; // 22 MB
-export const TOTAL_MEDIA_QUOTA_BYTES = 180 * 1024 * 1024; // 180 MB
+export const TOTAL_MEDIA_QUOTA_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
 
 export function detectVerifiedMime(buffer: Buffer, declaredMime: string): {
   mimeType: string;

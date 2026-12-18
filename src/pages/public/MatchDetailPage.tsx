@@ -8,18 +8,24 @@ import {
   Radio,
   RefreshCw,
   Shield,
-  Trophy,
   Users,
 } from 'lucide-react';
 import { ClubFormModal } from '../../components/ClubFormModal.tsx';
 import { FormBadges } from '../../components/FormBadges.tsx';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
+import { PlayerAvatar } from '../../components/PlayerAvatar.tsx';
 import { TacticalLineupPitch } from '../../components/TacticalLineupPitch.tsx';
 import {
+  CornerFlagIcon,
   FootballBallIcon,
   FootballBootIcon,
+  GloveSaveIcon,
+  ModernTrophyIcon,
   PenaltyMissedIcon,
   PenaltyScoredIcon,
+  RedCardIcon,
+  SecondYellowCardIcon,
+  YellowCardIcon,
 } from '../../components/MatchEventIcons.tsx';
 import type {
   FixtureItem,
@@ -34,6 +40,15 @@ import type {
 } from '../../types/league.ts';
 import { formatDateShort, statusLabel } from '../../utils/format.ts';
 import { formatLiveClockBadge, getDisplayLiveMinute, useLiveClockTick } from '../../utils/liveClock.ts';
+import {
+  formatEventMinuteCore,
+  formatStageLabel,
+  formatSummaryEventMinute,
+  getPositionShortCode,
+  isFirstHalfEvent,
+  resolveShortJerseyName,
+  sortCommentaryNewestFirst,
+} from '../../utils/matchHelpers.ts';
 
 interface MatchDetailPayload {
   match: FixtureItem;
@@ -53,6 +68,7 @@ interface MatchDetailPayload {
   motmPlayer: PlayerItem | null;
   events: MatchEventItem[];
   standings: StandingRow[];
+  hasLiveTableAdjustments?: boolean;
   headToHead: FixtureItem[];
 }
 
@@ -95,6 +111,8 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
         } else if (!data) {
           setData(null);
         }
+      } catch {
+        // Keep previously loaded match center visible on transient network blips
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -104,18 +122,35 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
   );
 
   useEffect(() => {
-    setLoading(true);
+    setLoading((prev) => (!data || data.match.id !== matchId ? true : prev));
     void fetchMatch(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchMatch, syncVersion]);
 
   useLiveClockTick(Boolean(data?.match?.status === 'live' && data?.match?.liveClockRunning));
 
-  if (loading) {
+  // Keep live match center synced every 8s and on tab focus so ended matches stop immediately
+  useEffect(() => {
+    const onFocus = () => void fetchMatch(false);
+    window.addEventListener('focus', onFocus);
+    let intervalId: number | undefined;
+    if (data?.match?.status === 'live') {
+      intervalId = window.setInterval(() => {
+        void fetchMatch(false);
+      }, 8000);
+    }
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      if (intervalId) window.clearInterval(intervalId);
+    };
+  }, [data?.match?.status, fetchMatch]);
+
+  if (loading && !data) {
     return (
       <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 space-y-4">
-        <div className="h-56 rounded-2xl bg-[#0E2242] animate-pulse" />
-        <div className="h-12 rounded-xl bg-[#0E2242] animate-pulse" />
-        <div className="h-64 rounded-2xl bg-[#0E2242] animate-pulse" />
+        <div className="h-56 rounded-2xl bg-slate-200 dark:bg-[#0E2242] animate-pulse" />
+        <div className="h-12 rounded-xl bg-slate-200 dark:bg-[#0E2242] animate-pulse" />
+        <div className="h-64 rounded-2xl bg-slate-200 dark:bg-[#0E2242] animate-pulse" />
       </div>
     );
   }
@@ -123,7 +158,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
   if (!data) {
     return (
       <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10 text-center space-y-3">
-        <p className="text-lg font-semibold text-white">Match record not found.</p>
+        <p className="text-lg font-semibold text-slate-900 dark:text-white">Match record not found.</p>
         <button
           type="button"
           onClick={() => onNavigate('/fixtures')}
@@ -154,11 +189,26 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
   const shHome = htHome !== null ? Math.max(0, homeScoreVal - htHome) : null;
   const shAway = htAway !== null ? Math.max(0, awayScoreVal - htAway) : null;
 
-  const firstHalfEvents = events
-    .filter((ev) => ev.minute <= 45)
+  const summaryHighlightTypes = new Set([
+    'goal',
+    'penalty_goal',
+    'penalty_missed',
+    'own_goal',
+    'yellow_card',
+    'second_yellow',
+    'red_card',
+    'substitution',
+    'corner',
+    'save',
+  ]);
+
+  const halfDur = Math.max(5, Math.min(60, match.halfDurationMinutes || 45));
+  const highlightEvents = events.filter((ev) => summaryHighlightTypes.has(ev.eventType));
+  const firstHalfEvents = highlightEvents
+    .filter((ev) => isFirstHalfEvent(ev, halfDur))
     .sort((a, b) => a.minute - b.minute || a.id - b.id);
-  const secondHalfEvents = events
-    .filter((ev) => ev.minute > 45)
+  const secondHalfEvents = highlightEvents
+    .filter((ev) => !isFirstHalfEvent(ev, halfDur))
     .sort((a, b) => a.minute - b.minute || a.id - b.id);
 
   const liveClockMinute = getDisplayLiveMinute(match);
@@ -168,7 +218,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
     secondHalfEvents.length > 0 ||
     isCompleted ||
     (isLive &&
-      (liveClockMinute > 45 ||
+      (liveClockMinute > halfDur ||
         match.livePeriod === '2nd Half' ||
         match.livePeriod === 'Added Time'));
 
@@ -191,66 +241,168 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
     { homeWins: 0, draws: 0, awayWins: 0 }
   );
 
-  const playerEventBadges = (playerName: string, teamId: number) => {
-    const clean = playerName.trim().toLowerCase();
-    return events.filter(
-      (ev) =>
-        ev.teamId === teamId &&
-        (ev.playerName.trim().toLowerCase() === clean ||
-          ev.assistPlayerName.trim().toLowerCase() === clean)
+  const playerEventBadges = (pl: MatchLineupPlayer, teamId: number) => {
+    const names = new Set(
+      [
+        pl.name.trim().toLowerCase(),
+        (pl.jerseyName || '').trim().toLowerCase(),
+        resolveShortJerseyName(pl.name, pl.jerseyName).trim().toLowerCase(),
+      ].filter(Boolean)
     );
+    const pId = pl.playerId && pl.playerId > 0 ? pl.playerId : null;
+    return events.filter((ev) => {
+      if (ev.teamId !== teamId) return false;
+      const primaryMatch =
+        pId && ev.playerId && ev.playerId > 0
+          ? ev.playerId === pId
+          : Boolean(
+              ((ev.playerName || '').trim() && names.has((ev.playerName || '').trim().toLowerCase())) ||
+                ((ev.playerJerseyName || '').trim() && names.has((ev.playerJerseyName || '').trim().toLowerCase()))
+            );
+      const assistMatch =
+        pId && ev.assistPlayerId && ev.assistPlayerId > 0
+          ? ev.assistPlayerId === pId
+          : Boolean(
+              ((ev.assistPlayerName || '').trim() && names.has((ev.assistPlayerName || '').trim().toLowerCase())) ||
+                ((ev.assistJerseyName || '').trim() && names.has((ev.assistJerseyName || '').trim().toLowerCase()))
+            );
+      return primaryMatch || assistMatch;
+    });
   };
 
   const renderEventRow = (ev: MatchEventItem) => {
     const shortCode = teamShort(ev.teamId);
-    const minuteDisplay = ev.notes?.trim() ? ev.notes.trim() : `${ev.minute}'`;
+    const minuteDisplay = formatEventMinuteCore(ev);
 
     if (ev.eventType === 'substitution') {
+      const subInJersey = resolveShortJerseyName(ev.playerName, ev.playerJerseyName) || 'Sub On';
+      const subOutJersey = resolveShortJerseyName(ev.assistPlayerName, ev.assistJerseyName);
+      const subBadgeLabel =
+        ev.subReason === 'injury'
+          ? 'Injury Sub'
+          : ev.subReason === 'tactical'
+            ? 'Tactical Sub'
+            : 'Sub';
+      const subBadgeClass =
+        ev.subReason === 'injury'
+          ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/30'
+          : ev.subReason === 'tactical'
+            ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30'
+            : 'bg-slate-100 dark:bg-[#071428] text-slate-500 dark:text-slate-400 border-slate-200 dark:border-[#1E3A6B]';
       return (
         <div
           key={ev.id}
-          className="py-2.5 px-3 flex items-center justify-between gap-2.5 text-xs sm:text-sm hover:bg-[#0B1E3D]"
+          className="py-2.5 px-2.5 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 text-xs sm:text-sm hover:bg-slate-50 dark:hover:bg-[#0B1E3D]"
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="font-mono-tabular font-bold text-slate-300 w-10 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <span className="font-mono-tabular font-bold text-slate-600 dark:text-slate-300 w-9 sm:w-10 shrink-0">
               {minuteDisplay}
             </span>
             <SubArrowsIcon />
-            <p className="text-white truncate">
-              <span className="font-semibold">{ev.playerName || 'Substitute On'}</span>
-              {ev.assistPlayerName && (
-                <span className="text-slate-300 font-normal"> ({ev.assistPlayerName})</span>
+            <p className="text-slate-900 dark:text-white truncate">
+              <span className="font-semibold">{subInJersey}</span>
+              {subOutJersey && (
+                <span className="text-slate-500 dark:text-slate-300 font-normal"> ({subOutJersey})</span>
               )}{' '}
-              <span className="text-xs font-bold text-[#60A5FA]">[{shortCode}]</span>
+              <span className="text-[11px] sm:text-xs font-bold text-[#1D6FF2] dark:text-[#60A5FA]">
+                [{shortCode}]
+              </span>
             </p>
           </div>
-          <span className="text-[11px] text-slate-400 shrink-0 hidden sm:inline">Sub</span>
+          <span className={`px-2 py-0.5 rounded border text-[10px] font-bold shrink-0 ${subBadgeClass}`}>
+            {subBadgeLabel}
+          </span>
         </div>
       );
     }
 
-    if (ev.eventType === 'yellow_card' || ev.eventType === 'red_card') {
+    if (
+      ev.eventType === 'yellow_card' ||
+      ev.eventType === 'second_yellow' ||
+      ev.eventType === 'red_card'
+    ) {
+      const cardLabel =
+        ev.eventType === 'yellow_card'
+          ? 'Yellow Card'
+          : ev.eventType === 'second_yellow'
+            ? '2nd Yellow / Red'
+            : ev.dismissalReason === 'violent_conduct'
+              ? 'Red Card (Violent Conduct)'
+              : 'Red Card';
       return (
         <div
           key={ev.id}
-          className="py-2.5 px-3 flex items-center justify-between gap-2.5 text-xs sm:text-sm hover:bg-[#0B1E3D]"
+          className="py-2.5 px-2.5 sm:px-3 flex items-center justify-between gap-2 text-xs sm:text-sm hover:bg-slate-50 dark:hover:bg-[#0B1E3D]"
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="font-mono-tabular font-bold text-slate-300 w-10 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-mono-tabular font-bold text-slate-600 dark:text-slate-300 w-10 sm:w-12 shrink-0">
               {minuteDisplay}
             </span>
             {ev.eventType === 'yellow_card' ? (
-              <span className="w-3 h-4 rounded-xs bg-[#F5C518] shrink-0" title="Yellow Card" />
+              <YellowCardIcon className="w-4 h-4" />
+            ) : ev.eventType === 'second_yellow' ? (
+              <SecondYellowCardIcon className="w-4 h-4" />
             ) : (
-              <span className="w-3 h-4 rounded-xs bg-[#DC2626] shrink-0" title="Red Card" />
+              <RedCardIcon className="w-4 h-4" />
             )}
-            <p className="text-white truncate">
-              <span className="font-semibold">{ev.playerName || 'Player'}</span>{' '}
-              <span className="text-xs font-bold text-[#60A5FA]">[{shortCode}]</span>
+            <p className="text-slate-900 dark:text-white truncate">
+              <span className="font-semibold">
+                {ev.playerId ? (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(`/player/${ev.playerId}`)}
+                    className="hover:underline text-left"
+                  >
+                    {resolveShortJerseyName(ev.playerName, ev.playerJerseyName) || 'Player'}
+                  </button>
+                ) : (
+                  resolveShortJerseyName(ev.playerName, ev.playerJerseyName) || 'Player'
+                )}
+              </span>{' '}
+              <span className="text-xs font-bold text-[#1D6FF2] dark:text-[#60A5FA]">[{shortCode}]</span>
             </p>
           </div>
-          <span className="text-[11px] text-slate-400 shrink-0 hidden sm:inline">
-            {ev.eventType === 'yellow_card' ? 'Yellow Card' : 'Red Card'}
+          <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0 hidden sm:inline">
+            {cardLabel}
+          </span>
+        </div>
+      );
+    }
+
+    if (ev.eventType === 'corner' || ev.eventType === 'save') {
+      const isCorner = ev.eventType === 'corner';
+      const keeperJersey = resolveShortJerseyName(ev.playerName || 'Goalkeeper', ev.playerJerseyName);
+      return (
+        <div
+          key={ev.id}
+          className="py-2.5 px-2.5 sm:px-3 flex items-center justify-between gap-2 text-xs sm:text-sm hover:bg-slate-50 dark:hover:bg-[#0B1E3D]"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-mono-tabular font-bold text-slate-600 dark:text-slate-300 w-10 sm:w-12 shrink-0">
+              {minuteDisplay}
+            </span>
+            {isCorner ? <CornerFlagIcon className="w-4 h-4" /> : <GloveSaveIcon className="w-4 h-4" />}
+            <p className="text-slate-900 dark:text-white truncate">
+              <span className="font-semibold">
+                {isCorner ? (
+                  'Corner Kick'
+                ) : ev.playerId ? (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(`/player/${ev.playerId}`)}
+                    className="hover:underline text-left"
+                  >
+                    {keeperJersey}
+                  </button>
+                ) : (
+                  keeperJersey
+                )}
+              </span>{' '}
+              <span className="text-xs font-bold text-[#1D6FF2] dark:text-[#60A5FA]">[{shortCode}]</span>
+            </p>
+          </div>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0 hidden sm:inline">
+            {isCorner ? 'Corner' : 'GK Save'}
           </span>
         </div>
       );
@@ -262,38 +414,54 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
     return (
       <div
         key={ev.id}
-        className="py-2.5 px-3 flex items-center justify-between gap-2.5 text-xs sm:text-sm hover:bg-[#0B1E3D]"
+        className="py-2.5 px-2.5 sm:px-3 flex items-center justify-between gap-2 text-xs sm:text-sm hover:bg-slate-50 dark:hover:bg-[#0B1E3D]"
       >
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           <span
-            className={`font-mono-tabular font-bold w-10 shrink-0 ${
-              isPenMissed ? 'text-red-400' : 'text-[#F5C518]'
+            className={`font-mono-tabular font-bold w-10 sm:w-12 shrink-0 ${
+              isPenMissed ? 'text-red-600 dark:text-red-400' : 'text-[#B45309] dark:text-[#F5C518]'
             }`}
           >
             {minuteDisplay}
           </span>
           {isPenalty ? (
-            <PenaltyScoredIcon className="w-5 h-4" />
+            <PenaltyScoredIcon className="w-7 h-4" />
           ) : isPenMissed ? (
-            <PenaltyMissedIcon className="w-5 h-4" />
+            <PenaltyMissedIcon className="w-7 h-4" />
           ) : (
             <FootballBallIcon ownGoal={isOwn} className="w-4 h-4" />
           )}
           <div className="min-w-0">
-            <p className="text-white truncate">
-              <span className="font-bold">{ev.playerName || 'Player'}</span>
-              {isPenalty && <span className="text-emerald-300 font-semibold"> (Penalty)</span>}
-              {isPenMissed && (
-                <span className="text-red-300 font-semibold"> (Missed penalty)</span>
+            <p className="text-slate-900 dark:text-white truncate">
+              <span className="font-bold">
+                {ev.playerId ? (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(`/player/${ev.playerId}`)}
+                    className="hover:underline text-left"
+                  >
+                    {resolveShortJerseyName(ev.playerName, ev.playerJerseyName) || 'Player'}
+                  </button>
+                ) : (
+                  resolveShortJerseyName(ev.playerName, ev.playerJerseyName) || 'Player'
+                )}
+              </span>
+              {isPenalty && (
+                <span className="text-emerald-700 dark:text-emerald-300 font-semibold"> (Penalty)</span>
               )}
-              {isOwn && <span className="text-red-300 font-semibold"> (Own goal)</span>}{' '}
-              <span className="text-xs font-bold text-[#60A5FA]">[{shortCode}]</span>
+              {isPenMissed && (
+                <span className="text-red-600 dark:text-red-300 font-semibold"> (Missed penalty)</span>
+              )}
+              {isOwn && (
+                <span className="text-pink-600 dark:text-pink-300 font-semibold"> (Own goal)</span>
+              )}{' '}
+              <span className="text-xs font-bold text-[#1D6FF2] dark:text-[#60A5FA]">[{shortCode}]</span>
             </p>
             {ev.assistPlayerName && !isOwn && !isPenMissed && (
-              <p className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 mt-0.5 truncate max-w-full">
+              <p className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 truncate max-w-full">
                 <FootballBootIcon className="w-3.5 h-3.5" />
                 <span className="truncate">
-                  {ev.assistPlayerName} ({ev.minute}&apos;)
+                  {resolveShortJerseyName(ev.assistPlayerName, ev.assistJerseyName)} ({minuteDisplay})
                 </span>
               </p>
             )}
@@ -301,7 +469,11 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
         </div>
         <span
           className={`text-[11px] font-semibold shrink-0 hidden sm:inline ${
-            isPenMissed || isOwn ? 'text-red-400' : 'text-emerald-400'
+            isPenMissed
+              ? 'text-red-600 dark:text-red-400'
+              : isOwn
+                ? 'text-pink-600 dark:text-pink-400'
+                : 'text-emerald-700 dark:text-emerald-400'
           }`}
         >
           {isPenalty ? 'Penalty' : isPenMissed ? 'Missed Pen' : isOwn ? 'Own Goal' : 'Goal'}
@@ -316,50 +488,73 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
     emptyText: string
   ) => {
     if (!playersList || playersList.length === 0) {
-      return <p className="text-xs text-slate-400 py-2">{emptyText}</p>;
+      return <p className="text-xs text-slate-500 dark:text-slate-400 py-2">{emptyText}</p>;
     }
     return (
-      <div className="divide-y divide-[#172D52]">
+      <div className="divide-y divide-slate-200 dark:divide-[#172D52]">
         {playersList.map((pl, idx) => {
-          const evs = playerEventBadges(pl.name, teamId);
+          const evs = playerEventBadges(pl, teamId);
+          const plNames = new Set(
+            [
+              pl.name.trim().toLowerCase(),
+              (pl.jerseyName || '').trim().toLowerCase(),
+              resolveShortJerseyName(pl.name, pl.jerseyName).trim().toLowerCase(),
+            ].filter(Boolean)
+          );
+          const plId = pl.playerId && pl.playerId > 0 ? pl.playerId : null;
           return (
             <div
               key={`${pl.name}-${idx}`}
               className="py-2 flex items-center justify-between gap-2 text-xs"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="font-mono-tabular font-bold text-[#F5C518] w-6 text-right shrink-0">
+                <span className="font-mono-tabular font-bold text-[#B45309] dark:text-[#F5C518] w-6 text-right shrink-0">
                   {pl.shirtNumber ?? '-'}
                 </span>
-                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#071428] text-slate-300 w-9 text-center shrink-0">
-                  {pl.position}
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#071428] text-slate-700 dark:text-slate-300 w-10 text-center shrink-0">
+                  {getPositionShortCode(pl.position)}
                 </span>
-                <span className="font-semibold text-white truncate">
-                  {pl.name}
-                  {pl.isCaptain && <span className="text-[#F5C518] ml-1">(C)</span>}
+                <span className="font-semibold text-slate-900 dark:text-white truncate">
+                  {pl.playerId ? (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(`/player/${pl.playerId}`)}
+                      className="hover:underline text-left"
+                    >
+                      {resolveShortJerseyName(pl.name, pl.jerseyName)}
+                    </button>
+                  ) : (
+                    resolveShortJerseyName(pl.name, pl.jerseyName)
+                  )}
+                  {pl.isCaptain && <span className="text-[#B45309] dark:text-[#F5C518] ml-1 font-black">(C)</span>}
                 </span>
               </div>
               {evs.length > 0 && (
                 <div className="flex items-center gap-1.5 shrink-0">
                   {evs.map((e) => {
-                    const isSubOn =
-                      e.eventType === 'substitution' &&
-                      e.playerName.trim().toLowerCase() === pl.name.trim().toLowerCase();
-                    const isSubOff =
-                      e.eventType === 'substitution' &&
-                      e.assistPlayerName.trim().toLowerCase() === pl.name.trim().toLowerCase();
-                    const isAssist =
-                      e.eventType !== 'substitution' &&
-                      e.assistPlayerName.trim().toLowerCase() === pl.name.trim().toLowerCase();
+                    const minLabel = formatEventMinuteCore(e);
+                    const pMatches =
+                      plId && e.playerId && e.playerId > 0
+                        ? e.playerId === plId
+                        : plNames.has((e.playerName || '').trim().toLowerCase()) ||
+                          plNames.has((e.playerJerseyName || '').trim().toLowerCase());
+                    const aMatches =
+                      plId && e.assistPlayerId && e.assistPlayerId > 0
+                        ? e.assistPlayerId === plId
+                        : plNames.has((e.assistPlayerName || '').trim().toLowerCase()) ||
+                          plNames.has((e.assistJerseyName || '').trim().toLowerCase());
+                    const isSubOn = e.eventType === 'substitution' && pMatches;
+                    const isSubOff = e.eventType === 'substitution' && aMatches;
+                    const isAssist = e.eventType !== 'substitution' && aMatches;
                     if (isAssist) {
                       return (
                         <span
                           key={e.id}
                           className="inline-flex items-center gap-1 text-[10px] text-[#60A5FA] font-mono-tabular"
-                          title={`Assist ${e.minute}'`}
+                          title={`Assist ${minLabel}`}
                         >
                           <FootballBootIcon className="w-3.5 h-3.5" />
-                          {e.minute}&apos;
+                          {minLabel}
                         </span>
                       );
                     }
@@ -368,9 +563,9 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                         <span
                           key={e.id}
                           className="text-[10px] text-emerald-400 font-mono-tabular"
-                          title={`Subbed On ${e.minute}'`}
+                          title={`Subbed On ${minLabel}`}
                         >
-                          ↑{e.minute}&apos;
+                          ↑{minLabel}
                         </span>
                       );
                     }
@@ -379,28 +574,31 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                         <span
                           key={e.id}
                           className="text-[10px] text-red-400 font-mono-tabular"
-                          title={`Subbed Off ${e.minute}'`}
+                          title={`Subbed Off ${minLabel}`}
                         >
-                          ↓{e.minute}&apos;
+                          ↓{minLabel}
                         </span>
                       );
                     }
                     if (e.eventType === 'yellow_card') {
-                      return (
-                        <span
-                          key={e.id}
-                          className="w-2.5 h-3.5 rounded-xs bg-[#F5C518]"
-                          title={`Yellow Card ${e.minute}'`}
-                        />
-                      );
+                      return <YellowCardIcon key={e.id} className="w-3.5 h-3.5" title={`Yellow Card ${minLabel}`} />;
+                    }
+                    if (e.eventType === 'second_yellow') {
+                      return <SecondYellowCardIcon key={e.id} className="w-3.5 h-3.5" title={`Second Yellow ${minLabel}`} />;
                     }
                     if (e.eventType === 'red_card') {
+                      return <RedCardIcon key={e.id} className="w-3.5 h-3.5" title={`Red Card ${minLabel}`} />;
+                    }
+                    if (e.eventType === 'save') {
                       return (
                         <span
                           key={e.id}
-                          className="w-2.5 h-3.5 rounded-xs bg-[#DC2626]"
-                          title={`Red Card ${e.minute}'`}
-                        />
+                          className="inline-flex items-center gap-0.5 text-[10px] text-sky-300 font-mono-tabular"
+                          title={`Save ${minLabel}`}
+                        >
+                          <GloveSaveIcon className="w-3.5 h-3.5" />
+                          {minLabel}
+                        </span>
                       );
                     }
                     if (e.eventType === 'penalty_goal') {
@@ -408,10 +606,10 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                         <span
                           key={e.id}
                           className="inline-flex items-center gap-0.5 text-[10px] text-emerald-300 font-mono-tabular"
-                          title={`Penalty Scored ${e.minute}'`}
+                          title={`Penalty Scored ${minLabel}`}
                         >
-                          <PenaltyScoredIcon className="w-4 h-3.5" />
-                          {e.minute}&apos;
+                          <PenaltyScoredIcon className="w-6 h-3.5" />
+                          {minLabel}
                         </span>
                       );
                     }
@@ -420,23 +618,26 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                         <span
                           key={e.id}
                           className="inline-flex items-center gap-0.5 text-[10px] text-red-300 font-mono-tabular"
-                          title={`Penalty Missed ${e.minute}'`}
+                          title={`Penalty Missed ${minLabel}`}
                         >
-                          <PenaltyMissedIcon className="w-4 h-3.5" />
-                          {e.minute}&apos;
+                          <PenaltyMissedIcon className="w-6 h-3.5" />
+                          {minLabel}
                         </span>
                       );
                     }
-                    return (
-                      <span
-                        key={e.id}
-                        className="inline-flex items-center gap-0.5 text-[10px] text-emerald-300 font-mono-tabular"
-                        title={`Goal ${e.minute}'`}
-                      >
-                        <FootballBallIcon ownGoal={e.eventType === 'own_goal'} className="w-3.5 h-3.5" />
-                        {e.minute}&apos;
-                      </span>
-                    );
+                    if (e.eventType === 'goal' || e.eventType === 'own_goal') {
+                      return (
+                        <span
+                          key={e.id}
+                          className="inline-flex items-center gap-0.5 text-[10px] text-emerald-300 font-mono-tabular"
+                          title={`${e.eventType === 'own_goal' ? 'Own Goal' : 'Goal'} ${minLabel}`}
+                        >
+                          <FootballBallIcon ownGoal={e.eventType === 'own_goal'} className="w-3.5 h-3.5" />
+                          {minLabel}
+                        </span>
+                      );
+                    }
+                    return null;
                   })}
                 </div>
               )}
@@ -453,10 +654,22 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
         { label: 'Total Shots', home: stats.shotsHome, away: stats.shotsAway },
         { label: 'Shots on Target', home: stats.shotsOnTargetHome, away: stats.shotsOnTargetAway },
         { label: 'Corner Kicks', home: stats.cornersHome, away: stats.cornersAway },
+        { label: 'Throw-ins', home: stats.throwInsHome ?? 0, away: stats.throwInsAway ?? 0 },
+        { label: 'Free Kicks', home: stats.freeKicksHome ?? 0, away: stats.freeKicksAway ?? 0 },
+        { label: 'Goal Kicks', home: stats.goalKicksHome ?? 0, away: stats.goalKicksAway ?? 0 },
         { label: 'Fouls', home: stats.foulsHome, away: stats.foulsAway },
         { label: 'Offsides', home: stats.offsidesHome, away: stats.offsidesAway },
         { label: 'Goalkeeper Saves', home: stats.savesHome, away: stats.savesAway },
-        { label: 'Completed Passes', home: stats.passesHome, away: stats.passesAway },
+        {
+          label: 'Yellow Cards',
+          home: stats.yellowCardsHome ?? 0,
+          away: stats.yellowCardsAway ?? 0,
+        },
+        {
+          label: 'Red Cards',
+          home: stats.redCardsHome ?? 0,
+          away: stats.redCardsAway ?? 0,
+        },
       ]
     : [];
 
@@ -467,7 +680,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
         <button
           type="button"
           onClick={() => onNavigate(isCompleted ? '/results' : '/fixtures')}
-          className="inline-flex items-center gap-1.5 text-xs sm:text-sm text-slate-300 hover:text-white font-semibold min-h-[36px]"
+          className="inline-flex items-center gap-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-semibold min-h-[36px]"
         >
           <ChevronLeft className="w-4 h-4" />
           Back to {isCompleted ? 'Results' : 'Fixtures'}
@@ -475,7 +688,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
 
         <div className="flex items-center gap-2.5">
           {lastUpdated && (
-            <span className="text-[11px] text-slate-400 font-mono-tabular hidden sm:inline">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular hidden sm:inline">
               Updated {lastUpdated}
             </span>
           )}
@@ -483,7 +696,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
             type="button"
             onClick={() => void fetchMatch(true)}
             disabled={refreshing}
-            className="min-h-[36px] px-3 rounded-lg bg-[#0E2242] border border-[#1E3A6B] hover:border-[#1D6FF2] text-[#60A5FA] hover:text-white text-xs font-bold tracking-wide inline-flex items-center gap-1.5 transition-colors"
+            className="min-h-[36px] px-3 rounded-lg bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] hover:border-[#1D6FF2] text-[#1D6FF2] dark:text-[#60A5FA] hover:text-slate-900 dark:hover:text-white text-xs font-bold tracking-wide inline-flex items-center gap-1.5 transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             REFRESH NOW
@@ -492,7 +705,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
       </div>
 
       {/* Flashscore-Inspired ITEX Match Header & Scoreboard */}
-      <section className="relative rounded-2xl overflow-hidden border border-[#1B335C] bg-[#0A1A36]">
+      <section className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-[#1B335C] bg-[#0A1A36]">
         <img
           src="/src/assets/images/itex_match_backdrop_1797172072901.jpg"
           alt="Stadium matchday backdrop"
@@ -503,7 +716,11 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
         <div className="absolute inset-0 p-4 sm:p-7 flex flex-col justify-between items-center text-center">
           <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-semibold text-[#F5C518] tracking-wide">
             <span>
-              {match.seasonName} · Matchday {match.matchweek}
+              {match.seasonName} · {formatStageLabel(match.stage, match.matchweek)}
+              {match.groupName ? ` · ${match.groupName}` : ''}
+              {match.halfDurationMinutes && match.halfDurationMinutes !== 45
+                ? ` · ${match.halfDurationMinutes}m halves`
+                : ''}
             </span>
             {isLive && (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-extrabold font-mono-tabular">
@@ -528,6 +745,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                 badgeUrl={match.homeTeam?.badgeUrl}
                 primaryColor={match.homeTeam?.primaryColor}
                 secondaryColor={match.homeTeam?.secondaryColor}
+                redCardsCount={match.redCardsHome}
                 size={64}
               />
               <span className="font-display text-lg sm:text-2xl font-extrabold text-white group-hover:text-[#F5C518] transition-colors truncate max-w-full">
@@ -588,6 +806,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                 badgeUrl={match.awayTeam?.badgeUrl}
                 primaryColor={match.awayTeam?.primaryColor}
                 secondaryColor={match.awayTeam?.secondaryColor}
+                redCardsCount={match.redCardsAway}
                 size={64}
               />
               <span className="font-display text-lg sm:text-2xl font-extrabold text-white group-hover:text-[#F5C518] transition-colors truncate max-w-full">
@@ -612,7 +831,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
       {/* Flashscore-Style 6-Tab Navigation Strip */}
       <nav
         aria-label="Match Center Sections"
-        className="flex items-center bg-[#0E2242] border border-[#1B335C] rounded-xl overflow-x-auto"
+        className="flex items-center bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-xl overflow-x-auto"
       >
         {(
           [
@@ -630,8 +849,8 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
             onClick={() => setActiveTab(tab.key)}
             className={`min-h-[44px] px-4 flex-1 whitespace-nowrap text-xs sm:text-sm font-bold border-b-2 transition-colors ${
               activeTab === tab.key
-                ? 'border-[#F5C518] text-[#F5C518] bg-[#132C56]'
-                : 'border-transparent text-slate-300 hover:text-white hover:bg-[#11274C]'
+                ? 'border-[#1D6FF2] dark:border-[#F5C518] text-[#1D6FF2] dark:text-[#F5C518] bg-slate-50 dark:bg-[#132C56]'
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-[#11274C]'
             }`}
           >
             {tab.label}
@@ -646,28 +865,15 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
           {events.some((ev) =>
             ['goal', 'penalty_goal', 'penalty_missed', 'own_goal'].includes(ev.eventType)
           ) && (
-            <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl overflow-hidden">
-              <div className="bg-[#050E1E] px-4 py-2 border-b border-[#18315A] flex items-center justify-between text-[11px] text-slate-300 font-semibold">
+            <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl overflow-hidden">
+              <div className="bg-slate-50 dark:bg-[#050E1E] px-4 py-2 border-b border-slate-200 dark:border-[#18315A] flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 font-semibold">
                 <span>Goals, Assists &amp; Penalties</span>
-                <div className="flex items-center gap-3">
-                  <span className="inline-flex items-center gap-1">
-                    <FootballBallIcon className="w-3.5 h-3.5" /> Goal
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <FootballBootIcon className="w-3.5 h-3.5" /> Assist
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <PenaltyScoredIcon className="w-4 h-3.5" /> Pen
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <PenaltyMissedIcon className="w-4 h-3.5" /> Miss
-                  </span>
-                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#172D52]">
-                {[match.homeTeamId, match.awayTeamId].map((sideTeamId, sideIdx) => {
+              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-[#172D52]">
+                {[match.homeTeamId ?? 0, match.awayTeamId ?? 0].map((sideTeamId, sideIdx) => {
                   const sideEvents = events
                     .filter((ev) => {
+                      if (!sideTeamId) return false;
                       const isScoringSide =
                         ev.eventType === 'own_goal' ? ev.teamId !== sideTeamId : ev.teamId === sideTeamId;
                       return (
@@ -678,12 +884,14 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                     .sort((a, b) => a.minute - b.minute || a.id - b.id);
 
                   return (
-                    <div key={sideTeamId} className="p-3.5 space-y-2">
-                      <p className="text-[11px] font-bold text-[#F5C518] uppercase tracking-wider">
-                        {sideIdx === 0 ? match.homeTeam?.name : match.awayTeam?.name}
+                    <div key={`${sideIdx}-${sideTeamId}`} className="p-3.5 space-y-2">
+                      <p className="text-[11px] font-bold text-[#B45309] dark:text-[#F5C518] uppercase tracking-wider">
+                        {sideIdx === 0 ? (match.homeTeam?.name ?? match.homePlaceholder ?? 'Home') : (match.awayTeam?.name ?? match.awayPlaceholder ?? 'Away')}
                       </p>
                       {sideEvents.length === 0 ? (
-                        <p className="text-xs text-slate-400">No goals or penalties recorded.</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          No goals or penalties recorded.
+                        </p>
                       ) : (
                         <div className="space-y-1.5">
                           {sideEvents.map((ev) => (
@@ -692,17 +900,16 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                                 <span
                                   className={`font-semibold truncate ${
                                     ev.eventType === 'penalty_missed'
-                                      ? 'text-red-300'
-                                      : 'text-white'
+                                      ? 'text-red-600 dark:text-red-300'
+                                      : 'text-slate-900 dark:text-white'
                                   }`}
                                 >
-                                  {ev.playerName} ({ev.minute}&apos;)
-                                  {ev.eventType === 'own_goal' ? ' OG' : ''}
+                                  {resolveShortJerseyName(ev.playerName, ev.playerJerseyName)} ({formatSummaryEventMinute(ev)})
                                 </span>
                                 {ev.eventType === 'penalty_goal' ? (
-                                  <PenaltyScoredIcon className="w-5 h-4" />
+                                  <PenaltyScoredIcon className="w-7 h-4" />
                                 ) : ev.eventType === 'penalty_missed' ? (
-                                  <PenaltyMissedIcon className="w-5 h-4" />
+                                  <PenaltyMissedIcon className="w-7 h-4" />
                                 ) : (
                                   <FootballBallIcon
                                     ownGoal={ev.eventType === 'own_goal'}
@@ -713,9 +920,9 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                               {ev.assistPlayerName &&
                                 ev.eventType !== 'own_goal' &&
                                 ev.eventType !== 'penalty_missed' && (
-                                  <div className="flex items-center justify-between gap-2 text-xs text-slate-300 pl-2">
+                                  <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 pl-2">
                                     <span className="truncate">
-                                      {ev.assistPlayerName} ({ev.minute}&apos;)
+                                      {resolveShortJerseyName(ev.assistPlayerName, ev.assistJerseyName)} ({formatEventMinuteCore(ev)})
                                     </span>
                                     <FootballBootIcon className="w-4 h-4" />
                                   </div>
@@ -732,7 +939,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
           )}
 
           {events.length === 0 ? (
-            <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-6 text-center text-sm text-slate-300">
+            <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-6 text-center text-sm text-slate-600 dark:text-slate-300">
               {isLive
                 ? 'Match is underway — live goals, cards, and substitutions will appear here as they happen.'
                 : isCompleted
@@ -740,37 +947,43 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                   : 'Kickoff has not taken place yet. Live events will appear here once the match starts.'}
             </section>
           ) : (
-            <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl overflow-hidden">
+            <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl overflow-hidden">
               {/* 1st Half Header */}
-              <div className="bg-[#050E1E] px-4 py-2.5 flex items-center justify-between border-b border-[#18315A]">
-                <span className="text-xs sm:text-sm font-bold text-white">1st Half:</span>
-                <span className="font-mono-tabular text-xs sm:text-sm font-extrabold text-[#F5C518]">
+              <div className="bg-slate-50 dark:bg-[#050E1E] px-4 py-2.5 flex items-center justify-between border-b border-slate-200 dark:border-[#18315A]">
+                <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                  1st Half:
+                </span>
+                <span className="font-mono-tabular text-xs sm:text-sm font-extrabold text-[#B45309] dark:text-[#F5C518]">
                   {htHome !== null && htAway !== null ? `${htHome} - ${htAway}` : '—'}
                 </span>
               </div>
               {firstHalfEvents.length > 0 ? (
-                <div className="divide-y divide-[#172D52]">
+                <div className="divide-y divide-slate-200 dark:divide-[#172D52]">
                   {firstHalfEvents.map(renderEventRow)}
                 </div>
               ) : (
-                <p className="px-4 py-3 text-xs text-slate-400">No major events in the 1st half.</p>
+                <p className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                  No major events in the 1st half.
+                </p>
               )}
 
               {/* 2nd Half Header */}
               {showSecondHalfSection && (
                 <>
-                  <div className="bg-[#050E1E] px-4 py-2.5 flex items-center justify-between border-y border-[#18315A]">
-                    <span className="text-xs sm:text-sm font-bold text-white">2nd Half:</span>
-                    <span className="font-mono-tabular text-xs sm:text-sm font-extrabold text-[#F5C518]">
+                  <div className="bg-slate-50 dark:bg-[#050E1E] px-4 py-2.5 flex items-center justify-between border-y border-slate-200 dark:border-[#18315A]">
+                    <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                      2nd Half:
+                    </span>
+                    <span className="font-mono-tabular text-xs sm:text-sm font-extrabold text-[#B45309] dark:text-[#F5C518]">
                       {shHome !== null && shAway !== null ? `${shHome} - ${shAway}` : 'In Play'}
                     </span>
                   </div>
                   {secondHalfEvents.length > 0 ? (
-                    <div className="divide-y divide-[#172D52]">
+                    <div className="divide-y divide-slate-200 dark:divide-[#172D52]">
                       {secondHalfEvents.map(renderEventRow)}
                     </div>
                   ) : (
-                    <p className="px-4 py-3 text-xs text-slate-400">
+                    <p className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
                       {isLive ? '2nd half currently in progress.' : 'No major events in the 2nd half.'}
                     </p>
                   )}
@@ -781,40 +994,67 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
 
           {/* Match Report & Official Facts */}
           {(result?.matchReport || result?.referee || result?.attendance || motmPlayer) && (
-            <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-4">
+            <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5 space-y-4">
               <div className="flex items-center gap-2">
-                <FileText className="w-5 h-5 text-[#F5C518]" />
-                <h2 className="font-display text-xl font-bold text-white tracking-wide">
+                <FileText className="w-5 h-5 text-[#B45309] dark:text-[#F5C518]" />
+                <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white tracking-wide">
                   Official Match Report
                 </h2>
               </div>
 
               {result?.matchReport && (
-                <p className="text-sm text-slate-200 leading-relaxed">{result.matchReport}</p>
+                <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                  {result.matchReport}
+                </p>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#172D52] text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200 dark:border-[#172D52] text-xs">
                 {motmPlayer && (
-                  <div className="bg-[#091833] border border-[#18315A] rounded-xl p-3 flex items-center gap-2.5">
-                    <Award className="w-5 h-5 text-[#F5C518] shrink-0" />
-                    <div>
-                      <p className="text-slate-400">Player of the Match</p>
-                      <p className="font-bold text-white">{motmPlayer.fullName}</p>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(`/player/${motmPlayer.id}`)}
+                    className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] hover:border-[#1D6FF2] rounded-xl p-3 flex items-center gap-3 text-left transition-colors"
+                  >
+                    <PlayerAvatar
+                      name={motmPlayer.fullName}
+                      photoUrl={motmPlayer.photoUrl}
+                      shirtNumber={motmPlayer.shirtNumber}
+                      size={40}
+                    />
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold text-[#B45309] dark:text-[#F5C518] flex items-center gap-1">
+                        <Award className="w-3.5 h-3.5 shrink-0" />
+                        Player of the Match
+                      </p>
+                      <p className="font-bold text-slate-900 dark:text-white truncate">
+                        {motmPlayer.fullName}
+                      </p>
+                      {(motmPlayer.teamName ||
+                        (motmPlayer.teamId === match.homeTeamId
+                          ? match.homeTeam?.name
+                          : match.awayTeam?.name)) && (
+                        <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B] text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                          {motmPlayer.teamName ||
+                            (motmPlayer.teamId === match.homeTeamId
+                              ? match.homeTeam?.name
+                              : match.awayTeam?.name)}
+                        </span>
+                      )}
                     </div>
-                  </div>
+                  </button>
                 )}
                 {result?.referee && (
-                  <div className="bg-[#091833] border border-[#18315A] rounded-xl p-3">
-                    <p className="text-slate-400">Match Referee</p>
-                    <p className="font-bold text-white mt-0.5">{result.referee}</p>
+                  <div className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] rounded-xl p-3">
+                    <p className="text-slate-500 dark:text-slate-400">Match Referee</p>
+                    <p className="font-bold text-slate-900 dark:text-white mt-0.5">{result.referee}</p>
                   </div>
                 )}
                 {result?.attendance && (
-                  <div className="bg-[#091833] border border-[#18315A] rounded-xl p-3 flex items-center gap-2.5">
-                    <Users className="w-4 h-4 text-[#60A5FA] shrink-0" />
+                  <div className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] rounded-xl p-3 flex items-center gap-2.5">
+                    <Users className="w-4 h-4 text-[#1D6FF2] dark:text-[#60A5FA] shrink-0" />
                     <div>
-                      <p className="text-slate-400">Attendance</p>
-                      <p className="font-mono-tabular font-bold text-white">
+                      <p className="text-slate-500 dark:text-slate-400">Attendance</p>
+                      <p className="font-mono-tabular font-bold text-slate-900 dark:text-white">
                         {result.attendance.toLocaleString()}
                       </p>
                     </div>
@@ -830,7 +1070,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
       {activeTab === 'lineups' && (
         <div className="space-y-4">
           {!lineups || (lineups.homeStarting.length === 0 && lineups.awayStarting.length === 0) ? (
-            <div className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-6 text-center text-sm text-slate-300">
+            <div className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-6 text-center text-sm text-slate-600 dark:text-slate-300">
               Official starting lineups for this match have not been published yet.
             </div>
           ) : (
@@ -842,22 +1082,22 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                 lastUpdatedLabel={`${formatDateShort(match.matchDate)} ${match.kickoffTime} ${match.timezone}`}
               />
 
-              <details className="bg-[#0E2242] border border-[#1B335C] rounded-2xl overflow-hidden">
-                <summary className="px-4 py-3 text-xs sm:text-sm font-bold text-[#60A5FA] cursor-pointer hover:bg-[#13294E] select-none">
+              <details className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl overflow-hidden">
+                <summary className="px-4 py-3 text-xs sm:text-sm font-bold text-[#1D6FF2] dark:text-[#60A5FA] cursor-pointer hover:bg-slate-50 dark:hover:bg-[#13294E] select-none">
                   View Full Squad List &amp; Shirt Numbers
                 </summary>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 border-t border-[#18315A]">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 border-t border-slate-200 dark:border-[#18315A]">
                   <div className="space-y-2">
-                    <p className="text-xs font-bold text-[#F5C518] uppercase tracking-wider">
-                      {match.homeTeam?.name} · Starting XI
+                    <p className="text-xs font-bold text-[#B45309] dark:text-[#F5C518] uppercase tracking-wider">
+                      {match.homeTeam?.name ?? match.homePlaceholder ?? 'Home'} · Starting XI
                     </p>
-                    {renderLineupList(lineups.homeStarting, match.homeTeamId, 'No starting XI recorded.')}
+                    {renderLineupList(lineups.homeStarting, match.homeTeamId ?? 0, 'No starting XI recorded.')}
                   </div>
                   <div className="space-y-2">
-                    <p className="text-xs font-bold text-[#F5C518] uppercase tracking-wider">
-                      {match.awayTeam?.name} · Starting XI
+                    <p className="text-xs font-bold text-[#B45309] dark:text-[#F5C518] uppercase tracking-wider">
+                      {match.awayTeam?.name ?? match.awayPlaceholder ?? 'Away'} · Starting XI
                     </p>
-                    {renderLineupList(lineups.awayStarting, match.awayTeamId, 'No starting XI recorded.')}
+                    {renderLineupList(lineups.awayStarting, match.awayTeamId ?? 0, 'No starting XI recorded.')}
                   </div>
                 </div>
               </details>
@@ -868,38 +1108,43 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
 
       {/* TAB 3: STATS */}
       {activeTab === 'stats' && (
-        <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-4">
+        <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5 space-y-4">
           {!stats || statRows.length === 0 ? (
-            <p className="text-sm text-slate-300 text-center py-4">
+            <p className="text-sm text-slate-600 dark:text-slate-300 text-center py-4">
               Detailed match statistics are not available for this fixture yet.
             </p>
           ) : (
             <>
-              <div className="flex items-center justify-between text-xs font-bold pb-2 border-b border-[#18315A]">
-                <span className="text-white">{match.homeTeam?.name}</span>
-                <span className="text-[#F5C518] uppercase tracking-wider">Team Statistics</span>
-                <span className="text-white">{match.awayTeam?.name}</span>
+              <div className="flex items-center justify-between text-xs font-bold pb-2 border-b border-slate-200 dark:border-[#18315A]">
+                <span className="text-slate-900 dark:text-white">{match.homeTeam?.name}</span>
+                <span className="text-[#B45309] dark:text-[#F5C518] uppercase tracking-wider">
+                  Team Statistics
+                </span>
+                <span className="text-slate-900 dark:text-white">{match.awayTeam?.name}</span>
               </div>
 
               <div className="space-y-3.5">
                 {statRows.map((row) => {
+                  const isBothZero = row.home === 0 && row.away === 0;
                   const total = row.home + row.away || 1;
-                  const homePct = Math.round((row.home / total) * 100);
-                  const awayPct = 100 - homePct;
+                  const homePct = isBothZero ? 50 : Math.round((row.home / total) * 100);
+                  const awayPct = isBothZero ? 50 : 100 - homePct;
                   return (
                     <div key={row.label} className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs sm:text-sm">
-                        <span className="font-mono-tabular font-bold text-white">
+                        <span className="font-mono-tabular font-bold text-slate-900 dark:text-white">
                           {row.home}
                           {row.suffix || ''}
                         </span>
-                        <span className="text-xs text-slate-300 font-medium">{row.label}</span>
-                        <span className="font-mono-tabular font-bold text-white">
+                        <span className="text-xs text-slate-600 dark:text-slate-300 font-medium">
+                          {row.label}
+                        </span>
+                        <span className="font-mono-tabular font-bold text-slate-900 dark:text-white">
                           {row.away}
                           {row.suffix || ''}
                         </span>
                       </div>
-                      <div className="h-2 rounded-full bg-[#071428] overflow-hidden flex gap-0.5">
+                      <div className="h-2 rounded-full bg-slate-200 dark:bg-[#071428] overflow-hidden flex gap-0.5">
                         <div
                           className="h-full bg-[#1D6FF2] transition-all"
                           style={{ width: `${homePct}%` }}
@@ -920,38 +1165,66 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
 
       {/* TAB 4: COMMENTARY */}
       {activeTab === 'commentary' && (
-        <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl overflow-hidden">
-          <div className="bg-[#050E1E] px-4 py-3 border-b border-[#18315A] flex items-center justify-between">
-            <h2 className="font-display text-lg font-bold text-white">Live Match Commentary</h2>
+        <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl overflow-hidden">
+          <div className="bg-slate-50 dark:bg-[#050E1E] px-4 py-3 border-b border-slate-200 dark:border-[#18315A] flex items-center justify-between">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+              Live Match Commentary
+            </h2>
             {isLive && (
-              <span className="text-xs font-semibold text-emerald-400 inline-flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                 Live Feed
               </span>
             )}
           </div>
 
           {!commentary || commentary.length === 0 ? (
-            <p className="p-6 text-center text-sm text-slate-300">
+            <p className="p-6 text-center text-sm text-slate-600 dark:text-slate-300">
               No live commentary entries recorded yet.
             </p>
           ) : (
-            <div className="divide-y divide-[#172D52]">
-              {[...commentary]
-                .sort((a, b) => b.minute - a.minute)
-                .map((c) => (
-                  <div key={c.id} className="p-4 flex items-start gap-3">
-                    <span className="font-mono-tabular text-xs font-extrabold px-2 py-1 rounded bg-[#071428] text-[#F5C518] shrink-0 min-w-[44px] text-center">
-                      {c.minute}&apos;
-                    </span>
-                    <div className="space-y-1 min-w-0">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#60A5FA]">
-                        {c.type}
+            <div className="divide-y divide-slate-200 dark:divide-[#172D52]">
+              {sortCommentaryNewestFirst(commentary, halfDur).map((c) => {
+                  const kind = (c.eventType || c.type || '').toLowerCase();
+                  return (
+                    <div key={c.id} className="p-4 flex items-start gap-3">
+                      <span className="font-mono-tabular text-xs font-extrabold px-2 py-1 rounded bg-slate-100 dark:bg-[#071428] text-[#B45309] dark:text-[#F5C518] shrink-0 min-w-[48px] text-center">
+                        {c.displayMinute || `${c.minute}'`}
                       </span>
-                      <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">{c.text}</p>
+                      <div className="mt-0.5 shrink-0">
+                        {kind === 'goal' ? (
+                          <FootballBallIcon className="w-4 h-4" />
+                        ) : kind === 'assist' ? (
+                          <FootballBootIcon className="w-4 h-4" />
+                        ) : kind === 'penalty_goal' ? (
+                          <PenaltyScoredIcon className="w-7 h-4" />
+                        ) : kind === 'penalty_missed' ? (
+                          <PenaltyMissedIcon className="w-7 h-4" />
+                        ) : kind === 'own_goal' ? (
+                          <FootballBallIcon ownGoal className="w-4 h-4" />
+                        ) : kind === 'yellow_card' ? (
+                          <YellowCardIcon className="w-4 h-4" />
+                        ) : kind === 'second_yellow' ? (
+                          <SecondYellowCardIcon className="w-4 h-4" />
+                        ) : kind === 'red_card' ? (
+                          <RedCardIcon className="w-4 h-4" />
+                        ) : kind === 'corner' ? (
+                          <CornerFlagIcon className="w-4 h-4" />
+                        ) : kind === 'save' ? (
+                          <GloveSaveIcon className="w-4 h-4" />
+                        ) : null}
+                      </div>
+                      <div className="space-y-1 min-w-0">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#1D6FF2] dark:text-[#60A5FA]">
+                          {(c.type || 'update').replace(/_/g, ' ')}
+                        </span>
+                        <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-100 leading-relaxed">
+                          {c.text}
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
             </div>
           )}
         </section>
@@ -959,38 +1232,38 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
 
       {/* TAB 5: STANDINGS */}
       {activeTab === 'standings' && (
-        <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl overflow-hidden">
-          <div className="px-4 py-3 bg-[#050E1E] border-b border-[#18315A] flex items-center justify-between">
+        <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl overflow-hidden">
+          <div className="px-4 py-3 bg-slate-50 dark:bg-[#050E1E] border-b border-slate-200 dark:border-[#18315A] flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Trophy className="w-4 h-4 text-[#F5C518]" />
-              <h2 className="font-display text-lg font-bold text-white">
+              <ModernTrophyIcon className="w-4 h-4 text-[#B45309] dark:text-[#F5C518]" />
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
                 {match.seasonName} Standings
               </h2>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('/table')}
-              className="text-xs font-semibold text-[#60A5FA] hover:text-white"
+              className="text-xs font-semibold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
             >
               Full Table →
             </button>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs sm:text-sm min-w-[600px]">
+          <div className="w-full overflow-hidden">
+            <table className="w-full table-auto border-collapse text-[10px] min-[390px]:text-[11px] sm:text-sm">
               <thead>
-                <tr className="text-slate-400 border-b border-[#18315A]">
-                  <th className="py-2.5 pl-4 pr-2 text-left">#</th>
-                  <th className="py-2.5 px-2 text-left">Team</th>
-                  <th className="py-2.5 px-2 text-right">P</th>
-                  <th className="py-2.5 px-2 text-right">W</th>
-                  <th className="py-2.5 px-2 text-right">D</th>
-                  <th className="py-2.5 px-2 text-right">L</th>
-                  <th className="py-2.5 px-2 text-right">GD</th>
-                  <th className="py-2.5 px-2 text-right">Pts</th>
-                  <th className="py-2.5 pl-2 pr-4 text-center">Last 5</th>
+                <tr className="text-[9px] sm:text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-[#18315A]">
+                  <th className="py-2 pl-2 sm:pl-4 pr-0.5 sm:pr-2 text-left">#</th>
+                  <th className="py-2 px-1 sm:px-2 text-left">Team</th>
+                  <th className="py-2 px-0.5 sm:px-2 text-center">P</th>
+                  <th className="py-2 px-0.5 sm:px-2 text-center">W</th>
+                  <th className="py-2 px-0.5 sm:px-2 text-center">D</th>
+                  <th className="py-2 px-0.5 sm:px-2 text-center">L</th>
+                  <th className="py-2 px-0.5 sm:px-2 text-center">GD</th>
+                  <th className="py-2 px-1 sm:px-2 text-center">Pts</th>
+                  <th className="py-2 pl-0.5 sm:pl-2 pr-2 sm:pr-4 text-center whitespace-nowrap">Last 5</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#172D52]">
+              <tbody className="divide-y divide-slate-200 dark:divide-[#172D52]">
                 {standings.map((row) => {
                   const isMatchTeam =
                     row.teamId === match.homeTeamId || row.teamId === match.awayTeamId;
@@ -1000,52 +1273,68 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                       onClick={() => onNavigate(`/team/${row.teamId}`)}
                       className={`cursor-pointer ${
                         isMatchTeam
-                          ? 'bg-[#1D6FF2]/25 hover:bg-[#1D6FF2]/35'
-                          : 'hover:bg-[#13294E]'
+                          ? 'bg-blue-50 dark:bg-[#1D6FF2]/25 hover:bg-blue-100 dark:hover:bg-[#1D6FF2]/35'
+                          : 'hover:bg-slate-50 dark:hover:bg-[#13294E]'
                       }`}
                     >
-                      <td className="py-2.5 pl-4 pr-2 font-mono-tabular font-bold text-white">
+                      <td className="py-2.5 pl-2 sm:pl-4 pr-0.5 sm:pr-2 font-mono-tabular font-bold text-slate-900 dark:text-white">
                         {row.position}
                       </td>
-                      <td className="py-2.5 px-2">
-                        <div className="flex items-center gap-2 min-w-0">
+                      <td className="py-2.5 px-1 sm:px-2">
+                        <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-wrap">
                           <TeamBadge
                             name={row.teamName}
                             shortName={row.shortName}
                             badgeUrl={row.badgeUrl}
                             primaryColor={row.primaryColor}
                             secondaryColor={row.secondaryColor}
-                            size={22}
+                            size={18}
+                            className="sm:w-6 sm:h-6"
                           />
                           <span
-                            className={`truncate ${
-                              isMatchTeam ? 'font-bold text-[#F5C518]' : 'font-medium text-white'
+                            className={`leading-tight break-words ${
+                              isMatchTeam
+                                ? 'font-bold text-[#1D6FF2] dark:text-[#F5C518]'
+                                : 'font-medium text-slate-900 dark:text-white'
                             }`}
                           >
                             {row.teamName}
                           </span>
+                          {row.liveTag && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-mono-tabular font-bold text-white shrink-0 ${
+                                row.liveTag.outcome === 'winning'
+                                  ? 'bg-emerald-600'
+                                  : row.liveTag.outcome === 'losing'
+                                    ? 'bg-red-600'
+                                    : 'bg-slate-500'
+                              }`}
+                            >
+                              {row.liveTag.score} · {row.liveTag.minuteDisplay}
+                            </span>
+                          )}
                         </div>
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono-tabular text-slate-200">
+                      <td className="py-2.5 px-0.5 sm:px-2 text-center font-mono-tabular text-slate-700 dark:text-slate-200">
                         {row.played}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono-tabular text-slate-200">
+                      <td className="py-2.5 px-0.5 sm:px-2 text-center font-mono-tabular text-slate-700 dark:text-slate-200">
                         {row.won}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono-tabular text-slate-200">
+                      <td className="py-2.5 px-0.5 sm:px-2 text-center font-mono-tabular text-slate-700 dark:text-slate-200">
                         {row.drawn}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono-tabular text-slate-200">
+                      <td className="py-2.5 px-0.5 sm:px-2 text-center font-mono-tabular text-slate-700 dark:text-slate-200">
                         {row.lost}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono-tabular text-slate-200">
+                      <td className="py-2.5 px-0.5 sm:px-2 text-center font-mono-tabular text-slate-700 dark:text-slate-200">
                         {row.goalDifference > 0 ? `+${row.goalDifference}` : row.goalDifference}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono-tabular font-extrabold text-white">
+                      <td className="py-2.5 px-1 sm:px-2 text-center font-mono-tabular font-extrabold text-slate-900 dark:text-white">
                         {row.points}
                       </td>
-                      <td className="py-2.5 pl-2 pr-4">
-                        <FormBadges form={row.form} size="sm" align="center" />
+                      <td className="py-2.5 pl-0.5 sm:pl-2 pr-2 sm:pr-4">
+                        <FormBadges form={row.form} size="xs" align="center" />
                       </td>
                     </tr>
                   );
@@ -1058,40 +1347,40 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
 
       {/* TAB 6: HEAD TO HEAD */}
       {activeTab === 'h2h' && (
-        <section className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-4">
+        <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5 space-y-4">
           <div className="flex items-center gap-2">
-            <Shield className="w-5 h-5 text-[#F5C518]" />
-            <h2 className="font-display text-xl font-bold text-white tracking-wide">
+            <Shield className="w-5 h-5 text-[#B45309] dark:text-[#F5C518]" />
+            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white tracking-wide">
               Head-to-Head Meetings
             </h2>
           </div>
 
           {headToHead.length === 0 ? (
-            <p className="text-sm text-slate-300">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
               No previous completed meetings recorded between these two clubs.
             </p>
           ) : (
             <>
               <div className="grid grid-cols-3 gap-3 text-center">
-                <div className="bg-[#091833] border border-[#18315A] rounded-xl p-3">
-                  <p className="text-[11px] text-slate-400 truncate">
+                <div className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] rounded-xl p-3">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                     {match.homeTeam?.shortName} Wins
                   </p>
                   <p className="font-mono-tabular text-2xl font-extrabold text-[#1D6FF2] mt-0.5">
                     {h2hSummary.homeWins}
                   </p>
                 </div>
-                <div className="bg-[#091833] border border-[#18315A] rounded-xl p-3">
-                  <p className="text-[11px] text-slate-400">Draws</p>
-                  <p className="font-mono-tabular text-2xl font-extrabold text-slate-200 mt-0.5">
+                <div className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] rounded-xl p-3">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Draws</p>
+                  <p className="font-mono-tabular text-2xl font-extrabold text-slate-700 dark:text-slate-200 mt-0.5">
                     {h2hSummary.draws}
                   </p>
                 </div>
-                <div className="bg-[#091833] border border-[#18315A] rounded-xl p-3">
-                  <p className="text-[11px] text-slate-400 truncate">
+                <div className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] rounded-xl p-3">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                     {match.awayTeam?.shortName} Wins
                   </p>
-                  <p className="font-mono-tabular text-2xl font-extrabold text-[#F5C518] mt-0.5">
+                  <p className="font-mono-tabular text-2xl font-extrabold text-[#B45309] dark:text-[#F5C518] mt-0.5">
                     {h2hSummary.awayWins}
                   </p>
                 </div>
@@ -1103,13 +1392,17 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                     key={h.id}
                     type="button"
                     onClick={() => onNavigate(`/match/${h.id}`)}
-                    className="w-full text-left bg-[#091833] border border-[#18315A] hover:border-[#1D6FF2] rounded-xl p-3 flex items-center justify-between text-xs sm:text-sm"
+                    className="w-full text-left bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] hover:border-[#1D6FF2] rounded-xl p-3 flex items-center justify-between text-xs sm:text-sm"
                   >
-                    <span className="text-slate-400">{formatDateShort(h.matchDate)}</span>
-                    <span className="font-bold text-white">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {formatDateShort(h.matchDate)}
+                    </span>
+                    <span className="font-bold text-slate-900 dark:text-white">
                       {h.homeTeam?.shortName} {h.homeScore} - {h.awayScore} {h.awayTeam?.shortName}
                     </span>
-                    <span className="text-slate-400 hidden sm:inline">{h.seasonName}</span>
+                    <span className="text-slate-500 dark:text-slate-400 hidden sm:inline">
+                      {h.seasonName}
+                    </span>
                   </button>
                 ))}
               </div>

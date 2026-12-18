@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
@@ -27,22 +28,16 @@
     overflow-x: hidden;
     line-height: 1.5;
   }
+
+  html:not(.dark) body {
+    background-color: #c8cfc9;
+    color: #0A1A36;
+  }
 }
 
-/* Public site typography colors & responsive card/button shapes */
+/* Public site typography font & responsive card/button shapes */
 .itex-public-site {
   font-family: var(--font-sans);
-  color: var(--itex-text-primary);
-}
-
-.itex-public-site .text-white:not(button):not(a):not([class*="bg-[#1"]):not([class*="bg-[#0D"]):not([class*="bg-emerald"]):not([class*="bg-green"]):not([class*="bg-blue"]):not([class*="bg-red"]) {
-  color: var(--itex-text-primary);
-}
-
-.itex-public-site .text-slate-200,
-.itex-public-site .text-slate-300,
-.itex-public-site .text-slate-400 {
-  color: var(--itex-text-secondary);
 }
 
 .itex-public-site .rounded-2xl {

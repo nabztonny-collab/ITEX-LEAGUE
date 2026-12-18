@@ -1,3 +1,5 @@
+import crypto from 'crypto';
+import fs from 'fs';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -8,7 +10,10 @@ import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
 import {
   adminActivityLogs,
+  adminInvitations,
+  adminSessions,
   awards,
+  competitionGroups,
   fixtures,
   matchEvents,
   matchResults,
@@ -28,13 +33,31 @@ import {
   venues,
 } from './src/db/schema.ts';
 import {
+  ADMIN_SESSION_COOKIE,
+  clearAdminSessionCookie,
+  createAdminSession,
+  createCaptchaChallenge,
+  ensureRolesExist,
+  generateSixDigitCode,
   hasAnySuperAdmin,
+  hashPassword,
+  parseCookieToken,
+  hashSecretToken,
   requireAuth,
   requireRoles,
+  setAdminSessionCookie,
+  verifyCaptchaChallenge,
+  verifyPassword,
   type AuthRequest,
   type RoleName,
 } from './src/middleware/auth.ts';
-import { recalculateSeasonStandingsAndPlayers } from './src/services/standings.ts';
+import {
+  detectCompetitionStage,
+  getCompetitionGroupTables,
+  getEffectiveSeasonStandingsWithLive,
+  recalculateSeasonStandingsAndPlayers,
+} from './src/services/standings.ts';
+import type { KnockoutTeamSource } from './src/types/league.ts';
 import {
   broadcastSyncEvent,
   dispatchNotification,
@@ -42,6 +65,7 @@ import {
   registerSseClient,
   sendWebPushBroadcast,
 } from './src/services/notifications.ts';
+import { sendAdminInviteEmail } from './src/services/mailer.ts';
 import { ensureInitialData } from './src/services/seed.ts';
 import {
   ensureSiteConfigRow,
@@ -60,6 +84,23 @@ import {
   MAX_VIDEO_BYTES,
   TOTAL_MEDIA_QUOTA_BYTES,
 } from './src/services/media.ts';
+import {
+  buildAutoCommentaryItems,
+  computeActivePlayersCount,
+  computeTeamRedCards,
+  deriveStatsFromEvents,
+  FIXTURE_STAGES,
+  formatMatchMinuteDisplay,
+  formatStageLabel,
+  getFixturePlayerStates,
+  isFirstHalfEvent,
+  MATCH_EVENT_TYPES,
+  normalizePlayerPosition,
+  ON_PITCH_RESTRICTED_EVENT_TYPES,
+  resolveShortJerseyName,
+  sortCommentaryNewestFirst,
+  stageUsesMatchdayNumber,
+} from './src/utils/matchHelpers.ts';
 
 dotenv.config();
 
@@ -76,6 +117,249 @@ function slugify(input: string): string {
 
 function sanitizeImageInput(val: unknown): string {
   return sanitizeAssetUrl(val, false);
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+interface LeaderSnapStandingRow {
+  position: number;
+  teamId: number;
+  played: number;
+  won: number;
+  drawn: number;
+  lost: number;
+  goalDifference: number;
+  points: number;
+  teamName: string;
+  shortName: string;
+  primaryColor: string;
+  liveTag?: { score: string; minuteDisplay: string } | null;
+}
+
+function buildTopTwoLeadersSnapDataUrl(
+  topTwo: LeaderSnapStandingRow[],
+  reasonText: string,
+  seasonName: string
+): string {
+  const rowsSvg = topTwo
+    .slice(0, 2)
+    .map((row, idx) => {
+      const y = 72 + idx * 62;
+      const bg = idx === 0 ? '#112B54' : '#0B1E3E';
+      const border = idx === 0 ? '#F5C518' : '#1E3A6B';
+      const accent = /^#[0-9A-Fa-f]{6}$/.test(row.primaryColor) ? row.primaryColor : '#1D6FF2';
+      const gdText = `${row.goalDifference >= 0 ? '+' : ''}${row.goalDifference}`;
+      const liveBadge = row.liveTag
+        ? `<rect x="330" y="${y + 15}" width="78" height="22" rx="6" fill="#065F46"/><text x="369" y="${y + 30}" text-anchor="middle" fill="#6EE7B7" font-family="sans-serif" font-size="11" font-weight="bold">LIVE ${escapeXml(row.liveTag.score)}</text>`
+        : '';
+      return `
+  <rect x="20" y="${y}" width="680" height="52" rx="10" fill="${bg}" stroke="${border}" stroke-width="1.5"/>
+  <rect x="32" y="${y + 14}" width="26" height="24" rx="6" fill="${idx === 0 ? '#F5C518' : '#1D6FF2'}"/>
+  <text x="45" y="${y + 31}" text-anchor="middle" fill="${idx === 0 ? '#071428' : '#FFFFFF'}" font-family="monospace" font-size="13" font-weight="bold">${row.position}</text>
+  <circle cx="78" cy="${y + 26}" r="10" fill="${accent}" stroke="#FFFFFF" stroke-opacity="0.4" stroke-width="1.5"/>
+  <text x="98" y="${y + 31}" fill="#FFFFFF" font-family="sans-serif" font-size="15" font-weight="bold">${escapeXml(row.teamName.slice(0, 24))}</text>
+  ${liveBadge}
+  <text x="448" y="${y + 31}" text-anchor="middle" fill="#CBD5E1" font-family="monospace" font-size="13">${row.played}</text>
+  <text x="492" y="${y + 31}" text-anchor="middle" fill="#CBD5E1" font-family="monospace" font-size="13">${row.won}</text>
+  <text x="536" y="${y + 31}" text-anchor="middle" fill="#CBD5E1" font-family="monospace" font-size="13">${row.drawn}</text>
+  <text x="580" y="${y + 31}" text-anchor="middle" fill="#CBD5E1" font-family="monospace" font-size="13">${row.lost}</text>
+  <text x="628" y="${y + 31}" text-anchor="middle" fill="${row.goalDifference >= 0 ? '#6EE7B7' : '#FCA5A5'}" font-family="monospace" font-size="13" font-weight="bold">${escapeXml(gdText)}</text>
+  <text x="674" y="${y + 31}" text-anchor="middle" fill="#F5C518" font-family="monospace" font-size="16" font-weight="bold">${row.points}</text>`;
+    })
+    .join('');
+
+  const trimmedReason = reasonText.length > 92 ? `${reasonText.slice(0, 89)}...` : reasonText;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 246" width="720" height="246">
+  <rect width="720" height="246" rx="16" fill="#071428"/>
+  <rect x="0" y="0" width="720" height="44" rx="16" fill="#0D2B6B"/>
+  <text x="22" y="27" fill="#F5C518" font-family="sans-serif" font-size="14" font-weight="bold">NEW TABLE LEADERS SNAPSHOT · ${escapeXml(seasonName.toUpperCase())}</text>
+  <text x="448" y="61" text-anchor="middle" fill="#94A3B8" font-family="sans-serif" font-size="11" font-weight="bold">P</text>
+  <text x="492" y="61" text-anchor="middle" fill="#94A3B8" font-family="sans-serif" font-size="11" font-weight="bold">W</text>
+  <text x="536" y="61" text-anchor="middle" fill="#94A3B8" font-family="sans-serif" font-size="11" font-weight="bold">D</text>
+  <text x="580" y="61" text-anchor="middle" fill="#94A3B8" font-family="sans-serif" font-size="11" font-weight="bold">L</text>
+  <text x="628" y="61" text-anchor="middle" fill="#94A3B8" font-family="sans-serif" font-size="11" font-weight="bold">GD</text>
+  <text x="674" y="61" text-anchor="middle" fill="#F5C518" font-family="sans-serif" font-size="11" font-weight="bold">PTS</text>
+  ${rowsSvg}
+  <rect x="20" y="202" width="680" height="30" rx="8" fill="#0E2242" stroke="#1B335C" stroke-width="1"/>
+  <text x="360" y="221" text-anchor="middle" fill="#E2E8F0" font-family="sans-serif" font-size="12" font-weight="600">${escapeXml(trimmedReason)}</text>
+</svg>`;
+  return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+}
+
+type TxLike = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function checkAndNotifyTableLeaderChange(
+  tx: TxLike,
+  params: {
+    seasonId: number;
+    fx: typeof fixtures.$inferSelect;
+    beforeStandings: LeaderSnapStandingRow[];
+    afterStandings: LeaderSnapStandingRow[];
+    homeTeamName: string;
+    awayTeamName: string;
+    hg: number;
+    ag: number;
+    userId: number;
+    isLiveMatch: boolean;
+  }
+) {
+  const { seasonId, fx, beforeStandings, afterStandings, homeTeamName, awayTeamName, hg, ag, userId, isLiveMatch } =
+    params;
+  if ((fx.stage || 'matchday') !== 'matchday') return null;
+  const beforeLeader = beforeStandings[0];
+  const afterLeader = afterStandings[0];
+  if (!beforeLeader || !afterLeader || afterLeader.teamId === beforeLeader.teamId) return null;
+
+  const [seasonRow] = await tx.select({ name: seasons.name }).from(seasons).where(eq(seasons.id, seasonId)).limit(1);
+  const seasonName = seasonRow?.name || 'ITEX League';
+
+  let reasonText = '';
+  if (afterLeader.teamId === fx.homeTeamId) {
+    if (hg > ag) {
+      reasonText = `${afterLeader.teamName} are now on top of the table after ${isLiveMatch ? 'taking a' : 'winning against'} ${isLiveMatch ? `lead over ${awayTeamName} by` : `${awayTeamName} by`} ${hg}-${ag}. Check out to see the new table look.`;
+    } else if (hg === ag) {
+      reasonText = `${afterLeader.teamName} are now on top of the table after a ${hg}-${ag} draw against ${awayTeamName}. Check out to see the new table look.`;
+    } else {
+      reasonText = `${afterLeader.teamName} are now on top of the table following ${homeTeamName} ${hg}-${ag} ${awayTeamName}. Check out to see the new table look.`;
+    }
+  } else if (afterLeader.teamId === fx.awayTeamId) {
+    if (ag > hg) {
+      reasonText = `${afterLeader.teamName} are now on top of the table after ${isLiveMatch ? 'leading against' : 'winning against'} ${homeTeamName} by ${ag}-${hg}. Check out to see the new table look.`;
+    } else if (ag === hg) {
+      reasonText = `${afterLeader.teamName} are now on top of the table after a ${ag}-${hg} draw against ${homeTeamName}. Check out to see the new table look.`;
+    } else {
+      reasonText = `${afterLeader.teamName} are now on top of the table following ${homeTeamName} ${hg}-${ag} ${awayTeamName}. Check out to see the new table look.`;
+    }
+  } else if (beforeLeader.teamId === fx.homeTeamId || beforeLeader.teamId === fx.awayTeamId) {
+    const beforeWasHome = beforeLeader.teamId === fx.homeTeamId;
+    const oppName = beforeWasHome ? awayTeamName : homeTeamName;
+    const beforeLost = beforeWasHome ? hg < ag : ag < hg;
+    const scoreStr = beforeWasHome ? `${hg}-${ag}` : `${ag}-${hg}`;
+    reasonText = `${afterLeader.teamName} are now on top of the table after ${beforeLeader.teamName} ${beforeLost ? 'lost' : 'dropped points'} against ${oppName} by ${scoreStr}. Check out to see the new table look.`;
+  } else {
+    reasonText = `${afterLeader.teamName} are now on top of the table after ${homeTeamName} ${hg}-${ag} ${awayTeamName}. Check out to see the new table look.`;
+  }
+
+  const topTwo = afterStandings.slice(0, 2);
+  const snapUrl = buildTopTwoLeadersSnapDataUrl(topTwo, reasonText, seasonName);
+  const second = topTwo[1];
+  const contentText = `${reasonText}\n\nCurrent Top 2 Table Leaders (${seasonName}):\n1. ${afterLeader.teamName} — ${afterLeader.points} pts (GD ${afterLeader.goalDifference >= 0 ? '+' : ''}${afterLeader.goalDifference})${
+    second
+      ? `\n2. ${second.teamName} — ${second.points} pts (GD ${second.goalDifference >= 0 ? '+' : ''}${second.goalDifference})`
+      : ''
+  }`;
+
+  const [createdArticle] = await tx
+    .insert(newsAnnouncements)
+    .values({
+      title: `Table Leader Change: ${afterLeader.teamName} Go Top!`,
+      slug: `leader-chg-${seasonId}-${afterLeader.teamId}-${Date.now()}`,
+      category: 'tournament_news',
+      summary: reasonText,
+      content: contentText,
+      imageUrl: snapUrl,
+      seasonId,
+      status: 'published',
+      isImportant: true,
+      authorId: userId,
+      publishedAt: new Date(),
+    })
+    .returning();
+
+  const notif = await dispatchNotification(tx, {
+    type: 'table_leader',
+    title: `New Table Leader: ${afterLeader.teamName}`,
+    message: reasonText,
+    linkUrl: `/news?article=${createdArticle.id}`,
+    seasonId,
+    isImportant: true,
+  });
+
+  return { article: createdArticle, notif };
+}
+
+async function publishMotmNewsIfNeeded(
+  tx: TxLike,
+  params: {
+    fx: typeof fixtures.$inferSelect;
+    motmPlayerId: number | null;
+    previousMotmId: number | null;
+    hg: number;
+    ag: number;
+    homeTeamName: string;
+    awayTeamName: string;
+    userId: number;
+  }
+) {
+  const { fx, motmPlayerId, previousMotmId, hg, ag, homeTeamName, awayTeamName, userId } = params;
+  if (!motmPlayerId || motmPlayerId <= 0 || motmPlayerId === previousMotmId) return null;
+
+  const [motmPlayer] = await tx.select().from(players).where(eq(players.id, motmPlayerId)).limit(1);
+  if (!motmPlayer) return null;
+
+  const motmSlug = `motm-fx-${fx.id}-p-${motmPlayer.id}`;
+  const existing = await tx
+    .select({ id: newsAnnouncements.id })
+    .from(newsAnnouncements)
+    .where(eq(newsAnnouncements.slug, motmSlug))
+    .limit(1);
+  if (existing.length > 0) return null;
+
+  const [motmTeam] = await tx.select().from(teams).where(eq(teams.id, motmPlayer.teamId)).limit(1);
+  const fxEvents = await tx.select().from(matchEvents).where(eq(matchEvents.fixtureId, fx.id));
+  const goalsInMatch = fxEvents.filter(
+    (e) =>
+      (e.eventType === 'goal' || e.eventType === 'penalty_goal') &&
+      (e.playerId === motmPlayer.id || e.playerName.trim().toLowerCase() === motmPlayer.fullName.trim().toLowerCase())
+  ).length;
+  const assistsInMatch = fxEvents.filter(
+    (e) =>
+      e.assistPlayerId === motmPlayer.id ||
+      (e.assistPlayerName && e.assistPlayerName.trim().toLowerCase() === motmPlayer.fullName.trim().toLowerCase())
+  ).length;
+
+  const contribParts: string[] = [];
+  if (goalsInMatch > 0) contribParts.push(`${goalsInMatch} goal${goalsInMatch > 1 ? 's' : ''}`);
+  if (assistsInMatch > 0) contribParts.push(`${assistsInMatch} assist${assistsInMatch > 1 ? 's' : ''}`);
+  const contribText = contribParts.length > 0 ? ` after contributing ${contribParts.join(' and ')}` : '';
+  const clubName = motmTeam?.name ?? 'his club';
+  const summary = `${motmPlayer.fullName} (${clubName}) has been announced as Man of the Match contender/winner in ${homeTeamName} ${hg} - ${ag} ${awayTeamName}${contribText}.`;
+  const content = `${summary}\n\nPlayer Details:\n• Name: ${motmPlayer.fullName}${motmPlayer.shirtNumber ? ` (#${motmPlayer.shirtNumber})` : ''}\n• Club: ${clubName}\n• Position: ${motmPlayer.position}\n• Match: ${homeTeamName} ${hg} - ${ag} ${awayTeamName} (${formatStageLabel(fx.stage, fx.matchweek)})`;
+
+  const [createdArticle] = await tx
+    .insert(newsAnnouncements)
+    .values({
+      title: `Man of the Match: ${motmPlayer.fullName} (${clubName})`,
+      slug: motmSlug,
+      category: 'awards',
+      summary,
+      content,
+      imageUrl: motmPlayer.photoUrl || '',
+      seasonId: fx.seasonId,
+      status: 'published',
+      isImportant: true,
+      authorId: userId,
+      publishedAt: new Date(),
+    })
+    .returning();
+
+  const notif = await dispatchNotification(tx, {
+    type: 'announcement',
+    title: `Man of the Match: ${motmPlayer.fullName}`,
+    message: summary,
+    linkUrl: `/news?article=${createdArticle.id}`,
+    seasonId: fx.seasonId,
+    isImportant: true,
+  });
+
+  return { article: createdArticle, notif };
 }
 
 async function promoteScheduledNews() {
@@ -97,22 +381,234 @@ async function promoteScheduledNews() {
   }
 }
 
+const SEASON_STATUS_PRIORITY: Record<string, number> = {
+  active: 0,
+  upcoming: 1,
+  closed: 2,
+  archived: 3,
+};
+
+function sortSeasonsByPriority<T extends { status: string; startDate: string; id: number }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => {
+    const pa = SEASON_STATUS_PRIORITY[a.status] ?? 4;
+    const pb = SEASON_STATUS_PRIORITY[b.status] ?? 4;
+    if (pa !== pb) return pa - pb;
+    const cmpDate = (b.startDate || '').localeCompare(a.startDate || '');
+    if (cmpDate !== 0) return cmpDate;
+    return b.id - a.id;
+  });
+}
+
+const KNOCKOUT_STAGE_ORDER = [
+  'round_of_16',
+  'quarter_final',
+  'semi_final',
+  'third_place',
+  'final',
+] as const;
+
+function safeParseKnockoutSource(raw: string | null | undefined): KnockoutTeamSource | null {
+  if (!raw) return null;
+  try {
+    const obj = JSON.parse(raw) as KnockoutTeamSource;
+    if (obj && typeof obj === 'object' && obj.type) return obj;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function formatSourcePlaceholder(src: KnockoutTeamSource): string {
+  if (src.type === 'team' && src.label) return src.label;
+  if (src.type === 'group_rank') {
+    const posLabel =
+      src.rank === 1 ? 'Winner' : src.rank === 2 ? '2nd' : src.rank === 3 ? '3rd' : `${src.rank}th`;
+    return `${posLabel} ${src.group || 'Group'}`;
+  }
+  if (src.type === 'match_winner') {
+    return `Winner ${src.bracketKey || ''}`;
+  }
+  return src.label || 'TBD';
+}
+
+const QUALIFICATION_ARTICLE_IMAGE = '/assets/aistudio/file_000000008d308207a77639f1199982f0_a8412341.png';
+
+async function evaluateCompetitionProgression(
+  tx: TxLike,
+  seasonId: number,
+  actorUserId: number
+): Promise<{
+  qualNotifs: Array<Awaited<ReturnType<typeof dispatchNotification>>>;
+  bracketNotifs: Array<Awaited<ReturnType<typeof dispatchNotification>>>;
+  newsCreated: boolean;
+}> {
+  const qualNotifs: Array<Awaited<ReturnType<typeof dispatchNotification>>> = [];
+  const bracketNotifs: Array<Awaited<ReturnType<typeof dispatchNotification>>> = [];
+  let newsCreated = false;
+
+  const [season] = await tx.select().from(seasons).where(eq(seasons.id, seasonId)).limit(1);
+  if (!season) return { qualNotifs, bracketNotifs, newsCreated };
+
+  const groupTables = await getCompetitionGroupTables(tx, seasonId);
+  const allTeams = await tx.select().from(teams);
+  const teamMap = new Map(allTeams.map((t) => [t.id, t]));
+
+  // 1. Auto-publish news & notifications when any club mathematically clinches group qualification
+  for (const gt of groupTables) {
+    for (const row of gt.standings) {
+      if (!row.clinchedQualification) continue;
+      const qualSlug = `qual-s${seasonId}-g${slugify(gt.groupName || 'grp') || 'grp'}-t${row.teamId}`;
+      const existingNews = await tx
+        .select({ id: newsAnnouncements.id })
+        .from(newsAnnouncements)
+        .where(eq(newsAnnouncements.slug, qualSlug))
+        .limit(1);
+      if (existingNews.length > 0) continue;
+
+      const rem = row.remainingMatches ?? 0;
+      const remPhrase =
+        rem > 0
+          ? ` with ${rem} group match${rem === 1 ? '' : 'es'} still remaining`
+          : ' after completing the group stage';
+      const summary = `${row.teamName} have mathematically qualified for the knockout stage from ${gt.groupName} (${row.points} pts${remPhrase}) in ${season.name}.`;
+      const content = `${summary}\n\nGroup Standings Snapshot (${gt.groupName}):\n• Position: #${row.position}\n• Played: ${row.played} | Points: ${row.points} | GD: ${row.goalDifference >= 0 ? '+' : ''}${row.goalDifference}\n• Qualification Status: Confirmed for the Knockout Stage (Top ${gt.qualifiersCount} advance).`;
+
+      const [createdArticle] = await tx
+        .insert(newsAnnouncements)
+        .values({
+          title: `Qualified! ${row.teamName} Reach the Knockout Stage`,
+          slug: qualSlug,
+          category: 'tournament_news',
+          summary,
+          content,
+          imageUrl: QUALIFICATION_ARTICLE_IMAGE,
+          seasonId,
+          status: 'published',
+          isImportant: true,
+          authorId: actorUserId,
+          publishedAt: new Date(),
+        })
+        .returning();
+
+      newsCreated = true;
+      const notif = await dispatchNotification(tx, {
+        type: 'announcement',
+        title: `Qualified: ${row.teamName} (${gt.groupName})`,
+        message: summary,
+        linkUrl: `/news?article=${createdArticle.id}`,
+        seasonId,
+        isImportant: true,
+      });
+      qualNotifs.push(notif);
+    }
+  }
+
+  // 2. Resolve knockout stage feeder rules (Winner Group A / 2nd Group B / Winner QF-1 ...)
+  const seasonFixtures = await tx
+    .select()
+    .from(fixtures)
+    .where(eq(fixtures.seasonId, seasonId))
+    .orderBy(asc(fixtures.id));
+
+  const byBracketKey = new Map<string, typeof fixtures.$inferSelect>();
+  for (const fx of seasonFixtures) {
+    if (fx.bracketKey) byBracketKey.set(fx.bracketKey, fx);
+  }
+
+  const resolveSlotTeamId = (rawRule: string): number | null => {
+    const src = safeParseKnockoutSource(rawRule);
+    if (!src) return null;
+    if (src.type === 'team') {
+      return Number(src.teamId) > 0 ? Number(src.teamId) : null;
+    }
+    if (src.type === 'group_rank') {
+      const targetKey = (src.group || '').trim().toLowerCase();
+      const gt = groupTables.find((g) => g.groupName.trim().toLowerCase() === targetKey);
+      if (!gt) return null;
+      const row = gt.standings.find((s) => s.position === src.rank);
+      if (!row) return null;
+      const allGroupMatchesFinished = gt.standings.every(
+        (s) => (s.remainingMatches ?? 0) === 0 && !s.liveTag
+      );
+      if (row.clinchedPosition === src.rank || allGroupMatchesFinished) {
+        return row.teamId;
+      }
+      return null;
+    }
+    if (src.type === 'match_winner') {
+      const feeder = src.bracketKey ? byBracketKey.get(src.bracketKey) : undefined;
+      if (!feeder || feeder.status !== 'full_time' || !feeder.homeTeamId || !feeder.awayTeamId) {
+        return null;
+      }
+      const hg = feeder.homeScore ?? 0;
+      const ag = feeder.awayScore ?? 0;
+      if (hg > ag) return feeder.homeTeamId;
+      if (ag > hg) return feeder.awayTeamId;
+      const penMatch = (feeder.notes || '').match(/\[PEN_WINNER:(\d+)\]/);
+      if (penMatch) {
+        const penWinnerId = Number(penMatch[1]);
+        if (penWinnerId === feeder.homeTeamId || penWinnerId === feeder.awayTeamId) {
+          return penWinnerId;
+        }
+      }
+      return null;
+    }
+    return null;
+  };
+
+  for (const fx of seasonFixtures) {
+    if (fx.status !== 'scheduled') continue;
+    if (!fx.homeSourceRule && !fx.awaySourceRule) continue;
+
+    const resolvedHome = fx.homeSourceRule ? resolveSlotTeamId(fx.homeSourceRule) : fx.homeTeamId;
+    const resolvedAway = fx.awaySourceRule ? resolveSlotTeamId(fx.awaySourceRule) : fx.awayTeamId;
+
+    const nextHome = resolvedHome ?? fx.homeTeamId;
+    const nextAway = resolvedAway ?? fx.awayTeamId;
+
+    if (nextHome !== fx.homeTeamId || nextAway !== fx.awayTeamId) {
+      const [updatedFx] = await tx
+        .update(fixtures)
+        .set({
+          homeTeamId: nextHome,
+          awayTeamId: nextAway,
+          updatedAt: new Date(),
+        })
+        .where(eq(fixtures.id, fx.id))
+        .returning();
+
+      if (updatedFx?.bracketKey) {
+        byBracketKey.set(updatedFx.bracketKey, updatedFx);
+      }
+
+      if (nextHome && nextAway && (!fx.homeTeamId || !fx.awayTeamId)) {
+        const hName = teamMap.get(nextHome)?.name ?? 'Home';
+        const aName = teamMap.get(nextAway)?.name ?? 'Away';
+        const notif = await dispatchNotification(tx, {
+          type: 'new_fixture',
+          title: `${formatStageLabel(fx.stage, 0)} Confirmed: ${hName} vs ${aName}`,
+          message: `Knockout matchup locked in for ${season.name}: ${hName} vs ${aName} (${fx.matchDate} ${fx.kickoffTime}).`,
+          linkUrl: `/match/${fx.id}`,
+          seasonId,
+          isImportant: true,
+        });
+        bracketNotifs.push(notif);
+      }
+    }
+  }
+
+  return { qualNotifs, bracketNotifs, newsCreated };
+}
+
 async function resolveSeasonId(requestedSeasonId?: unknown): Promise<number | null> {
   const parsed = Number(requestedSeasonId);
   if (Number.isInteger(parsed) && parsed > 0) {
     const found = await db.select({ id: seasons.id }).from(seasons).where(eq(seasons.id, parsed)).limit(1);
     if (found.length > 0) return found[0].id;
   }
-  const active = await db
-    .select({ id: seasons.id })
-    .from(seasons)
-    .where(eq(seasons.status, 'active'))
-    .orderBy(desc(seasons.id))
-    .limit(1);
-  if (active.length > 0) return active[0].id;
-
-  const latest = await db.select({ id: seasons.id }).from(seasons).orderBy(desc(seasons.id)).limit(1);
-  return latest[0]?.id ?? null;
+  const allSeasons = await db.select().from(seasons);
+  const prioritized = sortSeasonsByPriority(allSeasons);
+  return prioritized[0]?.id ?? null;
 }
 
 function computeLiveMinute(fx: {
@@ -120,15 +616,28 @@ function computeLiveMinute(fx: {
   liveMinute: number | null;
   liveBaseMinute: number | null;
   liveClockStartedAt: Date | null;
+  livePeriod?: string;
+  addedTimeFirstHalf?: number;
+  addedTimeSecondHalf?: number;
+  halfDurationMinutes?: number | null;
 }): number | null {
   if (fx.status !== 'live') return fx.liveMinute;
+  const halfDur = Math.max(5, Math.min(60, fx.halfDurationMinutes || 45));
+  const fullDur = halfDur * 2;
   const base = fx.liveBaseMinute ?? fx.liveMinute ?? 1;
   if (!fx.liveClockStartedAt) return base;
   const elapsedMins = Math.max(
     0,
     Math.floor((Date.now() - new Date(fx.liveClockStartedAt).getTime()) / 60000)
   );
-  return Math.min(130, base + elapsedMins);
+  const raw = base + elapsedMins;
+  if (fx.livePeriod === '1st Half' && (fx.addedTimeFirstHalf ?? 0) > 0) {
+    return Math.min(halfDur + (fx.addedTimeFirstHalf ?? 0), raw);
+  }
+  if ((fx.livePeriod === '2nd Half' || fx.livePeriod === 'Added Time') && (fx.addedTimeSecondHalf ?? 0) > 0) {
+    return Math.min(fullDur + (fx.addedTimeSecondHalf ?? 0), raw);
+  }
+  return Math.min(fullDur + 40, raw);
 }
 
 async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) {
@@ -142,6 +651,10 @@ async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) 
     .select()
     .from(matchResults)
     .where(inArray(matchResults.fixtureId, fixtureIds));
+  const eventRows = await db
+    .select()
+    .from(matchEvents)
+    .where(inArray(matchEvents.fixtureId, fixtureIds));
   const standingRows =
     seasonIds.length > 0
       ? await db
@@ -154,6 +667,12 @@ async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) 
   const venueMap = new Map(allVenues.map((v) => [v.id, v]));
   const seasonMap = new Map(allSeasons.map((s) => [s.id, s]));
   const resultMap = new Map(results.map((r) => [r.fixtureId, r]));
+  const eventsByFixture = new Map<number, Array<typeof matchEvents.$inferSelect>>();
+  for (const ev of eventRows) {
+    const arr = eventsByFixture.get(ev.fixtureId) ?? [];
+    arr.push(ev);
+    eventsByFixture.set(ev.fixtureId, arr);
+  }
   const standingMap = new Map(standingRows.map((s) => [`${s.seasonId}-${s.teamId}`, s]));
 
   const buildStanding = (seasonId: number, teamId: number) => {
@@ -174,20 +693,37 @@ async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) 
   };
 
   return fixtureRows.map((f) => {
-    const home = teamMap.get(f.homeTeamId);
-    const away = teamMap.get(f.awayTeamId);
-    const homeStanding = buildStanding(f.seasonId, f.homeTeamId);
-    const awayStanding = buildStanding(f.seasonId, f.awayTeamId);
+    const home = f.homeTeamId ? teamMap.get(f.homeTeamId) : undefined;
+    const away = f.awayTeamId ? teamMap.get(f.awayTeamId) : undefined;
+    const homeStanding = f.homeTeamId ? buildStanding(f.seasonId, f.homeTeamId) : null;
+    const awayStanding = f.awayTeamId ? buildStanding(f.seasonId, f.awayTeamId) : null;
     const venue = f.venueId ? venueMap.get(f.venueId) : null;
     const season = seasonMap.get(f.seasonId);
     const res = resultMap.get(f.id);
     const computedMinute = computeLiveMinute(f);
+    const fxEvents = eventsByFixture.get(f.id) ?? [];
+    const activePlayers = computeActivePlayersCount(fxEvents, f.homeTeamId ?? 0, f.awayTeamId ?? 0);
+    const redCards = computeTeamRedCards(fxEvents, f.homeTeamId ?? 0, f.awayTeamId ?? 0);
     return {
       ...f,
+      stage: f.stage || 'matchday',
+      groupName: f.groupName ?? '',
+      homePlaceholder: f.homePlaceholder ?? '',
+      awayPlaceholder: f.awayPlaceholder ?? '',
+      bracketKey: f.bracketKey ?? '',
+      homeSourceRule: f.homeSourceRule ?? '',
+      awaySourceRule: f.awaySourceRule ?? '',
+      halfDurationMinutes: f.halfDurationMinutes ?? 45,
       liveMinute: computedMinute,
       liveBaseMinute: f.liveBaseMinute ?? f.liveMinute ?? null,
       liveClockStartedAt: f.liveClockStartedAt ? f.liveClockStartedAt.toISOString() : null,
       liveClockRunning: f.status === 'live' && Boolean(f.liveClockStartedAt),
+      addedTimeFirstHalf: f.addedTimeFirstHalf ?? 0,
+      addedTimeSecondHalf: f.addedTimeSecondHalf ?? 0,
+      activePlayersHome: activePlayers.home,
+      activePlayersAway: activePlayers.away,
+      redCardsHome: redCards.home,
+      redCardsAway: redCards.away,
       seasonName: season?.name ?? '',
       venueName: venue?.name ?? 'TBD',
       venueLocation: venue?.location ?? '',
@@ -227,8 +763,12 @@ async function startServer() {
   app.use(express.json({ limit: '2mb' }));
 
   // Lazy DB seed check on API requests (never probes DB on module load)
-  app.use('/api', async (_req, _res, next) => {
+  app.use('/api', async (req, res, next) => {
     try {
+      if (!req.path.startsWith('/public/media') && !req.path.startsWith('/public/events')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+      }
       await ensureInitialData();
       next();
     } catch (err) {
@@ -300,12 +840,44 @@ async function startServer() {
   });
 
   // =========================================================================
+  // NATIVE ANDROID APK DOWNLOAD
+  // =========================================================================
+  const serveAndroidApk = (req: express.Request, res: express.Response) => {
+    const candidates = [
+      path.resolve(__dirname, 'public', 'downloads', 'itex-league.apk'),
+      path.resolve(__dirname, 'dist', 'downloads', 'itex-league.apk'),
+    ];
+    const apkPath = candidates.find((p) => fs.existsSync(p));
+    if (!apkPath) {
+      res.status(404).json({ error: 'Android APK package is not available right now.' });
+      return;
+    }
+    const stat = fs.statSync(apkPath);
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', 'attachment; filename="itex-league.apk"');
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (req.method === 'HEAD') {
+      res.status(200).end();
+      return;
+    }
+    fs.createReadStream(apkPath).pipe(res);
+  };
+
+  app.get('/downloads/itex-league.apk', serveAndroidApk);
+  app.head('/downloads/itex-league.apk', serveAndroidApk);
+  app.get('/api/public/download-apk', serveAndroidApk);
+  app.head('/api/public/download-apk', serveAndroidApk);
+
+  // =========================================================================
   // PUBLIC API ROUTES (No authentication required)
   // =========================================================================
   app.get('/api/public/bootstrap', async (_req, res) => {
     try {
       await promoteScheduledNews();
-      const allSeasons = await db.select().from(seasons).orderBy(desc(seasons.startDate), desc(seasons.id));
+      const rawSeasons = await db.select().from(seasons);
+      const allSeasons = sortSeasonsByPriority(rawSeasons);
       const allVenues = await db.select().from(venues).orderBy(asc(venues.name));
       const recentNotifications = await db
         .select()
@@ -349,10 +921,14 @@ async function startServer() {
       if (!seasonId) {
         res.json({
           season: null,
+          currentStage: 'matchday',
+          currentStageLabel: 'League Matchdays',
+          liveMatches: [],
           latestResults: [],
           upcomingFixtures: [],
-          liveMatches: [],
+          bracketFixtures: [],
           topStandings: [],
+          groupTables: [],
           topScorers: [],
           featuredTeams: [],
           recentNews: [],
@@ -363,54 +939,77 @@ async function startServer() {
       }
 
       const [season] = await db.select().from(seasons).where(eq(seasons.id, seasonId)).limit(1);
+      const allSeasonsList = await db.select().from(seasons);
+      const seasonYear = Number((season?.startDate || '').slice(0, 4)) || new Date().getFullYear();
+      // Prioritize running/current competitions and friendlies in the active year — never old closed past seasons
+      const currentFeedSeasonIds = Array.from(
+        new Set([
+          seasonId,
+          ...allSeasonsList
+            .filter(
+              (s) =>
+                s.status === 'active' ||
+                (s.status === 'upcoming' && Number((s.startDate || '').slice(0, 4)) >= seasonYear) ||
+                (s.competitionType === 'friendly' && s.status !== 'archived' && Number((s.startDate || '').slice(0, 4)) >= seasonYear)
+            )
+            .map((s) => s.id),
+        ])
+      );
+      const isDefaultActiveFeed = season?.status === 'active';
 
-      const liveRows = await db
+      const liveRowsRaw = await db
         .select()
         .from(fixtures)
-        .where(and(eq(fixtures.seasonId, seasonId), eq(fixtures.status, 'live')))
-        .orderBy(asc(fixtures.matchDate), asc(fixtures.kickoffTime));
+        .where(
+          isDefaultActiveFeed
+            ? and(inArray(fixtures.seasonId, currentFeedSeasonIds), eq(fixtures.status, 'live'))
+            : and(eq(fixtures.seasonId, seasonId), eq(fixtures.status, 'live'))
+        )
+        .orderBy(desc(fixtures.matchDate), desc(fixtures.kickoffTime), desc(fixtures.id));
+      const liveRows = [...liveRowsRaw].sort(
+        (a, b) => (b.seasonId === seasonId ? 1 : 0) - (a.seasonId === seasonId ? 1 : 0)
+      );
 
-      const resultRows = await db
+      // Latest results: newest finished on top, prioritizing selected active edition + current friendlies
+      const resultRowsRaw = await db
         .select()
         .from(fixtures)
-        .where(and(eq(fixtures.seasonId, seasonId), eq(fixtures.status, 'full_time')))
+        .where(
+          isDefaultActiveFeed
+            ? and(inArray(fixtures.seasonId, currentFeedSeasonIds), eq(fixtures.status, 'full_time'))
+            : and(eq(fixtures.seasonId, seasonId), eq(fixtures.status, 'full_time'))
+        )
         .orderBy(desc(fixtures.matchDate), desc(fixtures.kickoffTime), desc(fixtures.id))
-        .limit(4);
+        .limit(12);
+      const resultRows = [...resultRowsRaw]
+        .sort((a, b) => {
+          const aPri = a.seasonId === seasonId ? 1 : 0;
+          const bPri = b.seasonId === seasonId ? 1 : 0;
+          if (bPri !== aPri) return bPri - aPri;
+          const dc = (b.matchDate || '').localeCompare(a.matchDate || '');
+          if (dc !== 0) return dc;
+          return b.id - a.id;
+        })
+        .slice(0, 6);
 
+      // Upcoming unplayed fixtures: latest on top
       const upcomingRows = await db
         .select()
         .from(fixtures)
         .where(and(eq(fixtures.seasonId, seasonId), eq(fixtures.status, 'scheduled')))
-        .orderBy(asc(fixtures.matchDate), asc(fixtures.kickoffTime))
-        .limit(4);
+        .orderBy(desc(fixtures.matchDate), desc(fixtures.kickoffTime), desc(fixtures.id))
+        .limit(6);
 
-      const standingsRows = await db
-        .select({
-          position: seasonStandings.position,
-          teamId: seasonStandings.teamId,
-          played: seasonStandings.played,
-          won: seasonStandings.won,
-          drawn: seasonStandings.drawn,
-          lost: seasonStandings.lost,
-          goalsFor: seasonStandings.goalsFor,
-          goalsAgainst: seasonStandings.goalsAgainst,
-          goalDifference: seasonStandings.goalDifference,
-          points: seasonStandings.points,
-          form: seasonStandings.form,
-          teamName: teams.name,
-          shortName: teams.shortName,
-          badgeUrl: teams.badgeUrl,
-          primaryColor: teams.primaryColor,
-          secondaryColor: teams.secondaryColor,
-        })
-        .from(seasonStandings)
-        .innerJoin(teams, eq(seasonStandings.teamId, teams.id))
-        .where(eq(seasonStandings.seasonId, seasonId))
-        .orderBy(asc(seasonStandings.position))
-        .limit(5);
+      const {
+        standings: effectiveStandings,
+        hasLiveAdjustments: hasLiveTableAdjustments,
+        showMainLeagueTable,
+      } = await getEffectiveSeasonStandingsWithLive(db, seasonId);
+      const groupTables = await getCompetitionGroupTables(db, seasonId);
+      const standingsRows = effectiveStandings.slice(0, 5);
 
       // Compute top scorers for this season from confirmed match events
-      const seasonScorersRaw = await db
+      const seasonScorersRawRows = await db
         .select({
           playerId: matchEvents.playerId,
           playerName: matchEvents.playerName,
@@ -442,6 +1041,27 @@ async function startServer() {
         )
         .orderBy(desc(sql`count(*)`), asc(matchEvents.playerName))
         .limit(5);
+
+      const homeScorerTeamIds = Array.from(new Set(seasonScorersRawRows.map((s) => s.teamId)));
+      const scorerClubPlayers =
+        homeScorerTeamIds.length > 0
+          ? await db.select().from(players).where(inArray(players.teamId, homeScorerTeamIds))
+          : [];
+      const seasonScorersRaw = seasonScorersRawRows.map((sc) => {
+        const matched = scorerClubPlayers.find(
+          (p) =>
+            (sc.playerId && p.id === sc.playerId) ||
+            (p.teamId === sc.teamId &&
+              (p.fullName.trim().toLowerCase() === sc.playerName.trim().toLowerCase() ||
+                (p.jerseyName || '').trim().toLowerCase() === sc.playerName.trim().toLowerCase()))
+        );
+        return {
+          ...sc,
+          playerId: sc.playerId ?? matched?.id ?? null,
+          playerName: matched?.fullName ?? sc.playerName,
+          playerPhotoUrl: matched?.photoUrl || '',
+        };
+      });
 
       const regTeams = await db
         .select({
@@ -481,18 +1101,29 @@ async function startServer() {
       const allSeasonFixtures = await db
         .select()
         .from(fixtures)
-        .where(eq(fixtures.seasonId, seasonId));
+        .where(eq(fixtures.seasonId, seasonId))
+        .orderBy(asc(fixtures.matchDate), asc(fixtures.id));
 
+      const stageInfo = detectCompetitionStage(season ?? null, allSeasonFixtures, groupTables);
+      const bracketRowsRaw = allSeasonFixtures.filter((f) =>
+        (KNOCKOUT_STAGE_ORDER as readonly string[]).includes(f.stage)
+      );
       const completedAll = allSeasonFixtures.filter((f) => f.status === 'full_time');
       const totalGoals = completedAll.reduce((acc, f) => acc + (f.homeScore ?? 0) + (f.awayScore ?? 0), 0);
       const upcomingCount = allSeasonFixtures.filter((f) => f.status === 'scheduled').length;
 
       res.json({
-        season,
+        season: season ? { ...season, ...stageInfo } : null,
+        currentStage: stageInfo.currentStage,
+        currentStageLabel: stageInfo.currentStageLabel,
         liveMatches: await enrichFixtures(liveRows),
         latestResults: await enrichFixtures(resultRows),
         upcomingFixtures: await enrichFixtures(upcomingRows),
+        bracketFixtures: await enrichFixtures(bracketRowsRaw),
         topStandings: standingsRows,
+        groupTables,
+        hasLiveTableAdjustments,
+        showMainLeagueTable,
         topScorers: seasonScorersRaw,
         featuredTeams: featuredTeams.length > 0 ? featuredTeams : regTeams,
         recentNews,
@@ -537,7 +1168,7 @@ async function startServer() {
         .select()
         .from(fixtures)
         .where(and(...conditions))
-        .orderBy(asc(fixtures.matchDate), asc(fixtures.kickoffTime), asc(fixtures.id));
+        .orderBy(desc(fixtures.matchDate), desc(fixtures.kickoffTime), desc(fixtures.id));
 
       res.json({ fixtures: await enrichFixtures(rows) });
     } catch (err) {
@@ -548,13 +1179,17 @@ async function startServer() {
 
   app.get('/api/public/results', async (req, res) => {
     try {
-      const seasonId = await resolveSeasonId(req.query.seasonId);
-      if (!seasonId) {
+      const requestedAll = String(req.query.seasonId || '').toLowerCase() === 'all';
+      const seasonId = requestedAll ? null : await resolveSeasonId(req.query.seasonId);
+      if (!requestedAll && !seasonId) {
         res.json({ results: [] });
         return;
       }
 
-      const conditions = [eq(fixtures.seasonId, seasonId), eq(fixtures.status, 'full_time')];
+      const conditions = [eq(fixtures.status, 'full_time')];
+      if (seasonId) {
+        conditions.push(eq(fixtures.seasonId, seasonId));
+      }
       if (req.query.matchweek && Number(req.query.matchweek) > 0) {
         conditions.push(eq(fixtures.matchweek, Number(req.query.matchweek)));
       }
@@ -597,36 +1232,83 @@ async function startServer() {
         .where(eq(matchResults.fixtureId, fixtureId))
         .limit(1);
 
-      const eventsRows = await db
+      const eventsRowsRaw = await db
         .select()
         .from(matchEvents)
         .where(eq(matchEvents.fixtureId, fixtureId))
         .orderBy(asc(matchEvents.minute), asc(matchEvents.id));
 
-      let motmPlayer = null;
+      const matchTeamIds = [fx.homeTeamId, fx.awayTeamId].filter(
+        (id): id is number => Boolean(id && id > 0)
+      );
+      const matchPlayersList =
+        matchTeamIds.length > 0
+          ? await db
+              .select({
+                id: players.id,
+                teamId: players.teamId,
+                fullName: players.fullName,
+                jerseyName: players.jerseyName,
+              })
+              .from(players)
+              .where(inArray(players.teamId, matchTeamIds))
+          : [];
+
+      const jerseyById = new Map<number, string>();
+      const jerseyByName = new Map<string, string>();
+      for (const mp of matchPlayersList) {
+        if (mp.jerseyName?.trim()) {
+          jerseyById.set(mp.id, mp.jerseyName.trim());
+          jerseyByName.set(`${mp.teamId}:${mp.fullName.trim().toLowerCase()}`, mp.jerseyName.trim());
+        }
+      }
+      const eventsRows = eventsRowsRaw.map((ev) => ({
+        ...ev,
+        playerJerseyName:
+          (ev.playerId ? jerseyById.get(ev.playerId) : undefined) ||
+          jerseyByName.get(`${ev.teamId}:${ev.playerName.trim().toLowerCase()}`) ||
+          '',
+        assistJerseyName:
+          (ev.assistPlayerId ? jerseyById.get(ev.assistPlayerId) : undefined) ||
+          jerseyByName.get(`${ev.teamId}:${ev.assistPlayerName.trim().toLowerCase()}`) ||
+          '',
+      }));
+
+      let motmPlayer: (typeof players.$inferSelect & { teamName?: string }) | null = null;
       if (resultRow?.motmPlayerId) {
         const [p] = await db
           .select()
           .from(players)
           .where(eq(players.id, resultRow.motmPlayerId))
           .limit(1);
-        motmPlayer = p ?? null;
+        if (p) {
+          const motmTeamName =
+            p.teamId === fx.homeTeamId
+              ? enriched.homeTeam?.name
+              : p.teamId === fx.awayTeamId
+                ? enriched.awayTeam?.name
+                : (await db.select({ name: teams.name }).from(teams).where(eq(teams.id, p.teamId)).limit(1))[0]?.name;
+          motmPlayer = { ...p, teamName: motmTeamName || '' };
+        }
       }
 
       // Previous head-to-head completed matches between these two teams
-      const h2hRows = await db
-        .select()
-        .from(fixtures)
-        .where(
-          and(
-            eq(fixtures.status, 'full_time'),
-            or(
-              and(eq(fixtures.homeTeamId, fx.homeTeamId), eq(fixtures.awayTeamId, fx.awayTeamId)),
-              and(eq(fixtures.homeTeamId, fx.awayTeamId), eq(fixtures.awayTeamId, fx.homeTeamId))
-            )
-          )
-        )
-        .orderBy(desc(fixtures.matchDate));
+      const h2hRows =
+        fx.homeTeamId && fx.awayTeamId
+          ? await db
+              .select()
+              .from(fixtures)
+              .where(
+                and(
+                  eq(fixtures.status, 'full_time'),
+                  or(
+                    and(eq(fixtures.homeTeamId, fx.homeTeamId), eq(fixtures.awayTeamId, fx.awayTeamId)),
+                    and(eq(fixtures.homeTeamId, fx.awayTeamId), eq(fixtures.awayTeamId, fx.homeTeamId))
+                  )
+                )
+              )
+              .orderBy(desc(fixtures.matchDate))
+          : [];
 
       const filteredH2h = h2hRows.filter((h) => h.id !== fx.id);
 
@@ -644,29 +1326,58 @@ async function startServer() {
         }
       };
 
-      const standingsRows = await db
-        .select({
-          position: seasonStandings.position,
-          teamId: seasonStandings.teamId,
-          played: seasonStandings.played,
-          won: seasonStandings.won,
-          drawn: seasonStandings.drawn,
-          lost: seasonStandings.lost,
-          goalsFor: seasonStandings.goalsFor,
-          goalsAgainst: seasonStandings.goalsAgainst,
-          goalDifference: seasonStandings.goalDifference,
-          points: seasonStandings.points,
-          form: seasonStandings.form,
-          teamName: teams.name,
-          shortName: teams.shortName,
-          badgeUrl: teams.badgeUrl,
-          primaryColor: teams.primaryColor,
-          secondaryColor: teams.secondaryColor,
-        })
-        .from(seasonStandings)
-        .innerJoin(teams, eq(seasonStandings.teamId, teams.id))
-        .where(eq(seasonStandings.seasonId, fx.seasonId))
-        .orderBy(asc(seasonStandings.position));
+      const { standings: standingsRows, hasLiveAdjustments: hasLiveTableAdjustments } =
+        await getEffectiveSeasonStandingsWithLive(db, fx.seasonId);
+
+      const storedStats = resultRow ? safeJsonParse<Record<string, number> | null>(resultRow.statsJson, null) : null;
+      const computedStats = showLiveOrFinal
+        ? deriveStatsFromEvents(eventsRows, fx.homeTeamId ?? 0, fx.awayTeamId ?? 0, storedStats)
+        : null;
+
+      type LineupPlayerShape = {
+        playerId?: number | null;
+        name: string;
+        jerseyName?: string;
+        shirtNumber: number | null;
+        position: string;
+        isCaptain?: boolean;
+      };
+      type LineupsShape = {
+        published?: boolean;
+        publishedAt?: string;
+        homeStarting?: LineupPlayerShape[];
+        homeSubs?: LineupPlayerShape[];
+        awayStarting?: LineupPlayerShape[];
+        awaySubs?: LineupPlayerShape[];
+        [k: string]: unknown;
+      };
+
+      const parsedLineups = resultRow ? safeJsonParse<LineupsShape | null>(resultRow.lineupsJson, null) : null;
+      const enrichLineupList = (list: LineupPlayerShape[] | undefined, teamId: number) =>
+        Array.isArray(list)
+          ? list.map((lp) => ({
+              ...lp,
+              jerseyName:
+                (lp.jerseyName || '').trim() ||
+                (lp.playerId ? jerseyById.get(lp.playerId) : undefined) ||
+                jerseyByName.get(`${teamId}:${(lp.name || '').trim().toLowerCase()}`) ||
+                '',
+            }))
+          : [];
+
+      const enrichedLineups =
+        parsedLineups &&
+        ((parsedLineups.homeStarting?.length ?? 0) > 0 || (parsedLineups.awayStarting?.length ?? 0) > 0)
+          ? {
+              ...parsedLineups,
+              homeStarting: enrichLineupList(parsedLineups.homeStarting, fx.homeTeamId ?? 0),
+              homeSubs: enrichLineupList(parsedLineups.homeSubs, fx.homeTeamId ?? 0),
+              awayStarting: enrichLineupList(parsedLineups.awayStarting, fx.awayTeamId ?? 0),
+              awaySubs: enrichLineupList(parsedLineups.awaySubs, fx.awayTeamId ?? 0),
+            }
+          : null;
+
+      const showPublishedLineups = Boolean(enrichedLineups && (showLiveOrFinal || enrichedLineups.published === true));
 
       res.json({
         match: enriched,
@@ -682,12 +1393,27 @@ async function startServer() {
               status: resultRow.status,
             }
           : null,
-        stats: showLiveOrFinal && resultRow ? safeJsonParse(resultRow.statsJson, null) : null,
-        lineups: showLiveOrFinal && resultRow ? safeJsonParse(resultRow.lineupsJson, null) : null,
-        commentary: showLiveOrFinal && resultRow ? safeJsonParse(resultRow.commentaryJson, []) : [],
+        stats: computedStats,
+        lineups: showPublishedLineups ? enrichedLineups : null,
+        commentary:
+          showLiveOrFinal && resultRow
+            ? sortCommentaryNewestFirst(
+                safeJsonParse<
+                  Array<{
+                    id: string;
+                    minute: number;
+                    displayMinute?: string;
+                    type: string;
+                    text: string;
+                  }>
+                >(resultRow.commentaryJson, []),
+                fx.halfDurationMinutes || 45
+              )
+            : [],
         motmPlayer: showLiveOrFinal ? motmPlayer : null,
         events: showLiveOrFinal ? eventsRows : [],
         standings: standingsRows,
+        hasLiveTableAdjustments,
         headToHead: await enrichFixtures(filteredH2h),
       });
     } catch (err) {
@@ -700,39 +1426,23 @@ async function startServer() {
     try {
       const seasonId = await resolveSeasonId(req.query.seasonId);
       if (!seasonId) {
-        res.json({ season: null, standings: [], topScorers: [] });
+        res.json({
+          season: null,
+          standings: [],
+          groupTables: [],
+          hasLiveAdjustments: false,
+          showMainLeagueTable: true,
+          topScorers: [],
+        });
         return;
       }
 
       const [season] = await db.select().from(seasons).where(eq(seasons.id, seasonId)).limit(1);
-      const standingsRows = await db
-        .select({
-          position: seasonStandings.position,
-          teamId: seasonStandings.teamId,
-          played: seasonStandings.played,
-          won: seasonStandings.won,
-          drawn: seasonStandings.drawn,
-          lost: seasonStandings.lost,
-          goalsFor: seasonStandings.goalsFor,
-          goalsAgainst: seasonStandings.goalsAgainst,
-          goalDifference: seasonStandings.goalDifference,
-          points: seasonStandings.points,
-          cleanSheets: seasonStandings.cleanSheets,
-          winStreak: seasonStandings.winStreak,
-          bestWinStreak: seasonStandings.bestWinStreak,
-          form: seasonStandings.form,
-          teamName: teams.name,
-          shortName: teams.shortName,
-          badgeUrl: teams.badgeUrl,
-          primaryColor: teams.primaryColor,
-          secondaryColor: teams.secondaryColor,
-        })
-        .from(seasonStandings)
-        .innerJoin(teams, eq(seasonStandings.teamId, teams.id))
-        .where(eq(seasonStandings.seasonId, seasonId))
-        .orderBy(asc(seasonStandings.position));
+      const { standings: standingsRows, hasLiveAdjustments, showMainLeagueTable } =
+        await getEffectiveSeasonStandingsWithLive(db, seasonId);
+      const groupTables = await getCompetitionGroupTables(db, seasonId);
 
-      const topScorers = await db
+      const topScorersRaw = await db
         .select({
           playerId: matchEvents.playerId,
           playerName: matchEvents.playerName,
@@ -765,7 +1475,49 @@ async function startServer() {
         .orderBy(desc(sql`count(*)`), asc(matchEvents.playerName))
         .limit(10);
 
-      res.json({ season, standings: standingsRows, topScorers });
+      const stScorerTeamIds = Array.from(new Set(topScorersRaw.map((s) => s.teamId)));
+      const stClubPlayers =
+        stScorerTeamIds.length > 0
+          ? await db.select().from(players).where(inArray(players.teamId, stScorerTeamIds))
+          : [];
+      const topScorers = topScorersRaw.map((sc) => {
+        const matched = stClubPlayers.find(
+          (p) =>
+            (sc.playerId && p.id === sc.playerId) ||
+            (p.teamId === sc.teamId &&
+              (p.fullName.trim().toLowerCase() === sc.playerName.trim().toLowerCase() ||
+                (p.jerseyName || '').trim().toLowerCase() === sc.playerName.trim().toLowerCase()))
+        );
+        return {
+          ...sc,
+          playerId: sc.playerId ?? matched?.id ?? null,
+          playerName: matched?.fullName ?? sc.playerName,
+          playerPhotoUrl: matched?.photoUrl || '',
+        };
+      });
+
+      const seasonFxAll = await db
+        .select()
+        .from(fixtures)
+        .where(eq(fixtures.seasonId, seasonId))
+        .orderBy(asc(fixtures.matchDate), asc(fixtures.id));
+      const stageInfo = detectCompetitionStage(season ?? null, seasonFxAll, groupTables);
+      const bracketRowsRaw = seasonFxAll.filter((f) =>
+        (KNOCKOUT_STAGE_ORDER as readonly string[]).includes(f.stage)
+      );
+      const bracketFixtures = await enrichFixtures(bracketRowsRaw);
+
+      res.json({
+        season: season ? { ...season, ...stageInfo } : null,
+        currentStage: stageInfo.currentStage,
+        currentStageLabel: stageInfo.currentStageLabel,
+        standings: standingsRows,
+        groupTables,
+        bracketFixtures,
+        hasLiveAdjustments,
+        showMainLeagueTable,
+        topScorers,
+      });
     } catch (err) {
       console.error('Standings API error:', err);
       res.status(500).json({ error: 'Failed to load league standings.' });
@@ -986,8 +1738,8 @@ async function startServer() {
         recentEvents: playerEvents.map((ev) => ({
           ...ev,
           teamName: teamMap.get(ev.teamId)?.name ?? '',
-          homeTeamName: teamMap.get(ev.homeTeamId)?.name ?? '',
-          awayTeamName: teamMap.get(ev.awayTeamId)?.name ?? '',
+          homeTeamName: ev.homeTeamId ? teamMap.get(ev.homeTeamId)?.name ?? '' : 'TBD',
+          awayTeamName: ev.awayTeamId ? teamMap.get(ev.awayTeamId)?.name ?? '' : 'TBD',
         })),
         awards: playerAwards.map((a) => ({
           ...a,
@@ -1043,7 +1795,7 @@ async function startServer() {
       const regTeamIds = regTeams.map((r) => r.teamId);
 
       // Season-specific scorers from matchEvents
-      const scorers = await db
+      const scorersRaw = await db
         .select({
           playerId: matchEvents.playerId,
           playerName: matchEvents.playerName,
@@ -1077,7 +1829,7 @@ async function startServer() {
         .limit(12);
 
       // Assists from matchEvents
-      const assists = await db
+      const assistsRaw = await db
         .select({
           playerId: matchEvents.assistPlayerId,
           playerName: matchEvents.assistPlayerName,
@@ -1116,6 +1868,7 @@ async function startServer() {
               .select({
                 playerId: players.id,
                 playerName: players.fullName,
+                playerPhotoUrl: players.photoUrl,
                 teamId: players.teamId,
                 teamName: teams.name,
                 badgeUrl: teams.badgeUrl,
@@ -1134,6 +1887,7 @@ async function startServer() {
         .select({
           playerId: players.id,
           playerName: players.fullName,
+          playerPhotoUrl: players.photoUrl,
           teamId: players.teamId,
           teamName: teams.name,
           badgeUrl: teams.badgeUrl,
@@ -1155,6 +1909,7 @@ async function startServer() {
         .groupBy(
           players.id,
           players.fullName,
+          players.photoUrl,
           players.teamId,
           teams.name,
           teams.badgeUrl,
@@ -1163,6 +1918,36 @@ async function startServer() {
         )
         .orderBy(desc(sql`count(*)`))
         .limit(10);
+
+      const statTeamIds = Array.from(
+        new Set([...regTeamIds, ...scorersRaw.map((s) => s.teamId), ...assistsRaw.map((a) => a.teamId)])
+      );
+      const statClubPlayers =
+        statTeamIds.length > 0
+          ? await db.select().from(players).where(inArray(players.teamId, statTeamIds))
+          : [];
+      const resolveStatPlayerMeta = <
+        T extends { playerId: number | null; playerName: string; teamId: number }
+      >(
+        row: T
+      ) => {
+        const matched = statClubPlayers.find(
+          (p) =>
+            (row.playerId && p.id === row.playerId) ||
+            (p.teamId === row.teamId &&
+              (p.fullName.trim().toLowerCase() === row.playerName.trim().toLowerCase() ||
+                (p.jerseyName || '').trim().toLowerCase() === row.playerName.trim().toLowerCase()))
+        );
+        return {
+          ...row,
+          playerId: row.playerId ?? matched?.id ?? null,
+          playerName: matched?.fullName ?? row.playerName,
+          playerPhotoUrl: matched?.photoUrl || '',
+        };
+      };
+
+      const scorers = scorersRaw.map(resolveStatPlayerMeta);
+      const assists = assistsRaw.map(resolveStatPlayerMeta);
 
       res.json({
         season,
@@ -1210,10 +1995,8 @@ async function startServer() {
 
   app.get('/api/public/seasons', async (_req, res) => {
     try {
-      const allSeasons = await db
-        .select()
-        .from(seasons)
-        .orderBy(desc(seasons.startDate), desc(seasons.id));
+      const rawSeasons = await db.select().from(seasons);
+      const allSeasons = sortSeasonsByPriority(rawSeasons);
       const allTeams = await db.select().from(teams);
       const teamMap = new Map(allTeams.map((t) => [t.id, t]));
       const allAwards = await db.select().from(awards);
@@ -1224,41 +2007,46 @@ async function startServer() {
         .from(seasonStandings)
         .orderBy(asc(seasonStandings.position));
 
-      const enrichedSeasons = allSeasons.map((s) => {
-        const sRegs = allRegs.filter((r) => r.seasonId === s.id);
-        const sFixtures = allFixtures.filter((f) => f.seasonId === s.id);
-        const sStandings = allStandings
-          .filter((st) => st.seasonId === s.id)
-          .slice(0, 4)
-          .map((st) => ({
-            ...st,
-            teamName: teamMap.get(st.teamId)?.name ?? '',
-            shortName: teamMap.get(st.teamId)?.shortName ?? '',
-            primaryColor: teamMap.get(st.teamId)?.primaryColor ?? '#1D6FF2',
-            secondaryColor: teamMap.get(st.teamId)?.secondaryColor ?? '#F5C518',
-            badgeUrl: teamMap.get(st.teamId)?.badgeUrl ?? '',
-          }));
-        const sAwards = allAwards.filter((a) => a.seasonId === s.id);
-        const champ = s.championTeamId ? teamMap.get(s.championTeamId) : null;
-        return {
-          ...s,
-          championTeam: champ
-            ? {
-                id: champ.id,
-                name: champ.name,
-                shortName: champ.shortName,
-                badgeUrl: champ.badgeUrl,
-                primaryColor: champ.primaryColor,
-                secondaryColor: champ.secondaryColor,
-              }
-            : null,
-          teamCount: sRegs.length,
-          totalMatches: sFixtures.length,
-          completedMatches: sFixtures.filter((f) => f.status === 'full_time').length,
-          topStandings: sStandings,
-          awards: sAwards,
-        };
-      });
+      const enrichedSeasons = await Promise.all(
+        allSeasons.map(async (s) => {
+          const sRegs = allRegs.filter((r) => r.seasonId === s.id);
+          const sFixtures = allFixtures.filter((f) => f.seasonId === s.id);
+          const groupTables = await getCompetitionGroupTables(db, s.id);
+          const stageInfo = detectCompetitionStage(s, sFixtures, groupTables);
+          const sStandings = allStandings
+            .filter((st) => st.seasonId === s.id)
+            .slice(0, 4)
+            .map((st) => ({
+              ...st,
+              teamName: teamMap.get(st.teamId)?.name ?? '',
+              shortName: teamMap.get(st.teamId)?.shortName ?? '',
+              primaryColor: teamMap.get(st.teamId)?.primaryColor ?? '#1D6FF2',
+              secondaryColor: teamMap.get(st.teamId)?.secondaryColor ?? '#F5C518',
+              badgeUrl: teamMap.get(st.teamId)?.badgeUrl ?? '',
+            }));
+          const sAwards = allAwards.filter((a) => a.seasonId === s.id);
+          const champ = s.championTeamId ? teamMap.get(s.championTeamId) : null;
+          return {
+            ...s,
+            ...stageInfo,
+            championTeam: champ
+              ? {
+                  id: champ.id,
+                  name: champ.name,
+                  shortName: champ.shortName,
+                  badgeUrl: champ.badgeUrl,
+                  primaryColor: champ.primaryColor,
+                  secondaryColor: champ.secondaryColor,
+                }
+              : null,
+            teamCount: sRegs.length,
+            totalMatches: sFixtures.length,
+            completedMatches: sFixtures.filter((f) => f.status === 'full_time').length,
+            topStandings: sStandings,
+            awards: sAwards,
+          };
+        })
+      );
 
       res.json({ seasons: enrichedSeasons });
     } catch (err) {
@@ -1328,8 +2116,361 @@ async function startServer() {
   });
 
   // =========================================================================
-  // AUTHENTICATION & BOOTSTRAP
+  // AUTHENTICATION, CAPTCHA, CO-ADMIN INVITE FLOW & BOOTSTRAP
   // =========================================================================
+  const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+  app.get('/api/auth/captcha', (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(createCaptchaChallenge());
+    } catch (err) {
+      console.error('Captcha generation error:', err);
+      res.status(500).json({ error: 'Failed to generate security challenge.' });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    try {
+      const { email, password, captchaToken, captchaAnswer } = req.body ?? {};
+      const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+      const rawPassword = typeof password === 'string' ? password : '';
+
+      const ipKey = `${req.ip}:${normalizedEmail}`;
+      const now = Date.now();
+      const rateRec = loginAttempts.get(ipKey);
+      if (rateRec && rateRec.resetAt > now && rateRec.count >= 10) {
+        res.status(429).json({ error: 'Too many login attempts. Please wait 15 minutes and try again.' });
+        return;
+      }
+
+      const captcha = verifyCaptchaChallenge(captchaToken, captchaAnswer);
+      if (!captcha.ok) {
+        res.status(400).json({ error: captcha.error });
+        return;
+      }
+
+      if (!normalizedEmail || !rawPassword) {
+        res.status(400).json({ error: 'Email address and password are required.' });
+        return;
+      }
+
+      const [account] = await db
+        .select({
+          id: users.id,
+          uid: users.uid,
+          email: users.email,
+          displayName: users.displayName,
+          photoUrl: users.photoUrl,
+          roleName: userRoles.name,
+          managedTeamId: users.managedTeamId,
+          isActive: users.isActive,
+          passwordHash: users.passwordHash,
+          passwordSalt: users.passwordSalt,
+        })
+        .from(users)
+        .innerJoin(userRoles, eq(users.roleId, userRoles.id))
+        .where(sql`lower(${users.email}) = ${normalizedEmail}`)
+        .limit(1);
+
+      const validPass = account && verifyPassword(rawPassword, account.passwordHash, account.passwordSalt);
+      if (!account || !validPass) {
+        const nextCount = rateRec && rateRec.resetAt > now ? rateRec.count + 1 : 1;
+        loginAttempts.set(ipKey, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
+        res.status(401).json({ error: 'Invalid administrator email or password.' });
+        return;
+      }
+
+      if (!account.isActive) {
+        res.status(403).json({ error: 'Account has been deactivated by a Super Admin.' });
+        return;
+      }
+
+      if (account.roleName === 'VIEWER') {
+        res.status(403).json({ error: 'This account does not have administrator privileges.' });
+        return;
+      }
+
+      loginAttempts.delete(ipKey);
+      const { rawToken, expiresAt } = await createAdminSession(account.id);
+      setAdminSessionCookie(req, res, rawToken, expiresAt);
+
+      res.json({
+        sessionToken: rawToken,
+        user: {
+          id: account.id,
+          uid: account.uid,
+          email: account.email,
+          displayName: account.displayName,
+          photoUrl: account.photoUrl,
+          roleName: account.roleName as RoleName,
+          managedTeamId: account.managedTeamId,
+          isActive: account.isActive,
+        },
+      });
+    } catch (err) {
+      console.error('Admin password login error:', err);
+      res.status(500).json({ error: 'Authentication failed. Please try again.' });
+    }
+  });
+
+  app.post('/api/auth/verify-invite', async (req, res) => {
+    try {
+      const { email, code, captchaToken, captchaAnswer } = req.body ?? {};
+      const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+      const cleanCode = typeof code === 'string' ? code.trim() : '';
+
+      const captcha = verifyCaptchaChallenge(captchaToken, captchaAnswer);
+      if (!captcha.ok) {
+        res.status(400).json({ error: captcha.error });
+        return;
+      }
+
+      if (!normalizedEmail || !/^\d{6}$/.test(cleanCode)) {
+        res.status(400).json({ error: 'Valid invited email and 6-digit verification code are required.' });
+        return;
+      }
+
+      const [invite] = await db
+        .select()
+        .from(adminInvitations)
+        .where(
+          and(
+            sql`lower(${adminInvitations.email}) = ${normalizedEmail}`,
+            inArray(adminInvitations.status, ['pending', 'verified'])
+          )
+        )
+        .orderBy(desc(adminInvitations.id))
+        .limit(1);
+
+      if (!invite) {
+        res.status(404).json({ error: 'No active invitation was found for this email address.' });
+        return;
+      }
+
+      if (invite.expiresAt < new Date()) {
+        await db.update(adminInvitations).set({ status: 'revoked' }).where(eq(adminInvitations.id, invite.id));
+        res.status(410).json({ error: 'Verification code has expired. Request a new invitation from the Super Admin.' });
+        return;
+      }
+
+      if (invite.attempts >= 5) {
+        await db.update(adminInvitations).set({ status: 'revoked' }).where(eq(adminInvitations.id, invite.id));
+        res.status(429).json({ error: 'Maximum verification attempts exceeded. Request a fresh invitation.' });
+        return;
+      }
+
+      const codeValid = verifyPassword(cleanCode, invite.codeHash, invite.codeSalt);
+      if (!codeValid) {
+        const nextAttempts = invite.attempts + 1;
+        await db
+          .update(adminInvitations)
+          .set({
+            attempts: nextAttempts,
+            status: nextAttempts >= 5 ? 'revoked' : invite.status,
+          })
+          .where(eq(adminInvitations.id, invite.id));
+        res.status(401).json({
+          error:
+            nextAttempts >= 5
+              ? 'Too many incorrect code attempts. Invitation locked.'
+              : `Incorrect 6-digit verification code (${5 - nextAttempts} attempts left).`,
+        });
+        return;
+      }
+
+      await db.update(adminInvitations).set({ status: 'verified' }).where(eq(adminInvitations.id, invite.id));
+
+      res.json({
+        verified: true,
+        email: invite.email,
+        displayName: invite.displayName,
+        roleName: invite.roleName,
+      });
+    } catch (err) {
+      console.error('Verify invite error:', err);
+      res.status(500).json({ error: 'Failed to verify invitation code.' });
+    }
+  });
+
+  app.post('/api/auth/accept-invite', async (req, res) => {
+    try {
+      const { email, code, password, displayName, captchaToken, captchaAnswer } = req.body ?? {};
+      const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+      const cleanCode = typeof code === 'string' ? code.trim() : '';
+      const rawPassword = typeof password === 'string' ? password : '';
+
+      const captcha = verifyCaptchaChallenge(captchaToken, captchaAnswer);
+      if (!captcha.ok) {
+        res.status(400).json({ error: captcha.error });
+        return;
+      }
+
+      if (!normalizedEmail || !/^\d{6}$/.test(cleanCode)) {
+        res.status(400).json({ error: 'Invited email and 6-digit verification code are required.' });
+        return;
+      }
+      if (rawPassword.length < 8) {
+        res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+        return;
+      }
+
+      const [invite] = await db
+        .select()
+        .from(adminInvitations)
+        .where(
+          and(
+            sql`lower(${adminInvitations.email}) = ${normalizedEmail}`,
+            inArray(adminInvitations.status, ['pending', 'verified'])
+          )
+        )
+        .orderBy(desc(adminInvitations.id))
+        .limit(1);
+
+      if (!invite) {
+        res.status(404).json({ error: 'No active invitation was found for this email address.' });
+        return;
+      }
+      if (invite.expiresAt < new Date()) {
+        await db.update(adminInvitations).set({ status: 'revoked' }).where(eq(adminInvitations.id, invite.id));
+        res.status(410).json({ error: 'Invitation has expired. Request a new invitation from the Super Admin.' });
+        return;
+      }
+      if (invite.attempts >= 5) {
+        await db.update(adminInvitations).set({ status: 'revoked' }).where(eq(adminInvitations.id, invite.id));
+        res.status(429).json({ error: 'Maximum verification attempts exceeded. Request a new invitation.' });
+        return;
+      }
+
+      const codeValid = verifyPassword(cleanCode, invite.codeHash, invite.codeSalt);
+      if (!codeValid) {
+        const nextAttempts = invite.attempts + 1;
+        await db
+          .update(adminInvitations)
+          .set({
+            attempts: nextAttempts,
+            status: nextAttempts >= 5 ? 'revoked' : invite.status,
+          })
+          .where(eq(adminInvitations.id, invite.id));
+        res.status(401).json({ error: 'Invalid 6-digit verification code.' });
+        return;
+      }
+
+      await ensureRolesExist();
+      const [roleRow] = await db
+        .select()
+        .from(userRoles)
+        .where(eq(userRoles.name, invite.roleName))
+        .limit(1);
+      if (!roleRow) {
+        res.status(400).json({ error: 'Invited role does not exist.' });
+        return;
+      }
+
+      const { hash, salt } = hashPassword(rawPassword);
+      const finalName =
+        typeof displayName === 'string' && displayName.trim().length >= 2
+          ? displayName.trim().slice(0, 80)
+          : invite.displayName || normalizedEmail.split('@')[0];
+
+      const acceptedUser = await db.transaction(async (tx) => {
+        const [existingUser] = await tx
+          .select()
+          .from(users)
+          .where(sql`lower(${users.email}) = ${normalizedEmail}`)
+          .limit(1);
+
+        let userRow: typeof users.$inferSelect;
+        if (existingUser) {
+          const [updated] = await tx
+            .update(users)
+            .set({
+              displayName: finalName,
+              roleId: roleRow.id,
+              managedTeamId: invite.managedTeamId ?? existingUser.managedTeamId,
+              passwordHash: hash,
+              passwordSalt: salt,
+              isActive: true,
+              updatedAt: new Date(),
+            })
+            .where(eq(users.id, existingUser.id))
+            .returning();
+          userRow = updated;
+        } else {
+          const [inserted] = await tx
+            .insert(users)
+            .values({
+              uid: `local-admin:${crypto.randomUUID()}`,
+              email: normalizedEmail,
+              displayName: finalName,
+              roleId: roleRow.id,
+              managedTeamId: invite.managedTeamId ?? null,
+              passwordHash: hash,
+              passwordSalt: salt,
+              isActive: true,
+            })
+            .returning();
+          userRow = inserted;
+        }
+
+        await tx
+          .update(adminInvitations)
+          .set({ status: 'accepted', acceptedAt: new Date() })
+          .where(eq(adminInvitations.id, invite.id));
+
+        await tx.insert(adminActivityLogs).values({
+          userId: userRow.id,
+          actorEmail: normalizedEmail,
+          actorRole: invite.roleName,
+          action: 'ACCEPT_ADMIN_INVITE',
+          entityType: 'user',
+          entityId: String(userRow.id),
+          summary: `${normalizedEmail} verified co-admin invite code and activated ${invite.roleName} credentials.`,
+        });
+
+        return userRow;
+      });
+
+      const { rawToken, expiresAt } = await createAdminSession(acceptedUser.id);
+      setAdminSessionCookie(req, res, rawToken, expiresAt);
+
+      res.json({
+        sessionToken: rawToken,
+        user: {
+          id: acceptedUser.id,
+          uid: acceptedUser.uid,
+          email: acceptedUser.email,
+          displayName: acceptedUser.displayName,
+          photoUrl: acceptedUser.photoUrl,
+          roleName: invite.roleName as RoleName,
+          managedTeamId: acceptedUser.managedTeamId,
+          isActive: acceptedUser.isActive,
+        },
+      });
+    } catch (err) {
+      console.error('Accept invite error:', err);
+      res.status(500).json({ error: 'Failed to activate co-admin account.' });
+    }
+  });
+
+  app.post('/api/auth/logout', async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      const bearerToken =
+        authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+      const cookieToken = parseCookieToken(req, ADMIN_SESSION_COOKIE);
+      for (const tok of [bearerToken, cookieToken].filter(Boolean)) {
+        await db.delete(adminSessions).where(eq(adminSessions.tokenHash, hashSecretToken(tok)));
+      }
+      clearAdminSessionCookie(req, res);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Logout error:', err);
+      clearAdminSessionCookie(req, res);
+      res.json({ ok: true });
+    }
+  });
+
   app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
     try {
       const anySuperAdmin = await hasAnySuperAdmin();
@@ -1412,7 +2553,7 @@ async function startServer() {
           ? await db.select().from(seasons).where(eq(seasons.id, seasonId)).limit(1)
           : [];
 
-        const allSeasons = await db.select().from(seasons).orderBy(desc(seasons.startDate));
+        const allSeasons = sortSeasonsByPriority(await db.select().from(seasons));
         const allTeams = await db.select().from(teams).orderBy(asc(teams.name));
         const allVenues = await db.select().from(venues).orderBy(asc(venues.name));
 
@@ -1866,6 +3007,7 @@ async function startServer() {
         const {
           teamId,
           fullName,
+          jerseyName,
           photoUrl,
           shirtNumber,
           position,
@@ -1889,15 +3031,17 @@ async function startServer() {
         }
 
         const cleanPhoto = sanitizeImageInput(photoUrl);
+        const normalizedPos = normalizePlayerPosition(typeof position === 'string' ? position : 'Central Midfielder');
 
         const [player] = await db
           .insert(players)
           .values({
             teamId: tid,
             fullName: fullName.trim(),
+            jerseyName: typeof jerseyName === 'string' ? jerseyName.trim().slice(0, 40) : '',
             photoUrl: cleanPhoto,
             shirtNumber: Number(shirtNumber) > 0 ? Number(shirtNumber) : null,
-            position: ['GK', 'DEF', 'MID', 'FWD'].includes(String(position)) ? String(position) : 'MID',
+            position: normalizedPos,
             nationality: typeof nationality === 'string' && nationality.trim() ? nationality.trim() : 'Uganda',
             biography: typeof biography === 'string' ? biography.trim().slice(0, 1500) : '',
             awardsSummary: typeof awardsSummary === 'string' ? awardsSummary.trim().slice(0, 500) : '',
@@ -1913,7 +3057,7 @@ async function startServer() {
           action: 'REGISTER_PLAYER',
           entityType: 'player',
           entityId: String(player.id),
-          summary: `Registered player ${player.fullName} (#${player.shirtNumber ?? '-'}) to team #${tid}.`,
+          summary: `Registered player ${player.fullName} (#${player.shirtNumber ?? '-'}, ${normalizedPos}) to team #${tid}.`,
         });
 
         broadcastSyncEvent('sync', { scope: 'players', action: 'player_added', teamId: tid, playerId: player.id });
@@ -1953,6 +3097,10 @@ async function startServer() {
               typeof body.fullName === 'string' && body.fullName.trim().length >= 2
                 ? body.fullName.trim()
                 : existing.fullName,
+            jerseyName:
+              typeof body.jerseyName === 'string'
+                ? body.jerseyName.trim().slice(0, 40)
+                : existing.jerseyName,
             photoUrl: cleanPhoto,
             shirtNumber:
               body.shirtNumber !== undefined
@@ -1961,8 +3109,8 @@ async function startServer() {
                   : null
                 : existing.shirtNumber,
             position:
-              typeof body.position === 'string' && ['GK', 'DEF', 'MID', 'FWD'].includes(body.position)
-                ? body.position
+              typeof body.position === 'string' && body.position.trim()
+                ? normalizePlayerPosition(body.position)
                 : existing.position,
             nationality:
               typeof body.nationality === 'string' && body.nationality.trim()
@@ -1988,7 +3136,7 @@ async function startServer() {
           action: 'UPDATE_PLAYER',
           entityType: 'player',
           entityId: String(playerId),
-          summary: `Updated player profile for ${updated.fullName}.`,
+          summary: `Updated player profile for ${updated.fullName} (${updated.position}).`,
         });
 
         broadcastSyncEvent('sync', { scope: 'players', action: 'player_updated', playerId });
@@ -2729,7 +3877,34 @@ async function startServer() {
         const enriched = await enrichFixtures(rows);
         const resultRows = await db.select().from(matchResults);
         const resultMap = new Map(resultRows.map((r) => [r.fixtureId, r]));
-        const eventRows = await db.select().from(matchEvents).orderBy(asc(matchEvents.minute));
+        const eventRowsRaw = await db.select().from(matchEvents).orderBy(asc(matchEvents.minute), asc(matchEvents.id));
+        const allPlayerRows = await db
+          .select({
+            id: players.id,
+            teamId: players.teamId,
+            fullName: players.fullName,
+            jerseyName: players.jerseyName,
+          })
+          .from(players);
+        const jById = new Map<number, string>();
+        const jByName = new Map<string, string>();
+        for (const p of allPlayerRows) {
+          if (p.jerseyName?.trim()) {
+            jById.set(p.id, p.jerseyName.trim());
+            jByName.set(`${p.teamId}:${p.fullName.trim().toLowerCase()}`, p.jerseyName.trim());
+          }
+        }
+        const eventRows = eventRowsRaw.map((ev) => ({
+          ...ev,
+          playerJerseyName:
+            (ev.playerId ? jById.get(ev.playerId) : undefined) ||
+            jByName.get(`${ev.teamId}:${ev.playerName.trim().toLowerCase()}`) ||
+            '',
+          assistJerseyName:
+            (ev.assistPlayerId ? jById.get(ev.assistPlayerId) : undefined) ||
+            jByName.get(`${ev.teamId}:${ev.assistPlayerName.trim().toLowerCase()}`) ||
+            '',
+        }));
 
         res.json({
           fixtures: enriched.map((fx) => ({
@@ -2755,6 +3930,9 @@ async function startServer() {
         const {
           seasonId,
           matchweek,
+          stage,
+          groupName,
+          halfDurationMinutes,
           homeTeamId,
           awayTeamId,
           venueId,
@@ -2768,25 +3946,37 @@ async function startServer() {
         const sId = await resolveSeasonId(seasonId);
         const hId = Number(homeTeamId);
         const aId = Number(awayTeamId);
-        const mw = Number(matchweek) || 1;
+        const allowedStages = FIXTURE_STAGES.map((s) => s.value as string);
+        const fxStage =
+          typeof stage === 'string' && allowedStages.includes(stage.trim())
+            ? stage.trim()
+            : 'matchday';
+        const mw = stageUsesMatchdayNumber(fxStage) ? Math.max(1, Number(matchweek) || 1) : 0;
+        const cleanGroupName = fxStage === 'group_stage' && typeof groupName === 'string' ? groupName.trim().slice(0, 60) : '';
 
         if (!sId || !hId || !aId || !matchDate || !kickoffTime) {
           res.status(400).json({ error: 'Season, home team, away team, date, and kickoff time are required.' });
           return;
         }
+        const [seasonRow] = await db.select().from(seasons).where(eq(seasons.id, sId)).limit(1);
+        const parsedHalfDur =
+          halfDurationMinutes !== undefined && halfDurationMinutes !== '' && halfDurationMinutes !== null
+            ? Math.max(5, Math.min(60, Math.round(Number(halfDurationMinutes) || 45)))
+            : Math.max(5, Math.min(60, seasonRow?.defaultHalfMinutes || 45));
         if (hId === aId) {
           res.status(400).json({ error: 'A team cannot be scheduled against itself.' });
           return;
         }
 
-        // Duplicate fixture check within same season & matchweek
-        const samePairSameMw = await db
+        // Duplicate fixture check within same season & stage/matchweek
+        const samePairSameRound = await db
           .select()
           .from(fixtures)
           .where(
             and(
               eq(fixtures.seasonId, sId),
-              eq(fixtures.matchweek, mw),
+              mw > 0 ? eq(fixtures.matchweek, mw) : eq(fixtures.stage, fxStage),
+              ...(mw === 0 ? [eq(fixtures.matchDate, String(matchDate))] : []),
               or(
                 and(eq(fixtures.homeTeamId, hId), eq(fixtures.awayTeamId, aId)),
                 and(eq(fixtures.homeTeamId, aId), eq(fixtures.awayTeamId, hId))
@@ -2794,10 +3984,10 @@ async function startServer() {
             )
           );
 
-        if (samePairSameMw.length > 0 && !ignoreConflictWarning) {
+        if (samePairSameRound.length > 0 && !ignoreConflictWarning) {
           res.status(409).json({
             code: 'DUPLICATE_FIXTURE',
-            error: `Duplicate warning: These teams already have a fixture in Matchweek ${mw}.`,
+            error: `Duplicate warning: These teams already have a fixture in ${formatStageLabel(fxStage, mw)}.`,
           });
           return;
         }
@@ -2853,6 +4043,9 @@ async function startServer() {
             .values({
               seasonId: sId,
               matchweek: mw,
+              stage: fxStage,
+              groupName: cleanGroupName,
+              halfDurationMinutes: parsedHalfDur,
               homeTeamId: hId,
               awayTeamId: aId,
               venueId: vId,
@@ -2871,7 +4064,7 @@ async function startServer() {
             action: 'CREATE_FIXTURE',
             entityType: 'fixture',
             entityId: String(fx.id),
-            summary: `Scheduled ${homeTeam?.name ?? hId} vs ${awayTeam?.name ?? aId} (MW ${mw}, ${matchDate} ${kickoffTime}).`,
+            summary: `Scheduled ${homeTeam?.name ?? hId} vs ${awayTeam?.name ?? aId} (${formatStageLabel(fxStage, mw)}, ${matchDate} ${kickoffTime}).`,
           });
 
           const n = await dispatchNotification(tx, {
@@ -2924,7 +4117,7 @@ async function startServer() {
             ? body.status
             : existing.status;
 
-        const allTeams = await db.select().from(teams).where(inArray(teams.id, [nextHome, nextAway]));
+        const allTeams = await db.select().from(teams).where(inArray(teams.id, [nextHome ?? 0, nextAway ?? 0]));
         const homeTeam = allTeams.find((t) => t.id === nextHome);
         const awayTeam = allTeams.find((t) => t.id === nextAway);
 
@@ -2942,35 +4135,73 @@ async function startServer() {
             ? Math.max(0, Math.min(130, Number(body.liveMinute) || 0))
             : null;
 
-        const currentComputedMinute = computeLiveMinute(existing);
-        const nextBaseMinute =
-          nextStatus === 'live'
-            ? explicitMinute ?? currentComputedMinute ?? 1
-            : explicitMinute ?? existing.liveMinute;
+        const allowedStages = FIXTURE_STAGES.map((s) => s.value as string);
+        const nextStage =
+          typeof body.stage === 'string' && allowedStages.includes(body.stage.trim())
+            ? body.stage.trim()
+            : existing.stage || 'matchday';
 
+        const currentComputedMinute = computeLiveMinute(existing);
         const shouldRunClock =
           nextStatus === 'live' &&
           nextLivePeriod !== 'Half Time' &&
           nextLivePeriod !== 'Full Time' &&
           body.clockRunning !== false;
 
-        const nextClockStartedAt =
-          nextStatus !== 'live'
-            ? null
-            : shouldRunClock
-              ? existing.status !== 'live' ||
-                explicitMinute !== null ||
-                body.clockRunning === true ||
-                !existing.liveClockStartedAt
-                ? new Date()
-                : existing.liveClockStartedAt
-              : null;
+        let nextLiveMinuteVal: number | null;
+        let nextBaseMinute: number | null;
+        let nextClockStartedAt: Date | null;
+
+        if (nextStatus !== 'live') {
+          nextLiveMinuteVal = explicitMinute ?? existing.liveMinute;
+          nextBaseMinute = nextLiveMinuteVal;
+          nextClockStartedAt = null;
+        } else if (explicitMinute !== null) {
+          nextLiveMinuteVal = explicitMinute;
+          nextBaseMinute = explicitMinute;
+          nextClockStartedAt = shouldRunClock ? new Date() : null;
+        } else if (shouldRunClock) {
+          if (existing.status === 'live' && existing.liveClockStartedAt && body.clockRunning !== true) {
+            nextLiveMinuteVal = currentComputedMinute ?? existing.liveMinute ?? 1;
+            nextBaseMinute = existing.liveBaseMinute ?? existing.liveMinute ?? 1;
+            nextClockStartedAt = existing.liveClockStartedAt;
+          } else {
+            nextLiveMinuteVal = currentComputedMinute ?? 1;
+            nextBaseMinute = nextLiveMinuteVal;
+            nextClockStartedAt = new Date();
+          }
+        } else {
+          nextLiveMinuteVal = currentComputedMinute ?? existing.liveMinute ?? 1;
+          nextBaseMinute = nextLiveMinuteVal;
+          nextClockStartedAt = null;
+        }
+
+        const nextMatchweek = stageUsesMatchdayNumber(nextStage)
+          ? Number(body.matchweek) > 0
+            ? Number(body.matchweek)
+            : Math.max(1, existing.matchweek || 1)
+          : 0;
+
+        const nextGroupName =
+          nextStage !== 'group_stage'
+            ? ''
+            : typeof body.groupName === 'string'
+              ? body.groupName.trim().slice(0, 60)
+              : existing.groupName;
+
+        const nextHalfDur =
+          body.halfDurationMinutes !== undefined && body.halfDurationMinutes !== '' && body.halfDurationMinutes !== null
+            ? Math.max(5, Math.min(60, Math.round(Number(body.halfDurationMinutes) || 45)))
+            : existing.halfDurationMinutes ?? 45;
 
         const { updated, notif } = await db.transaction(async (tx) => {
           const [row] = await tx
             .update(fixtures)
             .set({
-              matchweek: body.matchweek ? Number(body.matchweek) : existing.matchweek,
+              matchweek: nextMatchweek,
+              stage: nextStage,
+              groupName: nextGroupName,
+              halfDurationMinutes: nextHalfDur,
               homeTeamId: nextHome,
               awayTeamId: nextAway,
               venueId:
@@ -2983,10 +4214,18 @@ async function startServer() {
               kickoffTime:
                 typeof body.kickoffTime === 'string' && body.kickoffTime ? body.kickoffTime : existing.kickoffTime,
               status: nextStatus,
-              liveMinute: nextBaseMinute,
+              liveMinute: nextLiveMinuteVal,
               liveBaseMinute: nextBaseMinute,
               liveClockStartedAt: nextClockStartedAt,
               livePeriod: nextLivePeriod,
+              addedTimeFirstHalf:
+                body.addedTimeFirstHalf !== undefined
+                  ? Math.max(0, Math.min(30, Number(body.addedTimeFirstHalf) || 0))
+                  : existing.addedTimeFirstHalf,
+              addedTimeSecondHalf:
+                body.addedTimeSecondHalf !== undefined
+                  ? Math.max(0, Math.min(30, Number(body.addedTimeSecondHalf) || 0))
+                  : existing.addedTimeSecondHalf,
               homeScore:
                 body.homeScore !== undefined
                   ? body.homeScore === null
@@ -3111,6 +4350,7 @@ async function startServer() {
         const regs = await db
           .select({
             teamId: teamRegistrations.teamId,
+            groupName: teamRegistrations.groupName,
             homeVenueId: teams.homeVenueId,
           })
           .from(teamRegistrations)
@@ -3124,77 +4364,109 @@ async function startServer() {
 
         const existingFixtures = await db.select().from(fixtures).where(eq(fixtures.seasonId, sId));
         const existingPairKeys = new Set(
-          existingFixtures.map((f) => `${f.homeTeamId}-${f.awayTeamId}`)
+          existingFixtures.map((f) => `${f.stage}:${f.groupName || ''}:${f.homeTeamId}-${f.awayTeamId}`)
         );
-
-        // Circle Method round-robin generator
-        const teamList: Array<{ teamId: number; homeVenueId: number | null } | null> = [...regs];
-        if (teamList.length % 2 !== 0) teamList.push(null);
-        const n = teamList.length;
-        const numRounds = n - 1;
-        const firstLegRounds: Array<Array<{ home: number; away: number; venueId: number | null }>> = [];
-
-        const rotating = teamList.slice(1);
-        const fixed = teamList[0];
-
-        for (let r = 0; r < numRounds; r++) {
-          const roundPairs: Array<{ home: number; away: number; venueId: number | null }> = [];
-          const current = [fixed, ...rotating];
-          for (let i = 0; i < n / 2; i++) {
-            const t1 = current[i];
-            const t2 = current[n - 1 - i];
-            if (t1 && t2) {
-              if (r % 2 === 0) {
-                roundPairs.push({ home: t1.teamId, away: t2.teamId, venueId: t1.homeVenueId });
-              } else {
-                roundPairs.push({ home: t2.teamId, away: t1.teamId, venueId: t2.homeVenueId });
-              }
-            }
-          }
-          firstLegRounds.push(roundPairs);
-          rotating.unshift(rotating.pop()!);
-        }
-
-        const allRounds = [...firstLegRounds];
-        if (season.competitionFormat === 'round_robin_double') {
-          for (const round of firstLegRounds) {
-            allRounds.push(
-              round.map((p) => {
-                const awayReg = regs.find((r) => r.teamId === p.away);
-                return { home: p.away, away: p.home, venueId: awayReg?.homeVenueId ?? null };
-              })
-            );
-          }
-        }
-
         const baseDate = new Date((typeof startDate === 'string' && startDate) || season.startDate || new Date().toISOString().slice(0, 10));
         const maxExistingMw = existingFixtures.reduce((m, f) => Math.max(m, f.matchweek), 0);
-
+        const defaultHalf = Math.max(5, Math.min(60, season.defaultHalfMinutes || 45));
         const toInsert: Array<typeof fixtures.$inferInsert> = [];
-        allRounds.forEach((round, roundIdx) => {
-          const mw = maxExistingMw + roundIdx + 1;
-          round.forEach((pair, matchIdx) => {
-            const key = `${pair.home}-${pair.away}`;
-            if (!existingPairKeys.has(key)) {
-              const d = new Date(baseDate);
-              d.setDate(d.getDate() + roundIdx * 7 + (matchIdx % 2));
-              toInsert.push({
-                seasonId: sId,
-                matchweek: mw,
-                homeTeamId: pair.home,
-                awayTeamId: pair.away,
-                venueId: pair.venueId,
-                matchDate: d.toISOString().slice(0, 10),
-                kickoffTime: matchIdx % 2 === 0 ? '16:00' : '18:00',
-                timezone: 'EAT',
-                status: 'scheduled',
-              });
+
+        const buildRoundRobinForPool = (
+          pool: Array<{ teamId: number; homeVenueId: number | null }>,
+          stageVal: string,
+          groupLabel: string
+        ) => {
+          if (pool.length < 2) return;
+          const teamList: Array<{ teamId: number; homeVenueId: number | null } | null> = [...pool];
+          if (teamList.length % 2 !== 0) teamList.push(null);
+          const n = teamList.length;
+          const numRounds = n - 1;
+          const firstLegRounds: Array<Array<{ home: number; away: number; venueId: number | null }>> = [];
+          const rotating = teamList.slice(1);
+          const fixed = teamList[0];
+
+          for (let r = 0; r < numRounds; r++) {
+            const roundPairs: Array<{ home: number; away: number; venueId: number | null }> = [];
+            const current = [fixed, ...rotating];
+            for (let i = 0; i < n / 2; i++) {
+              const t1 = current[i];
+              const t2 = current[n - 1 - i];
+              if (t1 && t2) {
+                if (r % 2 === 0) {
+                  roundPairs.push({ home: t1.teamId, away: t2.teamId, venueId: t1.homeVenueId });
+                } else {
+                  roundPairs.push({ home: t2.teamId, away: t1.teamId, venueId: t2.homeVenueId });
+                }
+              }
             }
+            firstLegRounds.push(roundPairs);
+            rotating.unshift(rotating.pop()!);
+          }
+
+          const allRounds = [...firstLegRounds];
+          if (season.competitionFormat === 'round_robin_double') {
+            for (const round of firstLegRounds) {
+              allRounds.push(
+                round.map((p) => {
+                  const awayReg = pool.find((r) => r.teamId === p.away);
+                  return { home: p.away, away: p.home, venueId: awayReg?.homeVenueId ?? null };
+                })
+              );
+            }
+          }
+
+          allRounds.forEach((round, roundIdx) => {
+            const mw = maxExistingMw + roundIdx + 1;
+            round.forEach((pair, matchIdx) => {
+              const key = `${stageVal}:${groupLabel}:${pair.home}-${pair.away}`;
+              if (!existingPairKeys.has(key)) {
+                existingPairKeys.add(key);
+                const d = new Date(baseDate);
+                d.setDate(d.getDate() + roundIdx * 7 + (matchIdx % 2));
+                toInsert.push({
+                  seasonId: sId,
+                  matchweek: mw,
+                  stage: stageVal,
+                  groupName: groupLabel,
+                  halfDurationMinutes: defaultHalf,
+                  homeTeamId: pair.home,
+                  awayTeamId: pair.away,
+                  venueId: pair.venueId,
+                  matchDate: d.toISOString().slice(0, 10),
+                  kickoffTime: matchIdx % 2 === 0 ? '16:00' : '18:00',
+                  timezone: 'EAT',
+                  status: 'scheduled',
+                });
+              }
+            });
           });
-        });
+        };
+
+        const seasonGroups = await db
+          .select()
+          .from(competitionGroups)
+          .where(eq(competitionGroups.seasonId, sId))
+          .orderBy(asc(competitionGroups.sortOrder));
+
+        if (
+          (season.competitionType === 'cup_groups_knockout' ||
+            season.competitionFormat === 'group_knockout' ||
+            req.body?.mode === 'groups') &&
+          seasonGroups.length > 0
+        ) {
+          for (const grp of seasonGroups) {
+            const grpRegs = regs.filter(
+              (r) => (r.groupName || '').trim().toLowerCase() === grp.name.trim().toLowerCase()
+            );
+            buildRoundRobinForPool(grpRegs, 'group_stage', grp.name);
+          }
+        } else {
+          const defaultStage = season.competitionType === 'friendly' ? 'friendly' : 'matchday';
+          buildRoundRobinForPool(regs, defaultStage, '');
+        }
 
         if (toInsert.length === 0) {
-          res.status(409).json({ error: 'All round-robin pairings already exist for this season.' });
+          res.status(409).json({ error: 'All round-robin pairings already exist for this competition/groups.' });
           return;
         }
 
@@ -3254,6 +4526,8 @@ async function startServer() {
           commentary,
           liveMinute,
           livePeriod,
+          addedTimeFirstHalf,
+          addedTimeSecondHalf,
           action, // 'draft' | 'live' | 'confirm'
         } = req.body ?? {};
 
@@ -3276,42 +4550,155 @@ async function startServer() {
           return;
         }
 
+        const fxHalfDur = Math.max(5, Math.min(60, fx.halfDurationMinutes || 45));
+        const fxFullDur = fxHalfDur * 2;
         const isConfirm = action === 'confirm';
         const isLiveUpdate = action === 'live';
         const matchTeams = await db
           .select()
           .from(teams)
-          .where(inArray(teams.id, [fx.homeTeamId, fx.awayTeamId]));
-        const homeTeam = matchTeams.find((t) => t.id === fx.homeTeamId);
-        const awayTeam = matchTeams.find((t) => t.id === fx.awayTeamId);
+          .where(inArray(teams.id, [fx.homeTeamId ?? 0, fx.awayTeamId ?? 0]));
+        const homeTeam = matchTeams.find((t) => t.id === (fx.homeTeamId ?? 0));
+        const awayTeam = matchTeams.find((t) => t.id === (fx.awayTeamId ?? 0));
 
-        const validEventTypes = ['goal', 'own_goal', 'penalty_goal', 'penalty_missed', 'yellow_card', 'red_card', 'substitution'];
+        const nextAdded1st =
+          addedTimeFirstHalf !== undefined && addedTimeFirstHalf !== '' && addedTimeFirstHalf !== null
+            ? Math.max(0, Math.min(30, Number(addedTimeFirstHalf) || 0))
+            : fx.addedTimeFirstHalf ?? 0;
+        const nextAdded2nd =
+          addedTimeSecondHalf !== undefined && addedTimeSecondHalf !== '' && addedTimeSecondHalf !== null
+            ? Math.max(0, Math.min(30, Number(addedTimeSecondHalf) || 0))
+            : fx.addedTimeSecondHalf ?? 0;
+
+        const validEventTypes = [...MATCH_EVENT_TYPES] as string[];
+        const yellowTracker = new Set<string>();
+        const redTracker = new Set<string>();
+
         const cleanEvents = Array.isArray(events)
           ? events
               .filter((e) => e && validEventTypes.includes(String(e.eventType)) && Number(e.teamId) > 0)
-              .map((e) => ({
-                fixtureId: fId,
-                teamId: Number(e.teamId),
-                playerId: Number(e.playerId) > 0 ? Number(e.playerId) : null,
-                playerName: typeof e.playerName === 'string' ? e.playerName.trim() : '',
-                assistPlayerId: Number(e.assistPlayerId) > 0 ? Number(e.assistPlayerId) : null,
-                assistPlayerName: typeof e.assistPlayerName === 'string' ? e.assistPlayerName.trim() : '',
-                eventType: String(e.eventType),
-                minute: Math.min(130, Math.max(1, Number(e.minute) || 1)),
-                notes: typeof e.notes === 'string' ? e.notes.trim().slice(0, 120) : '',
-              }))
+              .map((e) => {
+                const teamId = Number(e.teamId);
+                const playerId = Number(e.playerId) > 0 ? Number(e.playerId) : null;
+                const playerName = typeof e.playerName === 'string' ? e.playerName.trim() : '';
+                const minute = Math.min(150, Math.max(1, Number(e.minute) || 1));
+                let eventType = String(e.eventType);
+                let dismissalReason = typeof e.dismissalReason === 'string' ? e.dismissalReason.trim() : '';
+
+                const pKey = playerId
+                  ? `${teamId}:id:${playerId}`
+                  : playerName
+                    ? `${teamId}:nm:${playerName.toLowerCase()}`
+                    : '';
+
+                if (pKey) {
+                  if (eventType === 'yellow_card') {
+                    if (yellowTracker.has(pKey) && !redTracker.has(pKey)) {
+                      eventType = 'second_yellow';
+                      dismissalReason = 'second_yellow';
+                      redTracker.add(pKey);
+                    } else {
+                      yellowTracker.add(pKey);
+                    }
+                  } else if (eventType === 'second_yellow') {
+                    if (pKey && !yellowTracker.has(pKey)) {
+                      throw new Error(
+                        `${playerName || 'Selected player'} does not have a prior yellow card in this match to receive a Second Yellow Card.`
+                      );
+                    }
+                    dismissalReason = 'second_yellow';
+                    redTracker.add(pKey);
+                  } else if (eventType === 'red_card') {
+                    if (!dismissalReason) dismissalReason = 'violent_conduct';
+                    redTracker.add(pKey);
+                  }
+                }
+
+                const rawDisplayMinute =
+                  typeof e.displayMinute === 'string' && e.displayMinute.trim()
+                    ? e.displayMinute.trim().slice(0, 16)
+                    : formatMatchMinuteDisplay(
+                        minute,
+                        minute <= fxHalfDur + nextAdded1st && minute > fxHalfDur
+                          ? '1st Half'
+                          : minute > fxFullDur
+                            ? '2nd Half'
+                            : '',
+                        nextAdded1st,
+                        nextAdded2nd,
+                        fxHalfDur
+                      );
+
+                return {
+                  fixtureId: fId,
+                  teamId,
+                  playerId,
+                  playerName,
+                  assistPlayerId: Number(e.assistPlayerId) > 0 ? Number(e.assistPlayerId) : null,
+                  assistPlayerName: typeof e.assistPlayerName === 'string' ? e.assistPlayerName.trim() : '',
+                  eventType,
+                  minute,
+                  displayMinute: rawDisplayMinute,
+                  dismissalReason,
+                  recordedByUserId: user.id,
+                  recordedByEmail: user.email,
+                  notes: typeof e.notes === 'string' ? e.notes.trim().slice(0, 120) : '',
+                };
+              })
           : [];
 
-        const statsJsonStr = stats && typeof stats === 'object' ? JSON.stringify(stats) : undefined;
+        // Validate that no player contributes events AFTER being sent off
+        const dismissedAtMinute = new Map<string, number>();
+        const chronological = [...cleanEvents].sort((a, b) => a.minute - b.minute);
+        for (const ev of chronological) {
+          const pKey = ev.playerId
+            ? `${ev.teamId}:id:${ev.playerId}`
+            : ev.playerName
+              ? `${ev.teamId}:nm:${ev.playerName.toLowerCase()}`
+              : '';
+          const aKey = ev.assistPlayerId
+            ? `${ev.teamId}:id:${ev.assistPlayerId}`
+            : ev.assistPlayerName
+              ? `${ev.teamId}:nm:${ev.assistPlayerName.toLowerCase()}`
+              : '';
+
+          if (pKey && dismissedAtMinute.has(pKey) && ev.minute > (dismissedAtMinute.get(pKey) ?? 0)) {
+            res.status(400).json({
+              error: `${ev.playerName || 'Player'} was sent off at ${dismissedAtMinute.get(pKey)}' and cannot be assigned subsequent events (${ev.minute}').`,
+            });
+            return;
+          }
+          if (aKey && dismissedAtMinute.has(aKey) && ev.minute > (dismissedAtMinute.get(aKey) ?? 0)) {
+            res.status(400).json({
+              error: `${ev.assistPlayerName || 'Player'} was sent off at ${dismissedAtMinute.get(aKey)}' and cannot record subsequent assists or substitutions (${ev.minute}').`,
+            });
+            return;
+          }
+          if (pKey && (ev.eventType === 'red_card' || ev.eventType === 'second_yellow')) {
+            dismissedAtMinute.set(pKey, ev.minute);
+          }
+        }
+
+        const derivedStats = deriveStatsFromEvents(
+          cleanEvents,
+          fx.homeTeamId ?? 0,
+          fx.awayTeamId ?? 0,
+          stats && typeof stats === 'object' ? stats : null
+        );
+        const statsJsonStr = JSON.stringify(derivedStats);
         const lineupsJsonStr = lineups && typeof lineups === 'object' ? JSON.stringify(lineups) : undefined;
         const commentaryJsonStr = Array.isArray(commentary)
           ? JSON.stringify(
               commentary
                 .filter((c) => c && typeof c.text === 'string' && c.text.trim())
-                .slice(0, 120)
+                .slice(0, 160)
                 .map((c, idx) => ({
                   id: typeof c.id === 'string' && c.id ? c.id : `c-${idx + 1}`,
                   minute: Math.min(130, Math.max(0, Number(c.minute) || 1)),
+                  displayMinute: typeof c.displayMinute === 'string' ? c.displayMinute : undefined,
+                  teamId: Number(c.teamId) > 0 ? Number(c.teamId) : undefined,
+                  playerId: Number(c.playerId) > 0 ? Number(c.playerId) : undefined,
+                  eventType: typeof c.eventType === 'string' ? c.eventType : undefined,
                   type: typeof c.type === 'string' ? c.type : 'info',
                   text: String(c.text).trim().slice(0, 400),
                 }))
@@ -3325,7 +4712,107 @@ async function startServer() {
             .where(eq(matchResults.fixtureId, fId))
             .limit(1);
 
+          const shouldCheckLeader = (fx.stage || 'matchday') === 'matchday' && (isLiveUpdate || isConfirm);
+          const beforeStandingsState = shouldCheckLeader
+            ? await getEffectiveSeasonStandingsWithLive(tx, fx.seasonId)
+            : null;
+
           const wasAlreadyConfirmed = existingRes?.status === 'confirmed';
+          const previousMotmId = existingRes?.motmPlayerId ?? null;
+          const nextMotmId = Number(motmPlayerId) > 0 ? Number(motmPlayerId) : null;
+          let wasLineupsPublished = false;
+          try {
+            const prevL = JSON.parse(existingRes?.lineupsJson || '{}') as { published?: boolean };
+            wasLineupsPublished = Boolean(prevL?.published);
+          } catch {
+            wasLineupsPublished = false;
+          }
+          const isLineupsNowPublished = Boolean(
+            lineups && typeof lineups === 'object' && (lineups as { published?: boolean }).published === true
+          );
+
+          await tx.delete(matchEvents).where(eq(matchEvents.fixtureId, fId));
+          const insertedEventsList =
+            cleanEvents.length > 0 ? await tx.insert(matchEvents).values(cleanEvents).returning() : [];
+
+          // Keep assist commentary synced immediately after goal commentary if goal events were edited in Events tab
+          let finalCommentaryJson = commentaryJsonStr;
+          if (commentaryJsonStr !== undefined) {
+            try {
+              const commList = JSON.parse(commentaryJsonStr) as Array<Record<string, unknown>>;
+              const clubPlayers = await tx
+                .select()
+                .from(players)
+                .where(inArray(players.teamId, [fx.homeTeamId ?? 0, fx.awayTeamId ?? 0]));
+
+              const incomingEventsRaw = Array.isArray(events) ? events : [];
+              for (let i = 0; i < insertedEventsList.length; i++) {
+                const insEv = insertedEventsList[i];
+                if (insEv.eventType !== 'goal' && insEv.eventType !== 'penalty_goal') continue;
+                const origEvId = Number((incomingEventsRaw[i] as { id?: number } | undefined)?.id) || insEv.id;
+                const prevGoalIdx = commList.findIndex(
+                  (c) =>
+                    c.id === `ev-${origEvId}` ||
+                    c.id === `ev-${insEv.id}` ||
+                    (Number(c.minute) === insEv.minute &&
+                      Number(c.teamId) === insEv.teamId &&
+                      (c.type === 'goal' || c.type === 'penalty_goal'))
+                );
+                if (prevGoalIdx >= 0) {
+                  const goalId = `ev-${insEv.id}`;
+                  commList[prevGoalIdx].id = goalId;
+                  const oldAssistId1 = `ev-${origEvId}-assist`;
+                  const oldAssistId2 = `${goalId}-assist`;
+                  for (let k = commList.length - 1; k >= 0; k--) {
+                    if (commList[k].id === oldAssistId1 || commList[k].id === oldAssistId2) {
+                      commList.splice(k, 1);
+                    }
+                  }
+                  if (insEv.assistPlayerName) {
+                    const matchedAssist = clubPlayers.find(
+                      (p) =>
+                        p.teamId === insEv.teamId &&
+                        ((insEv.assistPlayerId && p.id === insEv.assistPlayerId) ||
+                          p.fullName.trim().toLowerCase() === insEv.assistPlayerName.trim().toLowerCase() ||
+                          (p.jerseyName || '').trim().toLowerCase() === insEv.assistPlayerName.trim().toLowerCase())
+                    );
+                    const assistDisplay = resolveShortJerseyName(insEv.assistPlayerName, matchedAssist?.jerseyName);
+                    const generated = buildAutoCommentaryItems({
+                      id: goalId,
+                      eventType: insEv.eventType,
+                      minute: insEv.minute,
+                      displayMinute: insEv.displayMinute,
+                      teamId: insEv.teamId,
+                      teamName: (insEv.teamId === fx.homeTeamId ? homeTeam?.name : awayTeam?.name) ?? 'Team',
+                      playerId: insEv.playerId,
+                      playerName: insEv.playerName,
+                      assistPlayerName: assistDisplay,
+                      assistShirtNumber: matchedAssist?.shirtNumber ?? null,
+                    });
+                    if (generated[1]) {
+                      const updatedGoalIdx = commList.findIndex((c) => c.id === goalId);
+                      commList.splice(updatedGoalIdx + 1, 0, generated[1] as unknown as Record<string, unknown>);
+                    }
+                  }
+                }
+              }
+              finalCommentaryJson = JSON.stringify(
+                sortCommentaryNewestFirst(
+                  commList as Array<{
+                    id?: string;
+                    minute: number;
+                    displayMinute?: string | null;
+                    type?: string | null;
+                    eventType?: string | null;
+                    text?: string | null;
+                  }>,
+                  fxHalfDur
+                )
+              );
+            } catch {
+              finalCommentaryJson = commentaryJsonStr;
+            }
+          }
 
           await tx
             .insert(matchResults)
@@ -3338,10 +4825,10 @@ async function startServer() {
               attendance: attendance !== undefined && attendance !== '' && attendance !== null ? Number(attendance) : null,
               referee: typeof referee === 'string' ? referee.trim() : '',
               matchReport: typeof matchReport === 'string' ? matchReport.trim() : '',
-              statsJson: statsJsonStr ?? '{}',
+              statsJson: statsJsonStr,
               lineupsJson: lineupsJsonStr ?? '{}',
-              commentaryJson: commentaryJsonStr ?? '[]',
-              motmPlayerId: Number(motmPlayerId) > 0 ? Number(motmPlayerId) : null,
+              commentaryJson: finalCommentaryJson ?? '[]',
+              motmPlayerId: nextMotmId,
               status: isConfirm ? 'confirmed' : 'draft',
               confirmedByUserId: isConfirm ? user.id : null,
               confirmedAt: isConfirm ? new Date() : null,
@@ -3356,10 +4843,10 @@ async function startServer() {
                 attendance: attendance !== undefined && attendance !== '' && attendance !== null ? Number(attendance) : null,
                 referee: typeof referee === 'string' ? referee.trim() : '',
                 matchReport: typeof matchReport === 'string' ? matchReport.trim() : '',
-                ...(statsJsonStr !== undefined ? { statsJson: statsJsonStr } : {}),
+                statsJson: statsJsonStr,
                 ...(lineupsJsonStr !== undefined ? { lineupsJson: lineupsJsonStr } : {}),
-                ...(commentaryJsonStr !== undefined ? { commentaryJson: commentaryJsonStr } : {}),
-                motmPlayerId: Number(motmPlayerId) > 0 ? Number(motmPlayerId) : null,
+                ...(finalCommentaryJson !== undefined ? { commentaryJson: finalCommentaryJson } : {}),
+                motmPlayerId: nextMotmId,
                 status: isConfirm ? 'confirmed' : 'draft',
                 confirmedByUserId: isConfirm ? user.id : existingRes?.confirmedByUserId ?? null,
                 confirmedAt: isConfirm ? new Date() : existingRes?.confirmedAt ?? null,
@@ -3367,26 +4854,45 @@ async function startServer() {
               },
             });
 
-          await tx.delete(matchEvents).where(eq(matchEvents.fixtureId, fId));
-          if (cleanEvents.length > 0) {
-            await tx.insert(matchEvents).values(cleanEvents);
-          }
-
+          const extraNotifs: Array<Awaited<ReturnType<typeof dispatchNotification>>> = [];
+          let newsPublished = false;
           let notif = null;
           if (isLiveUpdate) {
+            const prevHome = fx.homeScore ?? 0;
+            const prevAway = fx.awayScore ?? 0;
             const nextPeriod =
               typeof livePeriod === 'string' && livePeriod
                 ? livePeriod.slice(0, 40)
                 : fx.livePeriod || '1st Half';
             const computedCurrent = computeLiveMinute(fx) ?? 1;
-            const targetBaseMin =
+            const parsedInputMin =
               liveMinute !== undefined && liveMinute !== '' && liveMinute !== null
                 ? Math.max(0, Math.min(130, Number(liveMinute) || 1))
-                : computedCurrent;
+                : null;
             const clockShouldRun =
               nextPeriod !== 'Half Time' &&
               nextPeriod !== 'Full Time' &&
               req.body?.clockRunning !== false;
+
+            const isKeepingExistingRunningClock =
+              fx.status === 'live' &&
+              clockShouldRun &&
+              Boolean(fx.liveClockStartedAt) &&
+              req.body?.clockRunning !== true &&
+              req.body?.clockOverride !== true &&
+              (parsedInputMin === null || Math.abs(parsedInputMin - computedCurrent) <= 1);
+
+            const targetLiveMin = isKeepingExistingRunningClock
+              ? computedCurrent
+              : parsedInputMin ?? computedCurrent;
+            const targetBaseMin = isKeepingExistingRunningClock
+              ? fx.liveBaseMinute ?? computedCurrent
+              : targetLiveMin;
+            const targetClockStartedAt = clockShouldRun
+              ? isKeepingExistingRunningClock
+                ? fx.liveClockStartedAt
+                : new Date()
+              : null;
 
             await tx
               .update(fixtures)
@@ -3394,10 +4900,12 @@ async function startServer() {
                 status: 'live',
                 homeScore: hg,
                 awayScore: ag,
-                liveMinute: targetBaseMin,
+                liveMinute: targetLiveMin,
                 liveBaseMinute: targetBaseMin,
-                liveClockStartedAt: clockShouldRun ? new Date() : null,
+                liveClockStartedAt: targetClockStartedAt,
                 livePeriod: nextPeriod,
+                addedTimeFirstHalf: nextAdded1st,
+                addedTimeSecondHalf: nextAdded2nd,
                 updatedAt: new Date(),
               })
               .where(eq(fixtures.id, fId));
@@ -3409,8 +4917,21 @@ async function startServer() {
               action: 'UPDATE_LIVE_MATCH',
               entityType: 'fixture',
               entityId: String(fId),
-              summary: `Updated live match ${homeTeam?.name ?? 'Home'} ${hg} - ${ag} ${awayTeam?.name ?? 'Away'} (${targetBaseMin}').`,
+              summary: `Updated live match ${homeTeam?.name ?? 'Home'} ${hg} - ${ag} ${awayTeam?.name ?? 'Away'} (${targetLiveMin}').`,
             });
+
+            if (hg > prevHome || ag > prevAway) {
+              const scoringTeam = hg > prevHome ? homeTeam : awayTeam;
+              const goalNotif = await dispatchNotification(tx, {
+                type: 'live_goal',
+                title: `GOAL! ${scoringTeam?.shortName ?? 'GOAL'} (${targetLiveMin}') · ${homeTeam?.shortName ?? 'HOME'} ${hg}-${ag} ${awayTeam?.shortName ?? 'AWAY'}`,
+                message: `${scoringTeam?.name ?? 'Team'} score! Score is now ${homeTeam?.name ?? 'Home'} ${hg} - ${ag} ${awayTeam?.name ?? 'Away'}.`,
+                linkUrl: `/match/${fId}`,
+                seasonId: fx.seasonId,
+                isImportant: true,
+              });
+              extraNotifs.push(goalNotif);
+            }
           } else if (isConfirm) {
             await tx
               .update(fixtures)
@@ -3418,10 +4939,12 @@ async function startServer() {
                 status: 'full_time',
                 homeScore: hg,
                 awayScore: ag,
-                liveMinute: 90,
-                liveBaseMinute: 90,
+                liveMinute: fx.liveMinute ?? fxFullDur,
+                liveBaseMinute: fx.liveBaseMinute ?? fxFullDur,
                 liveClockStartedAt: null,
                 livePeriod: 'Finished',
+                addedTimeFirstHalf: nextAdded1st,
+                addedTimeSecondHalf: nextAdded2nd,
                 updatedAt: new Date(),
               })
               .where(eq(fixtures.id, fId));
@@ -3441,12 +4964,21 @@ async function startServer() {
             notif = await dispatchNotification(tx, {
               type: 'published_result',
               title: `Result ${wasAlreadyConfirmed ? 'Updated' : 'Final'}: ${homeTeam?.shortName ?? 'HOME'} ${hg} - ${ag} ${awayTeam?.shortName ?? 'AWAY'}`,
-              message: `${homeTeam?.name ?? 'Home'} ${hg} - ${ag} ${awayTeam?.name ?? 'Away'} (Matchday ${fx.matchweek}). League standings updated.`,
+              message: `${homeTeam?.name ?? 'Home'} ${hg} - ${ag} ${awayTeam?.name ?? 'Away'} (${formatStageLabel(fx.stage, fx.matchweek)}). League standings updated.`,
               linkUrl: `/match/${fId}`,
               seasonId: fx.seasonId,
               isImportant: true,
             });
           } else {
+            await tx
+              .update(fixtures)
+              .set({
+                addedTimeFirstHalf: nextAdded1st,
+                addedTimeSecondHalf: nextAdded2nd,
+                updatedAt: new Date(),
+              })
+              .where(eq(fixtures.id, fId));
+
             await tx.insert(adminActivityLogs).values({
               userId: user.id,
               actorEmail: user.email,
@@ -3456,9 +4988,68 @@ async function startServer() {
               entityId: String(fId),
               summary: `Saved draft result (${hg}-${ag}) for ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'}.`,
             });
+
+            if (isLineupsNowPublished && !wasLineupsPublished) {
+              notif = await dispatchNotification(tx, {
+                type: 'lineups',
+                title: `Lineups Out: ${homeTeam?.shortName ?? 'HOME'} vs ${awayTeam?.shortName ?? 'AWAY'}`,
+                message: `Official starting lineups published for ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'} (${formatStageLabel(fx.stage, fx.matchweek)}).`,
+                linkUrl: `/match/${fId}`,
+                seasonId: fx.seasonId,
+                isImportant: true,
+              });
+            }
           }
 
-          return { notif };
+          if (!notif && isLiveUpdate && isLineupsNowPublished && !wasLineupsPublished) {
+            notif = await dispatchNotification(tx, {
+              type: 'lineups',
+              title: `Lineups Out: ${homeTeam?.shortName ?? 'HOME'} vs ${awayTeam?.shortName ?? 'AWAY'}`,
+              message: `Official starting lineups published for ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'}.`,
+              linkUrl: `/match/${fId}`,
+              seasonId: fx.seasonId,
+              isImportant: true,
+            });
+          }
+
+          if (nextMotmId && nextMotmId !== previousMotmId) {
+            const motmRes = await publishMotmNewsIfNeeded(tx, {
+              fx,
+              motmPlayerId: nextMotmId,
+              previousMotmId,
+              hg,
+              ag,
+              homeTeamName: homeTeam?.name ?? 'Home',
+              awayTeamName: awayTeam?.name ?? 'Away',
+              userId: user.id,
+            });
+            if (motmRes) {
+              newsPublished = true;
+              extraNotifs.push(motmRes.notif);
+            }
+          }
+
+          if (beforeStandingsState && (isLiveUpdate || isConfirm)) {
+            const afterStandingsState = await getEffectiveSeasonStandingsWithLive(tx, fx.seasonId);
+            const leaderRes = await checkAndNotifyTableLeaderChange(tx, {
+              seasonId: fx.seasonId,
+              fx,
+              beforeStandings: beforeStandingsState.standings,
+              afterStandings: afterStandingsState.standings,
+              homeTeamName: homeTeam?.name ?? 'Home',
+              awayTeamName: awayTeam?.name ?? 'Away',
+              hg,
+              ag,
+              userId: user.id,
+              isLiveMatch: isLiveUpdate,
+            });
+            if (leaderRes) {
+              newsPublished = true;
+              extraNotifs.push(leaderRes.notif);
+            }
+          }
+
+          return { notif, extraNotifs, newsPublished };
         });
 
         broadcastSyncEvent('sync', {
@@ -3466,20 +5057,161 @@ async function startServer() {
           fixtureId: fId,
           seasonId: fx.seasonId,
         });
+        if (txOutcome.newsPublished) {
+          broadcastSyncEvent('sync', { scope: 'news', action: 'created', seasonId: fx.seasonId });
+        }
 
         if (txOutcome.notif) {
           void sendWebPushBroadcast(txOutcome.notif);
         }
+        for (const extraN of txOutcome.extraNotifs) {
+          if (extraN) void sendWebPushBroadcast(extraN);
+        }
 
-        res.json({ saved: true, confirmed: isConfirm, live: isLiveUpdate });
-      } catch (err) {
+        const [updatedFxRow] = await db.select().from(fixtures).where(eq(fixtures.id, fId)).limit(1);
+        const [enrichedFx] = updatedFxRow ? await enrichFixtures([updatedFxRow]) : [null];
+        const [updatedResRow] = await db.select().from(matchResults).where(eq(matchResults.fixtureId, fId)).limit(1);
+        const updatedEvents = await db
+          .select()
+          .from(matchEvents)
+          .where(eq(matchEvents.fixtureId, fId))
+          .orderBy(asc(matchEvents.minute), asc(matchEvents.id));
+
+        res.json({
+          saved: true,
+          confirmed: isConfirm,
+          live: isLiveUpdate,
+          stats: derivedStats,
+          fixture: enrichedFx
+            ? { ...enrichedFx, resultDetail: updatedResRow ?? null, events: updatedEvents }
+            : null,
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('yellow card')) {
+          res.status(400).json({ error: msg });
+          return;
+        }
         console.error('Save result error:', err);
         res.status(500).json({ error: 'Failed to save match result.' });
       }
     }
   );
 
-  // --- ADMIN QUICK LIVE MATCH CLOCK & LIVE EVENT UPDATES ---
+  // --- PUBLISH LINEUPS INDEPENDENTLY (DOES NOT START MATCH) + AUTO-NOTIFY PUBLIC ---
+  app.post(
+    '/api/admin/matches/:id/publish-lineups',
+    requireAuth,
+    requireRoles('SUPER_ADMIN', 'LEAGUE_ADMIN'),
+    async (req: AuthRequest, res) => {
+      try {
+        const user = req.dbUser!;
+        const fId = Number(req.params.id);
+        if (!Number.isInteger(fId) || fId <= 0) {
+          res.status(400).json({ error: 'Valid fixture ID is required.' });
+          return;
+        }
+
+        const [fx] = await db.select().from(fixtures).where(eq(fixtures.id, fId)).limit(1);
+        if (!fx) {
+          res.status(404).json({ error: 'Fixture not found.' });
+          return;
+        }
+
+        const rawLineups = req.body?.lineups;
+        if (!rawLineups || typeof rawLineups !== 'object') {
+          res.status(400).json({ error: 'Lineups payload is required.' });
+          return;
+        }
+
+        const lineupsPayload = {
+          ...rawLineups,
+          published: true,
+          publishedAt: new Date().toISOString(),
+        };
+        const lineupsJsonStr = JSON.stringify(lineupsPayload);
+
+        const matchTeams = await db
+          .select()
+          .from(teams)
+          .where(inArray(teams.id, [fx.homeTeamId ?? 0, fx.awayTeamId ?? 0]));
+        const homeTeam = matchTeams.find((t) => t.id === (fx.homeTeamId ?? 0));
+        const awayTeam = matchTeams.find((t) => t.id === (fx.awayTeamId ?? 0));
+
+        const notif = await db.transaction(async (tx) => {
+          await tx
+            .insert(matchResults)
+            .values({
+              fixtureId: fId,
+              homeGoals: fx.homeScore ?? 0,
+              awayGoals: fx.awayScore ?? 0,
+              statsJson: '{}',
+              lineupsJson: lineupsJsonStr,
+              commentaryJson: '[]',
+              status: fx.status === 'full_time' ? 'confirmed' : 'draft',
+            })
+            .onConflictDoUpdate({
+              target: matchResults.fixtureId,
+              set: {
+                lineupsJson: lineupsJsonStr,
+                updatedAt: new Date(),
+              },
+            });
+
+          await tx.insert(adminActivityLogs).values({
+            userId: user.id,
+            actorEmail: user.email,
+            actorRole: user.roleName,
+            action: 'PUBLISH_LINEUPS',
+            entityType: 'fixture',
+            entityId: String(fId),
+            summary: `Published lineups for ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'} (${formatStageLabel(fx.stage, fx.matchweek)}).`,
+          });
+
+          return dispatchNotification(tx, {
+            type: 'lineups',
+            title: `Lineups Out: ${homeTeam?.shortName ?? 'HOME'} vs ${awayTeam?.shortName ?? 'AWAY'}`,
+            message: `Official starting lineups & substitutes released for ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'} (${formatStageLabel(fx.stage, fx.matchweek)}).`,
+            linkUrl: `/match/${fId}`,
+            seasonId: fx.seasonId,
+            isImportant: true,
+          });
+        });
+
+        broadcastSyncEvent('sync', {
+          scope: 'lineups',
+          fixtureId: fId,
+          seasonId: fx.seasonId,
+        });
+        if (notif) {
+          void sendWebPushBroadcast(notif);
+        }
+
+        const [updatedFxRow] = await db.select().from(fixtures).where(eq(fixtures.id, fId)).limit(1);
+        const [enrichedFx] = updatedFxRow ? await enrichFixtures([updatedFxRow]) : [null];
+        const [updatedResRow] = await db.select().from(matchResults).where(eq(matchResults.fixtureId, fId)).limit(1);
+        const updatedEvents = await db
+          .select()
+          .from(matchEvents)
+          .where(eq(matchEvents.fixtureId, fId))
+          .orderBy(asc(matchEvents.minute), asc(matchEvents.id));
+
+        res.json({
+          ok: true,
+          published: true,
+          publishedAt: lineupsPayload.publishedAt,
+          fixture: enrichedFx
+            ? { ...enrichedFx, resultDetail: updatedResRow ?? null, events: updatedEvents }
+            : null,
+        });
+      } catch (err) {
+        console.error('Publish lineups error:', err);
+        res.status(500).json({ error: 'Failed to publish lineups.' });
+      }
+    }
+  );
+
+  // --- ADMIN QUICK LIVE MATCH CLOCK, ADDED TIME & LIVE EVENT UPDATES ---
   app.post(
     '/api/admin/matches/:id/live-action',
     requireAuth,
@@ -3499,6 +5231,9 @@ async function startServer() {
           return;
         }
 
+        const homeTId = fx.homeTeamId ?? 0;
+        const awayTId = fx.awayTeamId ?? 0;
+
         const body = req.body ?? {};
         const actionType = String(body.actionType || '').trim();
         const allowedActions = [
@@ -3508,23 +5243,77 @@ async function startServer() {
           'end_match',
           'pause',
           'resume',
+          'set_added_time',
           'quick_event',
+          'remove_event',
+          'edit_event',
         ];
         if (!allowedActions.includes(actionType)) {
           res.status(400).json({ error: 'Unsupported live match action.' });
           return;
         }
 
+        // Strict sequential phase guards (prevent jumping steps out of order)
+        if (actionType === 'kickoff' && (fx.status === 'live' || fx.status === 'full_time')) {
+          res.status(400).json({ error: 'Match has already kicked off or finished.' });
+          return;
+        }
+        if (actionType === 'halftime' && (fx.status !== 'live' || fx.livePeriod !== '1st Half')) {
+          res.status(400).json({ error: 'Cannot end 1st Half unless 1st Half is currently in play.' });
+          return;
+        }
+        if (actionType === 'second_half' && (fx.status !== 'live' || fx.livePeriod !== 'Half Time')) {
+          res.status(400).json({ error: 'Cannot start 2nd Half until 1st Half has ended at Half Time.' });
+          return;
+        }
+        if (
+          actionType === 'end_match' &&
+          (fx.status !== 'live' || (fx.livePeriod !== '2nd Half' && fx.livePeriod !== 'Added Time'))
+        ) {
+          res.status(400).json({ error: 'Cannot end 2nd Half / match before 2nd Half has kicked off.' });
+          return;
+        }
+        if (actionType === 'pause' && (fx.status !== 'live' || !fx.liveClockStartedAt)) {
+          res.status(400).json({ error: 'Match clock is not currently running.' });
+          return;
+        }
+        if (
+          actionType === 'resume' &&
+          (fx.status !== 'live' || Boolean(fx.liveClockStartedAt) || fx.livePeriod === 'Half Time')
+        ) {
+          res.status(400).json({ error: 'Clock cannot be resumed in the current match phase.' });
+          return;
+        }
+
+        const halfDur = Math.max(5, Math.min(60, fx.halfDurationMinutes || 45));
+        const fullDur = halfDur * 2;
+
         const matchTeams = await db
           .select()
           .from(teams)
-          .where(inArray(teams.id, [fx.homeTeamId, fx.awayTeamId]));
-        const homeTeam = matchTeams.find((t) => t.id === fx.homeTeamId);
-        const awayTeam = matchTeams.find((t) => t.id === fx.awayTeamId);
+          .where(inArray(teams.id, [homeTId, awayTId]));
+        const homeTeam = matchTeams.find((t) => t.id === homeTId);
+        const awayTeam = matchTeams.find((t) => t.id === awayTId);
 
         const currentMinute = computeLiveMinute(fx) ?? 1;
         const currHome = fx.homeScore ?? 0;
         const currAway = fx.awayScore ?? 0;
+
+        const nextAdded1st =
+          body.addedTimeFirstHalf !== undefined && body.addedTimeFirstHalf !== ''
+            ? Math.max(0, Math.min(30, Number(body.addedTimeFirstHalf) || 0))
+            : fx.addedTimeFirstHalf ?? 0;
+        const nextAdded2nd =
+          body.addedTimeSecondHalf !== undefined && body.addedTimeSecondHalf !== ''
+            ? Math.max(0, Math.min(30, Number(body.addedTimeSecondHalf) || 0))
+            : fx.addedTimeSecondHalf ?? 0;
+
+        const squadRows = await db
+          .select()
+          .from(players)
+          .where(inArray(players.teamId, [homeTId, awayTId]));
+
+        let validationError: string | null = null;
 
         const outcome = await db.transaction(async (tx) => {
           const [existingRes] = await tx
@@ -3533,7 +5322,7 @@ async function startServer() {
             .where(eq(matchResults.fixtureId, fId))
             .limit(1);
 
-          let existingComm: Array<{ id: string; minute: number; type: string; text: string }> = [];
+          let existingComm: Array<Record<string, unknown>> = [];
           try {
             const parsed = JSON.parse(existingRes?.commentaryJson || '[]');
             if (Array.isArray(parsed)) existingComm = parsed;
@@ -3541,25 +5330,57 @@ async function startServer() {
             existingComm = [];
           }
 
+          let existingStats: Record<string, number> = {};
+          try {
+            const parsedStats = JSON.parse(existingRes?.statsJson || '{}');
+            if (parsedStats && typeof parsedStats === 'object') existingStats = parsedStats;
+          } catch {
+            existingStats = {};
+          }
+
+          let parsedLineups: Record<string, unknown> | null = null;
+          try {
+            if (existingRes?.lineupsJson) parsedLineups = JSON.parse(existingRes.lineupsJson);
+          } catch {
+            parsedLineups = null;
+          }
+
           let nextHomeGoals = currHome;
           let nextAwayGoals = currAway;
           let nextMinute = currentMinute;
+          let nextBaseMinute = fx.liveBaseMinute ?? fx.liveMinute ?? currentMinute;
           let nextPeriod = fx.livePeriod || '1st Half';
           let nextClockStartedAt: Date | null = fx.liveClockStartedAt;
           let halfTimeHome = existingRes?.halfTimeHome ?? null;
           let halfTimeAway = existingRes?.halfTimeAway ?? null;
           let summary = '';
+          let escalatedSecondYellow = false;
+          let liveGoalNotifData: { title: string; message: string } | null = null;
+          let appliedAdded1st = actionType === 'set_added_time' ? (fx.addedTimeFirstHalf ?? 0) : nextAdded1st;
+          let appliedAdded2nd = actionType === 'set_added_time' ? (fx.addedTimeSecondHalf ?? 0) : nextAdded2nd;
+
+          const mayImpactTable =
+            (fx.stage || 'matchday') === 'matchday' &&
+            (actionType === 'end_match' ||
+              actionType === 'remove_event' ||
+              (actionType === 'quick_event' &&
+                ['goal', 'penalty_goal', 'own_goal'].includes(String(body.eventType || ''))));
+          const beforeStandingsState = mayImpactTable
+            ? await getEffectiveSeasonStandingsWithLive(tx, fx.seasonId)
+            : null;
 
           if (actionType === 'kickoff') {
             nextHomeGoals = fx.homeScore ?? 0;
             nextAwayGoals = fx.awayScore ?? 0;
             nextMinute = 1;
+            nextBaseMinute = 1;
             nextPeriod = '1st Half';
             nextClockStartedAt = new Date();
             existingComm = [
               {
                 id: `ko-${Date.now()}`,
                 minute: 1,
+                displayMinute: "1'",
                 type: 'kickoff',
                 text: `Kick-off! ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'} is underway.`,
               },
@@ -3567,7 +5388,8 @@ async function startServer() {
             ];
             summary = `Started live match ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'}.`;
           } else if (actionType === 'halftime') {
-            nextMinute = Math.max(45, currentMinute);
+            nextMinute = Math.max(halfDur, currentMinute);
+            nextBaseMinute = nextMinute;
             nextPeriod = 'Half Time';
             nextClockStartedAt = null;
             halfTimeHome = currHome;
@@ -3575,7 +5397,8 @@ async function startServer() {
             existingComm = [
               {
                 id: `ht-${Date.now()}`,
-                minute: 45,
+                minute: nextMinute,
+                displayMinute: nextMinute > halfDur ? `${halfDur}+${nextMinute - halfDur}'` : `${halfDur}'`,
                 type: 'halftime',
                 text: `Half-time whistle: ${homeTeam?.shortName ?? 'HOME'} ${currHome} - ${currAway} ${awayTeam?.shortName ?? 'AWAY'}.`,
               },
@@ -3583,7 +5406,8 @@ async function startServer() {
             ];
             summary = `Half-time paused at ${currHome}-${currAway}.`;
           } else if (actionType === 'second_half') {
-            nextMinute = 46;
+            nextMinute = halfDur + 1;
+            nextBaseMinute = halfDur + 1;
             nextPeriod = '2nd Half';
             nextClockStartedAt = new Date();
             if (halfTimeHome === null) halfTimeHome = currHome;
@@ -3591,15 +5415,17 @@ async function startServer() {
             existingComm = [
               {
                 id: `sh-${Date.now()}`,
-                minute: 46,
+                minute: halfDur + 1,
+                displayMinute: `${halfDur + 1}'`,
                 type: 'kickoff',
                 text: `Second half underway! ${homeTeam?.shortName ?? 'HOME'} ${currHome} - ${currAway} ${awayTeam?.shortName ?? 'AWAY'}.`,
               },
               ...existingComm,
             ];
-            summary = `Started 2nd half (46').`;
+            summary = `Started 2nd half (${halfDur + 1}').`;
           } else if (actionType === 'end_match') {
-            nextMinute = Math.max(90, currentMinute);
+            nextMinute = Math.max(fullDur, currentMinute);
+            nextBaseMinute = nextMinute;
             nextPeriod = 'Finished';
             nextClockStartedAt = null;
             if (halfTimeHome === null) halfTimeHome = currHome;
@@ -3607,7 +5433,8 @@ async function startServer() {
             existingComm = [
               {
                 id: `ft-${Date.now()}`,
-                minute: Math.max(90, currentMinute),
+                minute: nextMinute,
+                displayMinute: nextMinute > fullDur ? `${fullDur}+${nextMinute - fullDur}'` : `${fullDur}'`,
                 type: 'fulltime',
                 text: `Full-time whistle! ${homeTeam?.shortName ?? 'HOME'} ${currHome} - ${currAway} ${awayTeam?.shortName ?? 'AWAY'}.`,
               },
@@ -3616,116 +5443,588 @@ async function startServer() {
             summary = `Ended 2nd half & confirmed Full Time: ${homeTeam?.name ?? 'Home'} ${currHome} - ${currAway} ${awayTeam?.name ?? 'Away'}. Standings recalculated.`;
           } else if (actionType === 'pause') {
             nextMinute = currentMinute;
+            nextBaseMinute = currentMinute;
             nextClockStartedAt = null;
             summary = `Paused live clock at ${nextMinute}'.`;
           } else if (actionType === 'resume') {
             nextMinute = currentMinute;
-            if (nextPeriod === 'Half Time') nextPeriod = nextMinute >= 46 ? '2nd Half' : '1st Half';
+            nextBaseMinute = currentMinute;
+            if (nextPeriod === 'Half Time') nextPeriod = nextMinute >= halfDur + 1 ? '2nd Half' : '1st Half';
             nextClockStartedAt = new Date();
             summary = `Resumed live clock from ${nextMinute}'.`;
-          } else if (actionType === 'quick_event') {
-            const evMinute =
-              body.minute !== undefined && body.minute !== '' && body.minute !== null
-                ? Math.max(1, Math.min(130, Number(body.minute) || currentMinute))
-                : Math.max(1, currentMinute);
-            const evType = String(body.eventType || 'commentary');
-            const evTeamId = Number(body.teamId) || fx.homeTeamId;
-            const playerId = Number(body.playerId) > 0 ? Number(body.playerId) : null;
-            const playerName = typeof body.playerName === 'string' ? body.playerName.trim().slice(0, 120) : '';
-            const assistPlayerName =
+          } else if (actionType === 'set_added_time') {
+            nextMinute = currentMinute;
+            nextBaseMinute =
+              fx.status === 'live' && fx.liveClockStartedAt
+                ? fx.liveBaseMinute ?? currentMinute
+                : currentMinute;
+
+            const activeHalf: 1 | 2 =
+              body.targetHalf === 2
+                ? 2
+                : body.targetHalf === 1
+                  ? 1
+                  : nextPeriod === '2nd Half' ||
+                      nextPeriod === 'Added Time' ||
+                      (nextPeriod !== '1st Half' && nextPeriod !== 'Half Time' && currentMinute > halfDur)
+                    ? 2
+                    : 1;
+
+            if (activeHalf === 1) {
+              appliedAdded1st = nextAdded1st;
+              if (fx.status === 'live') {
+                existingComm = [
+                  {
+                    id: `add-${Date.now()}`,
+                    minute: currentMinute,
+                    displayMinute: formatMatchMinuteDisplay(currentMinute, nextPeriod, appliedAdded1st, appliedAdded2nd, halfDur),
+                    type: 'info',
+                    text: `Fourth official indicates +${appliedAdded1st} min(s) added in 1st half (${halfDur}+).`,
+                  },
+                  ...existingComm,
+                ].slice(0, 160);
+              }
+              summary = `Updated 1st half stoppage time (+${appliedAdded1st}' after ${halfDur}').`;
+            } else {
+              appliedAdded2nd = nextAdded2nd;
+              if (fx.status === 'live') {
+                existingComm = [
+                  {
+                    id: `add-${Date.now()}`,
+                    minute: currentMinute,
+                    displayMinute: formatMatchMinuteDisplay(currentMinute, nextPeriod, appliedAdded1st, appliedAdded2nd, halfDur),
+                    type: 'info',
+                    text: `Fourth official indicates +${appliedAdded2nd} min(s) added in 2nd half (${fullDur}+).`,
+                  },
+                  ...existingComm,
+                ].slice(0, 160);
+              }
+              summary = `Updated 2nd half stoppage time (+${appliedAdded2nd}' after ${fullDur}').`;
+            }
+          } else if (actionType === 'edit_event') {
+            const eventId = Number(body.eventId);
+            if (!Number.isInteger(eventId) || eventId <= 0) {
+              validationError = 'Valid eventId is required to edit a match event.';
+              return null;
+            }
+            const [targetEv] = await tx
+              .select()
+              .from(matchEvents)
+              .where(and(eq(matchEvents.id, eventId), eq(matchEvents.fixtureId, fId)))
+              .limit(1);
+            if (!targetEv) {
+              validationError = 'Match event not found.';
+              return null;
+            }
+
+            const rawAssistName =
               typeof body.assistPlayerName === 'string' ? body.assistPlayerName.trim().slice(0, 120) : '';
-            const commentText =
-              typeof body.commentaryText === 'string' ? body.commentaryText.trim().slice(0, 400) : '';
+            let nextAssistId = Number(body.assistPlayerId) > 0 ? Number(body.assistPlayerId) : null;
+            const teamSquad = squadRows.filter((p) => p.teamId === targetEv.teamId);
+            const matchedSquadAssist = rawAssistName
+              ? teamSquad.find(
+                  (p) =>
+                    (nextAssistId && p.id === nextAssistId) ||
+                    p.fullName.trim().toLowerCase() === rawAssistName.toLowerCase() ||
+                    (p.jerseyName || '').trim().toLowerCase() === rawAssistName.toLowerCase()
+                )
+              : undefined;
+            if (matchedSquadAssist) nextAssistId = matchedSquadAssist.id;
 
-            const validEventTypes = [
-              'goal',
-              'own_goal',
-              'penalty_goal',
-              'penalty_missed',
-              'yellow_card',
-              'red_card',
-              'substitution',
-            ];
-            if (validEventTypes.includes(evType)) {
-              await tx.insert(matchEvents).values({
-                fixtureId: fId,
-                teamId: evTeamId,
-                playerId,
-                playerName,
-                assistPlayerName,
-                eventType: evType,
-                minute: evMinute,
-                notes: '',
+            const finalAssistDisplay = rawAssistName
+              ? resolveShortJerseyName(matchedSquadAssist?.fullName || rawAssistName, matchedSquadAssist?.jerseyName)
+              : '';
+
+            if (finalAssistDisplay) {
+              if (
+                (nextAssistId && targetEv.playerId && nextAssistId === targetEv.playerId) ||
+                (targetEv.playerName &&
+                  finalAssistDisplay.toLowerCase() === targetEv.playerName.trim().toLowerCase())
+              ) {
+                validationError = 'A player cannot assist their own goal.';
+                return null;
+              }
+              const eventsBeforeGoal = await tx
+                .select()
+                .from(matchEvents)
+                .where(eq(matchEvents.fixtureId, fId));
+              const priorAtMinute = eventsBeforeGoal.filter(
+                (e) => e.id !== eventId && (e.minute < targetEv.minute || (e.minute === targetEv.minute && e.id < eventId))
+              );
+              const statesAtGoal = getFixturePlayerStates({
+                lineups: parsedLineups as unknown as Parameters<typeof getFixturePlayerStates>[0]['lineups'],
+                events: priorAtMinute,
+                squadPlayers: teamSquad,
+                teamId: targetEv.teamId,
+                isHome: targetEv.teamId === fx.homeTeamId,
               });
-
-              if (evType === 'goal' || evType === 'penalty_goal') {
-                if (evTeamId === fx.homeTeamId) nextHomeGoals += 1;
-                else if (evTeamId === fx.awayTeamId) nextAwayGoals += 1;
-              } else if (evType === 'own_goal') {
-                if (evTeamId === fx.homeTeamId) nextAwayGoals += 1;
-                else if (evTeamId === fx.awayTeamId) nextHomeGoals += 1;
+              if (statesAtGoal.isSentOff(nextAssistId, matchedSquadAssist?.fullName || rawAssistName)) {
+                validationError = `${rawAssistName} had already been sent off before this goal.`;
+                return null;
               }
             }
 
-            const teamLabel =
-              evTeamId === fx.homeTeamId ? homeTeam?.shortName ?? 'HOME' : awayTeam?.shortName ?? 'AWAY';
-            const autoText =
-              commentText ||
-              (evType === 'goal' || evType === 'penalty_goal' || evType === 'own_goal'
-                ? `GOAL! ${playerName || teamLabel} (${evMinute}') — ${homeTeam?.shortName ?? 'HOME'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.shortName ?? 'AWAY'}.`
-                : evType === 'penalty_missed'
-                  ? `PENALTY MISSED! ${playerName || teamLabel} (${teamLabel}) fails to convert from the spot (${evMinute}').`
-                  : evType === 'yellow_card' || evType === 'red_card'
-                    ? `${evType === 'red_card' ? 'Red' : 'Yellow'} card shown to ${playerName || teamLabel} (${teamLabel}).`
-                    : evType === 'substitution'
-                      ? `Substitution [${teamLabel}]: ${playerName || 'Sub On'} replaces ${assistPlayerName || 'Starter'}.`
-                      : '');
+            await tx
+              .update(matchEvents)
+              .set({
+                assistPlayerId: finalAssistDisplay ? nextAssistId : null,
+                assistPlayerName: finalAssistDisplay,
+              })
+              .where(and(eq(matchEvents.id, eventId), eq(matchEvents.fixtureId, fId)));
 
-            if (autoText) {
-              const commType =
-                evType === 'goal' || evType === 'penalty_goal' || evType === 'own_goal'
-                  ? 'goal'
-                  : evType === 'penalty_missed'
-                    ? 'chance'
-                    : evType === 'yellow_card' || evType === 'red_card'
-                      ? 'card'
-                      : evType === 'substitution'
-                        ? 'sub'
-                        : 'info';
+            const goalCommId = `ev-${eventId}`;
+            const assistCommId = `${goalCommId}-assist`;
+            existingComm = existingComm.filter((c) => c.id !== assistCommId);
+
+            const teamObj = targetEv.teamId === fx.homeTeamId ? homeTeam : awayTeam;
+            const oppObj = targetEv.teamId === fx.homeTeamId ? awayTeam : homeTeam;
+            const matchedScorer = teamSquad.find(
+              (p) =>
+                (targetEv.playerId && p.id === targetEv.playerId) ||
+                p.fullName.trim().toLowerCase() === (targetEv.playerName || '').trim().toLowerCase()
+            );
+            const builtPair = buildAutoCommentaryItems({
+              id: goalCommId,
+              eventType: targetEv.eventType,
+              minute: targetEv.minute,
+              displayMinute: targetEv.displayMinute || undefined,
+              teamId: targetEv.teamId,
+              teamName: teamObj?.name ?? 'Team',
+              opponentTeamName: oppObj?.name ?? 'Opponent',
+              playerId: targetEv.playerId,
+              playerName: targetEv.playerName,
+              shirtNumber: matchedScorer?.shirtNumber ?? null,
+              assistPlayerName: finalAssistDisplay,
+              assistShirtNumber: matchedSquadAssist?.shirtNumber ?? null,
+            });
+
+            let goalIdx = existingComm.findIndex((c) => c.id === goalCommId);
+            if (goalIdx < 0) {
+              goalIdx = existingComm.findIndex(
+                (c) =>
+                  Number(c.minute) === targetEv.minute &&
+                  Number(c.teamId) === targetEv.teamId &&
+                  (c.type === 'goal' || c.type === 'penalty_goal')
+              );
+              if (goalIdx >= 0) {
+                existingComm[goalIdx] = { ...existingComm[goalIdx], id: goalCommId };
+              }
+            }
+
+            if (goalIdx >= 0) {
+              if (builtPair[1]) {
+                existingComm.splice(goalIdx + 1, 0, builtPair[1] as unknown as Record<string, unknown>);
+              }
+            } else if (builtPair.length > 0) {
+              existingComm = [
+                ...(builtPair as unknown as Array<Record<string, unknown>>),
+                ...existingComm,
+              ].slice(0, 160);
+            }
+
+            nextMinute = fx.status === 'live' ? currentMinute : (fx.liveMinute ?? nextMinute);
+            nextPeriod = fx.livePeriod || nextPeriod;
+            summary = finalAssistDisplay
+              ? `Added/updated assist by ${finalAssistDisplay} on ${targetEv.playerName || 'goal'} (${targetEv.displayMinute || targetEv.minute + "'"}).`
+              : `Cleared assist on ${targetEv.playerName || 'goal'} (${targetEv.displayMinute || targetEv.minute + "'"}).`;
+          } else if (actionType === 'remove_event') {
+            const eventIdToRemove = Number(body.eventId);
+            if (!Number.isInteger(eventIdToRemove) || eventIdToRemove <= 0) {
+              validationError = 'Valid eventId is required to remove/disallow a live event.';
+              return null;
+            }
+            const [targetEv] = await tx
+              .select()
+              .from(matchEvents)
+              .where(and(eq(matchEvents.id, eventIdToRemove), eq(matchEvents.fixtureId, fId)))
+              .limit(1);
+            if (!targetEv) {
+              validationError = 'Match event not found.';
+              return null;
+            }
+
+            const disallowReason =
+              typeof body.reason === 'string' && body.reason.trim()
+                ? body.reason.trim().slice(0, 80)
+                : 'Disallowed (Offside / Foul in build-up)';
+
+            await tx
+              .delete(matchEvents)
+              .where(and(eq(matchEvents.id, eventIdToRemove), eq(matchEvents.fixtureId, fId)));
+
+            const remainingEvents = await tx
+              .select()
+              .from(matchEvents)
+              .where(eq(matchEvents.fixtureId, fId))
+              .orderBy(asc(matchEvents.minute), asc(matchEvents.id));
+
+            // Recompute total score & half-time score automatically from remaining goal events
+            let recHome = 0;
+            let recAway = 0;
+            let recHtHome = 0;
+            let recHtAway = 0;
+
+            for (const ev of remainingEvents) {
+              const is1H = isFirstHalfEvent(ev, halfDur);
+              if (ev.eventType === 'goal' || ev.eventType === 'penalty_goal') {
+                if (ev.teamId === fx.homeTeamId) {
+                  recHome += 1;
+                  if (is1H) recHtHome += 1;
+                } else if (ev.teamId === fx.awayTeamId) {
+                  recAway += 1;
+                  if (is1H) recHtAway += 1;
+                }
+              } else if (ev.eventType === 'own_goal') {
+                if (ev.teamId === fx.homeTeamId) {
+                  recAway += 1;
+                  if (is1H) recHtAway += 1;
+                } else if (ev.teamId === fx.awayTeamId) {
+                  recHome += 1;
+                  if (is1H) recHtHome += 1;
+                }
+              }
+            }
+
+            nextHomeGoals = recHome;
+            nextAwayGoals = recAway;
+            if (
+              halfTimeHome !== null ||
+              fx.livePeriod === 'Half Time' ||
+              fx.livePeriod === '2nd Half' ||
+              fx.livePeriod === 'Added Time'
+            ) {
+              halfTimeHome = recHtHome;
+              halfTimeAway = recHtAway;
+            }
+
+            // Cleanly remove old commentary entries tied to this event ID and record disallowance notice for goals
+            existingComm = existingComm.filter(
+              (c) => c.id !== `ev-${eventIdToRemove}` && c.id !== `ev-${eventIdToRemove}-assist`
+            );
+            const wasGoal =
+              targetEv.eventType === 'goal' ||
+              targetEv.eventType === 'penalty_goal' ||
+              targetEv.eventType === 'own_goal';
+            if (wasGoal) {
+              const dispMin = formatMatchMinuteDisplay(currentMinute, nextPeriod, appliedAdded1st, appliedAdded2nd, halfDur);
               existingComm = [
                 {
-                  id: `live-${Date.now()}`,
-                  minute: evMinute,
-                  type: commType,
-                  text: autoText,
+                  id: `disallowed-${eventIdToRemove}-${Date.now()}`,
+                  minute: currentMinute,
+                  displayMinute: dispMin,
+                  teamId: targetEv.teamId,
+                  type: 'info',
+                  text: `GOAL DISALLOWED (${disallowReason}): ${targetEv.playerName || 'Effort'} chalked off. Score stands at ${homeTeam?.shortName ?? 'HOME'} ${recHome} - ${recAway} ${awayTeam?.shortName ?? 'AWAY'}.`,
                 },
                 ...existingComm,
-              ].slice(0, 120);
+              ].slice(0, 160);
             }
 
+            existingStats = deriveStatsFromEvents(
+              remainingEvents,
+              homeTId,
+              awayTId,
+              existingStats
+            ) as unknown as Record<string, number>;
+
+            summary = `Removed/disallowed ${targetEv.eventType} (${targetEv.playerName || targetEv.minute + "'"}) — ${disallowReason}. Score recounted to ${recHome}-${recAway}.`;
+          } else if (actionType === 'quick_event') {
+            const evMinute =
+              body.minute !== undefined && body.minute !== '' && body.minute !== null
+                ? Math.max(1, Math.min(fullDur + 40, Number(body.minute) || currentMinute))
+                : Math.max(1, currentMinute);
+            let evType = String(body.eventType || 'commentary');
+            const evTeamId = Number(body.teamId) || (fx.homeTeamId ?? 0);
+            let playerId = Number(body.playerId) > 0 ? Number(body.playerId) : null;
+            let playerName = typeof body.playerName === 'string' ? body.playerName.trim().slice(0, 120) : '';
+            const assistPlayerId = Number(body.assistPlayerId) > 0 ? Number(body.assistPlayerId) : null;
+            const assistPlayerName =
+              typeof body.assistPlayerName === 'string' ? body.assistPlayerName.trim().slice(0, 120) : '';
+            let dismissalReason =
+              typeof body.dismissalReason === 'string' ? body.dismissalReason.trim().slice(0, 60) : '';
+            const commentText =
+              typeof body.commentaryText === 'string' ? body.commentaryText.trim().slice(0, 400) : '';
+
+            const displayMinStr =
+              typeof body.displayMinute === 'string' && body.displayMinute.trim()
+                ? body.displayMinute.trim().slice(0, 16)
+                : formatMatchMinuteDisplay(evMinute, nextPeriod, nextAdded1st, nextAdded2nd, halfDur);
+
+            const currentMatchEvents = await tx
+              .select()
+              .from(matchEvents)
+              .where(eq(matchEvents.fixtureId, fId));
+
+            const teamSquad = squadRows.filter((p) => p.teamId === evTeamId);
+            const playerStates = getFixturePlayerStates({
+              lineups: parsedLineups as unknown as Parameters<typeof getFixturePlayerStates>[0]['lineups'],
+              events: currentMatchEvents,
+              squadPlayers: teamSquad,
+              teamId: evTeamId,
+              isHome: evTeamId === homeTId,
+            });
+
+            // Auto-resolve active Goalkeeper when recording a GK Save without explicit selection
+            if (evType === 'save' && !playerId && !playerName && playerStates.activeGk) {
+              playerId = playerStates.activeGk.playerId;
+              playerName = playerStates.activeGk.fullName;
+            }
+
+            if (evType !== 'commentary') {
+              if ((playerId || playerName) && playerStates.isSentOff(playerId, playerName)) {
+                validationError = `${playerName || 'Selected player'} has already been sent off and cannot contribute to further match events.`;
+                return null;
+              }
+              if ((assistPlayerId || assistPlayerName) && playerStates.isSentOff(assistPlayerId, assistPlayerName)) {
+                validationError = `${assistPlayerName || 'Selected player'} has already been sent off and cannot be used for assists or substitutions.`;
+                return null;
+              }
+
+              if (playerStates.hasConfirmedLineup) {
+                if (
+                  (ON_PITCH_RESTRICTED_EVENT_TYPES as string[]).includes(evType) &&
+                  (playerId || playerName) &&
+                  !playerStates.isOnPitch(playerId, playerName)
+                ) {
+                  validationError = `${playerName || 'Selected player'} is on the substitute bench and cannot record an on-pitch ${evType.replace(/_/g, ' ')} event.`;
+                  return null;
+                }
+                if (
+                  (evType === 'goal' || evType === 'penalty_goal') &&
+                  (assistPlayerId || assistPlayerName) &&
+                  !playerStates.isOnPitch(assistPlayerId, assistPlayerName)
+                ) {
+                  validationError = `${assistPlayerName || 'Assisting player'} is on the substitute bench and cannot record an assist.`;
+                  return null;
+                }
+                if (evType === 'substitution') {
+                  if ((playerId || playerName) && playerStates.isOnPitch(playerId, playerName)) {
+                    validationError = `${playerName || 'Player'} is already on the pitch.`;
+                    return null;
+                  }
+                  if ((assistPlayerId || assistPlayerName) && !playerStates.isOnPitch(assistPlayerId, assistPlayerName)) {
+                    validationError = `${assistPlayerName || 'Player'} is not currently on the pitch to be substituted off.`;
+                    return null;
+                  }
+                }
+              }
+            }
+
+            // Automatic 2nd yellow -> Red Card escalation
+            if (evType === 'yellow_card' && (playerId || playerName)) {
+              const priorYellow = currentMatchEvents.some((prev) => {
+                if (prev.teamId !== evTeamId || prev.eventType !== 'yellow_card') return false;
+                if (playerId && prev.playerId) return prev.playerId === playerId;
+                return (
+                  playerName &&
+                  prev.playerName.trim().toLowerCase() === playerName.toLowerCase()
+                );
+              });
+              const alreadyDismissed = currentMatchEvents.some((prev) => {
+                if (prev.teamId !== evTeamId) return false;
+                if (prev.eventType !== 'red_card' && prev.eventType !== 'second_yellow') return false;
+                if (playerId && prev.playerId) return prev.playerId === playerId;
+                return (
+                  playerName &&
+                  prev.playerName.trim().toLowerCase() === playerName.toLowerCase()
+                );
+              });
+              if (priorYellow && !alreadyDismissed) {
+                evType = 'second_yellow';
+                dismissalReason = 'second_yellow';
+                escalatedSecondYellow = true;
+              }
+            } else if (evType === 'second_yellow') {
+              if (!playerStates.hasActiveYellow(playerId, playerName)) {
+                validationError = `${playerName || 'Selected player'} has not received a yellow card yet. Only players already booked with a yellow card can receive a Second Yellow Card.`;
+                return null;
+              }
+              dismissalReason = 'second_yellow';
+            } else if (evType === 'red_card' && !dismissalReason) {
+              dismissalReason = 'violent_conduct';
+            }
+
+            let createdEventId: number | null = null;
+            if ((MATCH_EVENT_TYPES as readonly string[]).includes(evType)) {
+              const [insertedEv] = await tx
+                .insert(matchEvents)
+                .values({
+                  fixtureId: fId,
+                  teamId: evTeamId,
+                  playerId,
+                  playerName,
+                  assistPlayerId,
+                  assistPlayerName,
+                  eventType: evType,
+                  minute: evMinute,
+                  displayMinute: displayMinStr,
+                  dismissalReason,
+                  recordedByUserId: user.id,
+                  recordedByEmail: user.email,
+                  notes: nextPeriod === '1st Half' ? '[1H]' : nextPeriod === '2nd Half' ? '[2H]' : '',
+                })
+                .returning();
+
+              createdEventId = insertedEv.id;
+              currentMatchEvents.push(insertedEv);
+
+              if (evType === 'goal' || evType === 'penalty_goal') {
+                if (evTeamId === homeTId) nextHomeGoals += 1;
+                else if (evTeamId === awayTId) nextAwayGoals += 1;
+              } else if (evType === 'own_goal') {
+                if (evTeamId === homeTId) nextAwayGoals += 1;
+                else if (evTeamId === awayTId) nextHomeGoals += 1;
+              }
+            }
+
+            const activeCounts = computeActivePlayersCount(currentMatchEvents, homeTId, awayTId);
+            const teamObj = evTeamId === homeTId ? homeTeam : awayTeam;
+            const oppObj = evTeamId === homeTId ? awayTeam : homeTeam;
+            const activeAfter = evTeamId === homeTId ? activeCounts.home : activeCounts.away;
+
+            const matchedSquadPlayer = teamSquad.find(
+              (p) =>
+                (playerId && p.id === playerId) ||
+                (playerName && p.fullName.trim().toLowerCase() === playerName.toLowerCase())
+            );
+            const matchedSquadAssist = teamSquad.find(
+              (p) =>
+                (assistPlayerId && p.id === assistPlayerId) ||
+                (assistPlayerName && p.fullName.trim().toLowerCase() === assistPlayerName.toLowerCase())
+            );
+            const allCombinedPlayers = [...playerStates.onPitch, ...playerStates.bench, ...playerStates.sentOff];
+            const matchedStatePlayer = allCombinedPlayers.find(
+              (p) =>
+                (playerId && p.playerId === playerId) ||
+                (playerName && p.fullName.trim().toLowerCase() === playerName.toLowerCase())
+            );
+            const matchedStateAssist = allCombinedPlayers.find(
+              (p) =>
+                (assistPlayerId && p.playerId === assistPlayerId) ||
+                (assistPlayerName && p.fullName.trim().toLowerCase() === assistPlayerName.toLowerCase())
+            );
+
+            const playerJerseyDisplay = playerName
+              ? resolveShortJerseyName(playerName, matchedSquadPlayer?.jerseyName || matchedStatePlayer?.jerseyName)
+              : teamObj?.shortName || 'Player';
+            const assistJerseyDisplay = assistPlayerName
+              ? resolveShortJerseyName(assistPlayerName, matchedSquadAssist?.jerseyName || matchedStateAssist?.jerseyName)
+              : '';
+            const playerShirtNum = matchedSquadPlayer?.shirtNumber ?? matchedStatePlayer?.shirtNumber ?? null;
+            const assistShirtNum = matchedSquadAssist?.shirtNumber ?? matchedStateAssist?.shirtNumber ?? null;
+
+            const commentaryBaseId = createdEventId ? `ev-${createdEventId}` : `live-${Date.now()}`;
+            const generatedItems = buildAutoCommentaryItems({
+              id: commentaryBaseId,
+              eventType: evType,
+              minute: evMinute,
+              displayMinute: displayMinStr,
+              teamId: evTeamId,
+              teamName: teamObj?.name ?? 'Team',
+              opponentTeamName: oppObj?.name ?? 'Opponent',
+              playerId,
+              playerName: playerJerseyDisplay,
+              shirtNumber: playerShirtNum,
+              assistPlayerName: assistJerseyDisplay,
+              assistShirtNumber: assistShirtNum,
+              dismissalReason,
+              activePlayersAfter: activeAfter,
+            });
+
+            if (commentText) {
+              existingComm = [
+                {
+                  id: commentaryBaseId,
+                  minute: evMinute,
+                  displayMinute: displayMinStr,
+                  teamId: evTeamId,
+                  playerId,
+                  eventType: evType,
+                  type: generatedItems[0]?.type ?? 'info',
+                  text: commentText,
+                },
+                ...(generatedItems.length > 1
+                  ? (generatedItems.slice(1) as unknown as Array<Record<string, unknown>>)
+                  : []),
+                ...existingComm,
+              ].slice(0, 160);
+            } else if (generatedItems.length > 0) {
+              existingComm = [
+                ...(generatedItems as unknown as Array<Record<string, unknown>>),
+                ...existingComm,
+              ].slice(0, 160);
+            }
+
+            if (evType === 'goal' || evType === 'penalty_goal' || evType === 'own_goal') {
+              const beneficiaryTeam =
+                evType === 'own_goal'
+                  ? (evTeamId === homeTId ? awayTeam : homeTeam)
+                  : teamObj;
+              const goalLine = commentText || generatedItems[0]?.text || `Goal for ${beneficiaryTeam?.name ?? 'Club'}!`;
+              liveGoalNotifData = {
+                title: `GOAL! ${beneficiaryTeam?.shortName ?? 'GOAL'} (${displayMinStr}) · ${homeTeam?.shortName ?? 'HOME'} ${nextHomeGoals}-${nextAwayGoals} ${awayTeam?.shortName ?? 'AWAY'}`,
+                message: `${goalLine} (${homeTeam?.name ?? 'Home'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.name ?? 'Away'})`,
+              };
+            }
+
+            existingStats = deriveStatsFromEvents(
+              currentMatchEvents,
+              homeTId,
+              awayTId,
+              existingStats
+            ) as unknown as Record<string, number>;
+
             if (fx.status !== 'live') {
-              nextPeriod = evMinute > 45 ? '2nd Half' : '1st Half';
+              nextPeriod = evMinute > halfDur ? '2nd Half' : '1st Half';
               nextClockStartedAt = new Date();
               nextMinute = evMinute;
+              nextBaseMinute = evMinute;
+            } else {
+              nextMinute = currentMinute;
+              nextBaseMinute = fx.liveClockStartedAt
+                ? fx.liveBaseMinute ?? currentMinute
+                : currentMinute;
             }
-            summary = `Live update (${evMinute}'): ${autoText || evType}`;
+            summary = `Live update (${displayMinStr}): ${commentText || generatedItems[0]?.text || evType}`;
           }
 
           const isEndMatch = actionType === 'end_match';
+          const isEditOnFullTime = actionType === 'edit_event' && fx.status === 'full_time';
+          const shouldBecomeLive =
+            actionType !== 'set_added_time' &&
+            actionType !== 'remove_event' &&
+            actionType !== 'edit_event' &&
+            !isEndMatch;
 
           await tx
             .update(fixtures)
             .set({
-              status: isEndMatch ? 'full_time' : 'live',
+              status: isEndMatch ? 'full_time' : shouldBecomeLive ? 'live' : fx.status,
               homeScore: nextHomeGoals,
               awayScore: nextAwayGoals,
               liveMinute: nextMinute,
-              liveBaseMinute: nextMinute,
+              liveBaseMinute: nextBaseMinute,
               liveClockStartedAt: isEndMatch ? null : nextClockStartedAt,
               livePeriod: nextPeriod,
+              addedTimeFirstHalf: appliedAdded1st,
+              addedTimeSecondHalf: appliedAdded2nd,
               updatedAt: new Date(),
             })
             .where(eq(fixtures.id, fId));
+
+          const sortedCommentaryJson = JSON.stringify(
+            sortCommentaryNewestFirst(
+              existingComm as Array<{
+                id?: string;
+                minute: number;
+                displayMinute?: string | null;
+                type?: string | null;
+                eventType?: string | null;
+                text?: string | null;
+              }>,
+              halfDur
+            )
+          );
 
           await tx
             .insert(matchResults)
@@ -3735,8 +6034,9 @@ async function startServer() {
               awayGoals: nextAwayGoals,
               halfTimeHome,
               halfTimeAway,
-              commentaryJson: JSON.stringify(existingComm),
-              status: isEndMatch ? 'confirmed' : 'draft',
+              statsJson: JSON.stringify(existingStats),
+              commentaryJson: sortedCommentaryJson,
+              status: isEndMatch || isEditOnFullTime ? 'confirmed' : 'draft',
               confirmedByUserId: isEndMatch ? user.id : null,
               confirmedAt: isEndMatch ? new Date() : null,
             })
@@ -3747,14 +6047,15 @@ async function startServer() {
                 awayGoals: nextAwayGoals,
                 ...(halfTimeHome !== null ? { halfTimeHome } : {}),
                 ...(halfTimeAway !== null ? { halfTimeAway } : {}),
-                commentaryJson: JSON.stringify(existingComm),
-                status: isEndMatch ? 'confirmed' : 'draft',
+                statsJson: JSON.stringify(existingStats),
+                commentaryJson: sortedCommentaryJson,
+                status: isEndMatch || isEditOnFullTime ? 'confirmed' : existingRes?.status === 'confirmed' ? 'confirmed' : 'draft',
                 ...(isEndMatch ? { confirmedByUserId: user.id, confirmedAt: new Date() } : {}),
                 updatedAt: new Date(),
               },
             });
 
-          if (isEndMatch) {
+          if (isEndMatch || isEditOnFullTime) {
             await recalculateSeasonStandingsAndPlayers(tx, fx.seasonId);
           }
 
@@ -3768,6 +6069,7 @@ async function startServer() {
             summary,
           });
 
+          const extraNotifs: Array<Awaited<ReturnType<typeof dispatchNotification>>> = [];
           const notif =
             actionType === 'kickoff'
               ? await dispatchNotification(tx, {
@@ -3781,26 +6083,115 @@ async function startServer() {
                 ? await dispatchNotification(tx, {
                     type: 'published_result',
                     title: `Full Time: ${homeTeam?.shortName ?? 'HOME'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.shortName ?? 'AWAY'}`,
-                    message: `${homeTeam?.name ?? 'Home'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.name ?? 'Away'} (Matchday ${fx.matchweek}). Standings updated.`,
+                    message: `${homeTeam?.name ?? 'Home'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.name ?? 'Away'} (${formatStageLabel(fx.stage, fx.matchweek)}). Table updated.`,
                     linkUrl: `/match/${fId}`,
                     seasonId: fx.seasonId,
                     isImportant: true,
                   })
-                : null;
+                : liveGoalNotifData
+                  ? await dispatchNotification(tx, {
+                      type: 'live_goal',
+                      title: liveGoalNotifData.title,
+                      message: liveGoalNotifData.message,
+                      linkUrl: `/match/${fId}`,
+                      seasonId: fx.seasonId,
+                      isImportant: true,
+                    })
+                  : null;
 
-          return { notif, nextMinute, nextPeriod, nextHomeGoals, nextAwayGoals, isEndMatch };
+          let leaderNewsCreated = false;
+          if (beforeStandingsState) {
+            const afterStandingsState = await getEffectiveSeasonStandingsWithLive(tx, fx.seasonId);
+            const leaderRes = await checkAndNotifyTableLeaderChange(tx, {
+              seasonId: fx.seasonId,
+              fx,
+              beforeStandings: beforeStandingsState.standings,
+              afterStandings: afterStandingsState.standings,
+              homeTeamName: homeTeam?.name ?? 'Home',
+              awayTeamName: awayTeam?.name ?? 'Away',
+              hg: nextHomeGoals,
+              ag: nextAwayGoals,
+              userId: user.id,
+              isLiveMatch: !isEndMatch && fx.status !== 'full_time',
+            });
+            if (leaderRes) {
+              leaderNewsCreated = true;
+              extraNotifs.push(leaderRes.notif);
+            }
+          }
+
+          return {
+            notif,
+            extraNotifs,
+            leaderNewsCreated,
+            isEditOnFullTime,
+            nextMinute,
+            nextPeriod,
+            nextHomeGoals,
+            nextAwayGoals,
+            addedTimeFirstHalf: appliedAdded1st,
+            addedTimeSecondHalf: appliedAdded2nd,
+            escalatedSecondYellow,
+            isEndMatch,
+          };
         });
 
+        if (validationError || !outcome) {
+          res.status(400).json({ error: validationError || 'Validation failed.' });
+          return;
+        }
+
         broadcastSyncEvent('sync', {
-          scope: outcome.isEndMatch ? 'results_standings' : 'live_match',
+          scope: outcome.isEndMatch || outcome.isEditOnFullTime ? 'results_standings' : 'live_match',
           fixtureId: fId,
           seasonId: fx.seasonId,
         });
+        if (outcome.leaderNewsCreated) {
+          broadcastSyncEvent('sync', { scope: 'news', action: 'created', seasonId: fx.seasonId });
+        }
         if (outcome.notif) {
           void sendWebPushBroadcast(outcome.notif);
         }
+        for (const extraN of outcome.extraNotifs) {
+          if (extraN) void sendWebPushBroadcast(extraN);
+        }
 
-        res.json({ ok: true, ...outcome });
+        const [updatedFxRow] = await db.select().from(fixtures).where(eq(fixtures.id, fId)).limit(1);
+        const [enrichedFx] = updatedFxRow ? await enrichFixtures([updatedFxRow]) : [null];
+        const [updatedResRow] = await db.select().from(matchResults).where(eq(matchResults.fixtureId, fId)).limit(1);
+        const updatedEventsRaw = await db
+          .select()
+          .from(matchEvents)
+          .where(eq(matchEvents.fixtureId, fId))
+          .orderBy(asc(matchEvents.minute), asc(matchEvents.id));
+
+        const jById = new Map<number, string>();
+        const jByName = new Map<string, string>();
+        for (const p of squadRows) {
+          if (p.jerseyName?.trim()) {
+            jById.set(p.id, p.jerseyName.trim());
+            jByName.set(`${p.teamId}:${p.fullName.trim().toLowerCase()}`, p.jerseyName.trim());
+          }
+        }
+        const updatedEvents = updatedEventsRaw.map((ev) => ({
+          ...ev,
+          playerJerseyName:
+            (ev.playerId ? jById.get(ev.playerId) : undefined) ||
+            jByName.get(`${ev.teamId}:${ev.playerName.trim().toLowerCase()}`) ||
+            '',
+          assistJerseyName:
+            (ev.assistPlayerId ? jById.get(ev.assistPlayerId) : undefined) ||
+            jByName.get(`${ev.teamId}:${ev.assistPlayerName.trim().toLowerCase()}`) ||
+            '',
+        }));
+
+        res.json({
+          ok: true,
+          ...outcome,
+          fixture: enrichedFx
+            ? { ...enrichedFx, resultDetail: updatedResRow ?? null, events: updatedEvents }
+            : null,
+        });
       } catch (err) {
         console.error('Live match action error:', err);
         res.status(500).json({ error: 'Failed to apply live match action.' });
@@ -3820,11 +6211,28 @@ async function startServer() {
           .from(seasons)
           .orderBy(desc(seasons.startDate), desc(seasons.id));
         const allRegs = await db.select().from(teamRegistrations);
+        const allGroups = await db.select().from(competitionGroups).orderBy(asc(competitionGroups.sortOrder), asc(competitionGroups.id));
+
         res.json({
-          seasons: allSeasons.map((s) => ({
-            ...s,
-            registeredTeamIds: allRegs.filter((r) => r.seasonId === s.id).map((r) => r.teamId),
-          })),
+          seasons: allSeasons.map((s) => {
+            const sRegs = allRegs.filter((r) => r.seasonId === s.id);
+            const sGroups = allGroups.filter((g) => g.seasonId === s.id);
+            const groupAssignments: Record<string, number[]> = {};
+            for (const g of sGroups) {
+              groupAssignments[g.name] = sRegs
+                .filter((r) => (r.groupName || '').trim().toLowerCase() === g.name.trim().toLowerCase())
+                .map((r) => r.teamId);
+            }
+            return {
+              ...s,
+              registeredTeamIds: sRegs.map((r) => r.teamId),
+              groups: sGroups.map((g) => ({
+                ...g,
+                teamIds: groupAssignments[g.name] || [],
+              })),
+              groupAssignments,
+            };
+          }),
         });
       } catch (err) {
         console.error('Admin seasons error:', err);
@@ -3846,25 +6254,40 @@ async function startServer() {
           endDate,
           status,
           competitionFormat,
+          competitionType,
+          defaultHalfMinutes,
+          qualifiersPerGroup,
+          knockoutRounds,
           pointsWin,
           pointsDraw,
           pointsLoss,
           tieBreakerOrder,
           description,
           teamIds,
+          groups,
         } = req.body ?? {};
 
         if (!name || typeof name !== 'string' || !startDate || !endDate) {
-          res.status(400).json({ error: 'Season name, start date, and end date are required.' });
+          res.status(400).json({ error: 'Competition name, start date, and end date are required.' });
           return;
         }
 
         const slug = `${slugify(name)}-${Date.now().toString(36).slice(-4)}`;
-        const allowedFormats = ['round_robin_single', 'round_robin_double', 'group_knockout'];
+        const allowedFormats = ['round_robin_single', 'round_robin_double', 'group_knockout', 'knockout_bracket', 'friendly_series'];
+        const allowedTypes = ['league', 'cup_groups_knockout', 'knockout', 'friendly'];
+        const cType = allowedTypes.includes(String(competitionType)) ? String(competitionType) : 'league';
         const format = allowedFormats.includes(String(competitionFormat))
           ? String(competitionFormat)
-          : 'round_robin_double';
+          : cType === 'cup_groups_knockout'
+            ? 'group_knockout'
+            : cType === 'knockout'
+              ? 'knockout_bracket'
+              : cType === 'friendly'
+                ? 'friendly_series'
+                : 'round_robin_double';
         const nextStatus = ['upcoming', 'active'].includes(String(status)) ? String(status) : 'upcoming';
+        const halfMins = Math.max(5, Math.min(60, Math.round(Number(defaultHalfMinutes) || 45)));
+        const qualCount = Math.max(1, Math.min(8, Math.round(Number(qualifiersPerGroup) || 2)));
 
         const { created, notif } = await db.transaction(async (tx) => {
           if (nextStatus === 'active') {
@@ -3883,6 +6306,10 @@ async function startServer() {
               endDate: String(endDate),
               status: nextStatus,
               competitionFormat: format,
+              competitionType: cType,
+              defaultHalfMinutes: halfMins,
+              qualifiersPerGroup: qualCount,
+              knockoutRounds: typeof knockoutRounds === 'string' ? knockoutRounds.trim().slice(0, 200) : '',
               pointsWin: Number.isInteger(Number(pointsWin)) ? Number(pointsWin) : 3,
               pointsDraw: Number.isInteger(Number(pointsDraw)) ? Number(pointsDraw) : 1,
               pointsLoss: Number.isInteger(Number(pointsLoss)) ? Number(pointsLoss) : 0,
@@ -3895,14 +6322,47 @@ async function startServer() {
             })
             .returning();
 
-          if (Array.isArray(teamIds) && teamIds.length > 0) {
-            const validIds = teamIds.map(Number).filter((id) => Number.isInteger(id) && id > 0);
-            if (validIds.length > 0) {
-              await tx.insert(teamRegistrations).values(
-                validIds.map((tid) => ({ seasonId: season.id, teamId: tid, status: 'approved' }))
-              );
-              await recalculateSeasonStandingsAndPlayers(tx, season.id);
+          const teamGroupById = new Map<number, string>();
+          if (Array.isArray(groups) && groups.length > 0) {
+            for (let idx = 0; idx < groups.length; idx++) {
+              const g = groups[idx];
+              const gName = typeof g?.name === 'string' ? g.name.trim().slice(0, 60) : '';
+              if (!gName) continue;
+              const gQual = Math.max(1, Math.min(8, Number(g?.qualifiersCount) || qualCount));
+              await tx.insert(competitionGroups).values({
+                seasonId: season.id,
+                name: gName,
+                qualifiersCount: gQual,
+                sortOrder: idx + 1,
+              });
+              if (Array.isArray(g?.teamIds)) {
+                for (const tid of g.teamIds) {
+                  const nTid = Number(tid);
+                  if (Number.isInteger(nTid) && nTid > 0) teamGroupById.set(nTid, gName);
+                }
+              }
             }
+          }
+
+          const allTeamIdSet = new Set<number>();
+          if (Array.isArray(teamIds)) {
+            for (const tid of teamIds) {
+              const nTid = Number(tid);
+              if (Number.isInteger(nTid) && nTid > 0) allTeamIdSet.add(nTid);
+            }
+          }
+          for (const tid of teamGroupById.keys()) allTeamIdSet.add(tid);
+
+          if (allTeamIdSet.size > 0) {
+            await tx.insert(teamRegistrations).values(
+              Array.from(allTeamIdSet).map((tid) => ({
+                seasonId: season.id,
+                teamId: tid,
+                groupName: teamGroupById.get(tid) || '',
+                status: 'approved',
+              }))
+            );
+            await recalculateSeasonStandingsAndPlayers(tx, season.id);
           }
 
           await tx.insert(adminActivityLogs).values({
@@ -3912,13 +6372,13 @@ async function startServer() {
             action: 'CREATE_SEASON',
             entityType: 'season',
             entityId: String(season.id),
-            summary: `Created new season "${season.name}" (${season.competitionFormat}, status: ${season.status}).`,
+            summary: `Created competition "${season.name}" (${cType} / ${format}, ${halfMins}m halves, status: ${season.status}).`,
           });
 
           const n = await dispatchNotification(tx, {
             type: 'new_season',
-            title: `New Season Announced: ${season.name}`,
-            message: `${season.name} is now ${season.status}. Previous season archives remain preserved.`,
+            title: `New Competition Announced: ${season.name}`,
+            message: `${season.name} is now ${season.status}.`,
             linkUrl: '/seasons',
             seasonId: season.id,
             isImportant: true,
@@ -3933,7 +6393,7 @@ async function startServer() {
         res.status(201).json({ season: created });
       } catch (err) {
         console.error('Create season error:', err);
-        res.status(500).json({ error: 'Failed to create season.' });
+        res.status(500).json({ error: 'Failed to create competition/season.' });
       }
     }
   );
@@ -3982,6 +6442,20 @@ async function startServer() {
               status: nextStatus,
               competitionFormat:
                 typeof body.competitionFormat === 'string' ? body.competitionFormat : existing.competitionFormat,
+              competitionType:
+                typeof body.competitionType === 'string' && ['league', 'cup_groups_knockout', 'knockout', 'friendly'].includes(body.competitionType)
+                  ? body.competitionType
+                  : existing.competitionType,
+              defaultHalfMinutes:
+                body.defaultHalfMinutes !== undefined
+                  ? Math.max(5, Math.min(60, Math.round(Number(body.defaultHalfMinutes) || 45)))
+                  : existing.defaultHalfMinutes,
+              qualifiersPerGroup:
+                body.qualifiersPerGroup !== undefined
+                  ? Math.max(1, Math.min(8, Math.round(Number(body.qualifiersPerGroup) || 2)))
+                  : existing.qualifiersPerGroup,
+              knockoutRounds:
+                typeof body.knockoutRounds === 'string' ? body.knockoutRounds.trim().slice(0, 200) : existing.knockoutRounds,
               pointsWin: body.pointsWin !== undefined ? Number(body.pointsWin) : existing.pointsWin,
               pointsDraw: body.pointsDraw !== undefined ? Number(body.pointsDraw) : existing.pointsDraw,
               pointsLoss: body.pointsLoss !== undefined ? Number(body.pointsLoss) : existing.pointsLoss,
@@ -4017,6 +6491,48 @@ async function startServer() {
             }
           }
 
+          if (Array.isArray(body.groups)) {
+            await tx.delete(competitionGroups).where(eq(competitionGroups.seasonId, seasonId));
+            const teamGroupMap = new Map<number, string>();
+            for (let idx = 0; idx < body.groups.length; idx++) {
+              const g = body.groups[idx];
+              const gName = typeof g?.name === 'string' ? g.name.trim().slice(0, 60) : '';
+              if (!gName) continue;
+              const gQual = Math.max(1, Math.min(8, Number(g?.qualifiersCount) || row.qualifiersPerGroup || 2));
+              await tx.insert(competitionGroups).values({
+                seasonId,
+                name: gName,
+                qualifiersCount: gQual,
+                sortOrder: idx + 1,
+              });
+              if (Array.isArray(g?.teamIds)) {
+                for (const tid of g.teamIds) {
+                  const nTid = Number(tid);
+                  if (Number.isInteger(nTid) && nTid > 0) teamGroupMap.set(nTid, gName);
+                }
+              }
+            }
+            const currRegs = await tx
+              .select()
+              .from(teamRegistrations)
+              .where(eq(teamRegistrations.seasonId, seasonId));
+            const regSet = new Set(currRegs.map((r) => r.teamId));
+            for (const reg of currRegs) {
+              await tx
+                .update(teamRegistrations)
+                .set({ groupName: teamGroupMap.get(reg.teamId) || '' })
+                .where(eq(teamRegistrations.id, reg.id));
+            }
+            for (const [tid, gName] of teamGroupMap.entries()) {
+              if (!regSet.has(tid)) {
+                await tx
+                  .insert(teamRegistrations)
+                  .values({ seasonId, teamId: tid, groupName: gName, status: 'approved' })
+                  .onConflictDoNothing();
+              }
+            }
+          }
+
           if (champId && champId !== existing.championTeamId) {
             const [champTeam] = await tx.select().from(teams).where(eq(teams.id, champId)).limit(1);
             if (champTeam) {
@@ -4043,7 +6559,7 @@ async function startServer() {
             action: 'UPDATE_SEASON',
             entityType: 'season',
             entityId: String(seasonId),
-            summary: `Updated season ${row.name} (status: ${row.status}, points: ${row.pointsWin}/${row.pointsDraw}/${row.pointsLoss}).`,
+            summary: `Updated competition ${row.name} (${row.competitionType}, status: ${row.status}, points: ${row.pointsWin}/${row.pointsDraw}/${row.pointsLoss}).`,
           });
 
           return row;
@@ -4053,7 +6569,84 @@ async function startServer() {
         res.json({ season: updated });
       } catch (err) {
         console.error('Update season error:', err);
-        res.status(500).json({ error: 'Failed to update season.' });
+        res.status(500).json({ error: 'Failed to update competition/season.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/admin/seasons/:id/groups',
+    requireAuth,
+    requireRoles('SUPER_ADMIN', 'LEAGUE_ADMIN'),
+    async (req: AuthRequest, res) => {
+      try {
+        const user = req.dbUser!;
+        const seasonId = Number(req.params.id);
+        const [season] = await db.select().from(seasons).where(eq(seasons.id, seasonId)).limit(1);
+        if (!season) {
+          res.status(404).json({ error: 'Competition/Season not found.' });
+          return;
+        }
+        const rawGroups = Array.isArray(req.body?.groups) ? req.body.groups : [];
+
+        await db.transaction(async (tx) => {
+          await tx.delete(competitionGroups).where(eq(competitionGroups.seasonId, seasonId));
+          const teamGroupMap = new Map<number, string>();
+          for (let idx = 0; idx < rawGroups.length; idx++) {
+            const g = rawGroups[idx];
+            const gName = typeof g?.name === 'string' ? g.name.trim().slice(0, 60) : '';
+            if (!gName) continue;
+            const gQual = Math.max(1, Math.min(8, Number(g?.qualifiersCount) || season.qualifiersPerGroup || 2));
+            await tx.insert(competitionGroups).values({
+              seasonId,
+              name: gName,
+              qualifiersCount: gQual,
+              sortOrder: idx + 1,
+            });
+            if (Array.isArray(g?.teamIds)) {
+              for (const tid of g.teamIds) {
+                const nTid = Number(tid);
+                if (Number.isInteger(nTid) && nTid > 0) teamGroupMap.set(nTid, gName);
+              }
+            }
+          }
+
+          const currRegs = await tx
+            .select()
+            .from(teamRegistrations)
+            .where(eq(teamRegistrations.seasonId, seasonId));
+          const regSet = new Set(currRegs.map((r) => r.teamId));
+          for (const reg of currRegs) {
+            await tx
+              .update(teamRegistrations)
+              .set({ groupName: teamGroupMap.get(reg.teamId) || '' })
+              .where(eq(teamRegistrations.id, reg.id));
+          }
+          for (const [tid, gName] of teamGroupMap.entries()) {
+            if (!regSet.has(tid)) {
+              await tx
+                .insert(teamRegistrations)
+                .values({ seasonId, teamId: tid, groupName: gName, status: 'approved' })
+                .onConflictDoNothing();
+            }
+          }
+
+          await tx.insert(adminActivityLogs).values({
+            userId: user.id,
+            actorEmail: user.email,
+            actorRole: user.roleName,
+            action: 'UPDATE_COMPETITION_GROUPS',
+            entityType: 'season',
+            entityId: String(seasonId),
+            summary: `Updated ${rawGroups.length} group(s) and team assignments for ${season.name}.`,
+          });
+        });
+
+        broadcastSyncEvent('sync', { scope: 'seasons', action: 'groups_updated', seasonId });
+        res.json({ ok: true });
+      } catch (err) {
+        console.error('Update competition groups error:', err);
+        res.status(500).json({ error: 'Failed to save competition groups.' });
       }
     }
   );
@@ -4296,7 +6889,12 @@ async function startServer() {
         }
 
         const body = req.body ?? {};
-        const cleanImg = body.imageUrl !== undefined ? sanitizeImageInput(body.imageUrl) : existing.imageUrl;
+        const cleanImg =
+          body.imageUrl !== undefined
+            ? body.imageUrl === existing.imageUrl && existing.imageUrl.startsWith('data:image/svg+xml;base64,')
+              ? existing.imageUrl
+              : sanitizeImageInput(body.imageUrl)
+            : existing.imageUrl;
         const nextStatus =
           typeof body.status === 'string' && ['draft', 'scheduled', 'published', 'archived'].includes(body.status)
             ? body.status
@@ -4591,6 +7189,210 @@ async function startServer() {
       } catch (err) {
         console.error('Delete user account error:', err);
         res.status(500).json({ error: 'Failed to delete user account.' });
+      }
+    }
+  );
+
+  // --- CO-ADMIN INVITATIONS (SUPER_ADMIN ONLY) ---
+  app.get(
+    '/api/admin/invitations',
+    requireAuth,
+    requireRoles('SUPER_ADMIN'),
+    async (_req, res) => {
+      try {
+        const rows = await db
+          .select({
+            id: adminInvitations.id,
+            email: adminInvitations.email,
+            displayName: adminInvitations.displayName,
+            roleName: adminInvitations.roleName,
+            managedTeamId: adminInvitations.managedTeamId,
+            status: adminInvitations.status,
+            attempts: adminInvitations.attempts,
+            invitedByEmail: adminInvitations.invitedByEmail,
+            expiresAt: adminInvitations.expiresAt,
+            acceptedAt: adminInvitations.acceptedAt,
+            createdAt: adminInvitations.createdAt,
+          })
+          .from(adminInvitations)
+          .orderBy(desc(adminInvitations.id))
+          .limit(50);
+        res.json({ invitations: rows });
+      } catch (err) {
+        console.error('List admin invitations error:', err);
+        res.status(500).json({ error: 'Failed to load co-admin invitations.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/invitations',
+    requireAuth,
+    requireRoles('SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      try {
+        const actor = req.dbUser!;
+        const { email, displayName, roleName, managedTeamId } = req.body ?? {};
+        const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+        if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+          res.status(400).json({ error: 'Please enter a valid email address.' });
+          return;
+        }
+
+        const allowedInviteRoles: RoleName[] = ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR', 'TEAM_MANAGER'];
+        const targetRole = String(roleName || 'LEAGUE_ADMIN') as RoleName;
+        if (!allowedInviteRoles.includes(targetRole)) {
+          res.status(400).json({ error: 'Select a valid administrative role.' });
+          return;
+        }
+
+        if (cleanEmail === actor.email.toLowerCase()) {
+          res.status(400).json({ error: 'You cannot invite your own currently signed-in email address.' });
+          return;
+        }
+
+        const [existingAdmin] = await db
+          .select({
+            id: users.id,
+            roleName: userRoles.name,
+            passwordHash: users.passwordHash,
+            isActive: users.isActive,
+          })
+          .from(users)
+          .innerJoin(userRoles, eq(users.roleId, userRoles.id))
+          .where(sql`lower(${users.email}) = ${cleanEmail}`)
+          .limit(1);
+
+        if (existingAdmin && existingAdmin.roleName !== 'VIEWER' && existingAdmin.passwordHash) {
+          res.status(409).json({
+            error: `An active ${existingAdmin.roleName.replace(/_/g, ' ')} account already exists for ${cleanEmail}.`,
+          });
+          return;
+        }
+
+        const verificationCode = generateSixDigitCode();
+        const { hash: codeHash, salt: codeSalt } = hashPassword(verificationCode);
+        const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+        const teamIdNum = targetRole === 'TEAM_MANAGER' && Number(managedTeamId) > 0 ? Number(managedTeamId) : null;
+
+        const created = await db.transaction(async (tx) => {
+          await tx
+            .update(adminInvitations)
+            .set({ status: 'revoked' })
+            .where(
+              and(
+                sql`lower(${adminInvitations.email}) = ${cleanEmail}`,
+                inArray(adminInvitations.status, ['pending', 'verified'])
+              )
+            );
+
+          const [inv] = await tx
+            .insert(adminInvitations)
+            .values({
+              email: cleanEmail,
+              displayName: typeof displayName === 'string' ? displayName.trim().slice(0, 80) : '',
+              roleName: targetRole,
+              managedTeamId: teamIdNum,
+              codeHash,
+              codeSalt,
+              attempts: 0,
+              status: 'pending',
+              invitedByUserId: actor.id,
+              invitedByEmail: actor.email,
+              expiresAt,
+            })
+            .returning({
+              id: adminInvitations.id,
+              email: adminInvitations.email,
+              displayName: adminInvitations.displayName,
+              roleName: adminInvitations.roleName,
+              managedTeamId: adminInvitations.managedTeamId,
+              status: adminInvitations.status,
+              attempts: adminInvitations.attempts,
+              invitedByEmail: adminInvitations.invitedByEmail,
+              expiresAt: adminInvitations.expiresAt,
+              acceptedAt: adminInvitations.acceptedAt,
+              createdAt: adminInvitations.createdAt,
+            });
+
+          await tx.insert(adminActivityLogs).values({
+            userId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.roleName,
+            action: 'INVITE_CO_ADMIN',
+            entityType: 'invitation',
+            entityId: String(inv.id),
+            summary: `Created ${targetRole} co-admin invitation for ${cleanEmail} (expires in 15 min).`,
+          });
+
+          return inv;
+        });
+
+        const origin = `${req.protocol}://${req.get('host') || ''}`;
+        const emailResult = await sendAdminInviteEmail({
+          toEmail: cleanEmail,
+          recipientName: created.displayName || undefined,
+          roleName: targetRole,
+          verificationCode,
+          invitedByEmail: actor.email,
+          adminUrl: origin,
+        });
+
+        res.status(201).json({
+          invitation: created,
+          emailSent: emailResult.emailSent,
+          requiresEmailProvider: emailResult.requiresEmailProvider,
+          message: emailResult.message,
+        });
+      } catch (err) {
+        console.error('Create co-admin invitation error:', err);
+        res.status(500).json({ error: 'Failed to create co-admin invitation.' });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/admin/invitations/:id',
+    requireAuth,
+    requireRoles('SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      try {
+        const actor = req.dbUser!;
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          res.status(400).json({ error: 'Invalid invitation ID.' });
+          return;
+        }
+        const [existing] = await db
+          .select()
+          .from(adminInvitations)
+          .where(eq(adminInvitations.id, id))
+          .limit(1);
+        if (!existing) {
+          res.status(404).json({ error: 'Invitation not found.' });
+          return;
+        }
+
+        await db.transaction(async (tx) => {
+          await tx
+            .update(adminInvitations)
+            .set({ status: 'revoked' })
+            .where(eq(adminInvitations.id, id));
+          await tx.insert(adminActivityLogs).values({
+            userId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.roleName,
+            action: 'REVOKE_ADMIN_INVITE',
+            entityType: 'invitation',
+            entityId: String(id),
+            summary: `Revoked co-admin invitation for ${existing.email}.`,
+          });
+        });
+
+        res.json({ revoked: true });
+      } catch (err) {
+        console.error('Revoke invitation error:', err);
+        res.status(500).json({ error: 'Failed to revoke invitation.' });
       }
     }
   );

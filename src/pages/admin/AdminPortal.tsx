@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   Activity,
   ArrowLeft,
@@ -7,20 +7,30 @@ import {
   CheckSquare,
   FileText,
   FolderOpen,
+  KeyRound,
   LayoutDashboard,
   LogIn,
   LogOut,
+  Mail,
   Newspaper,
   Palette,
   Radio,
+  RefreshCw,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
-  Trophy,
   UserCheck,
   Users,
 } from 'lucide-react';
-import { auth, authFetch, logOut, signInWithGoogle } from '../../lib/firebase.ts';
+import {
+  auth,
+  authFetch,
+  logOut,
+  setCustomAdminSessionToken,
+  signInWithGoogle,
+} from '../../lib/firebase.ts';
+import { ModernTrophyIcon } from '../../components/MatchEventIcons.tsx';
 import { ItexLogo } from '../../components/TeamBadge.tsx';
 import {
   DEFAULT_BRANDING_CONFIG,
@@ -52,6 +62,7 @@ import { AdminHeroTab } from './AdminHeroTab.tsx';
 import { AdminContentTab } from './AdminContentTab.tsx';
 import { AdminMediaTab } from './AdminMediaTab.tsx';
 import { AdminAccountsTab } from './AdminAccountsTab.tsx';
+import { formatStageLabel } from '../../utils/matchHelpers.ts';
 
 type AdminTab =
   | 'overview'
@@ -106,12 +117,31 @@ interface SiteConfigMap {
 }
 
 export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalProps) {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<AuthUserProfile | null>(null);
   const [canClaimSuperAdmin, setCanClaimSuperAdmin] = useState(false);
   const [authError, setAuthError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
+
+  // Login Gate mode & forms
+  const [authMode, setAuthMode] = useState<'google' | 'password' | 'invite'>('google');
+  const [captchaToken, setCaptchaToken] = useState('');
+  const [captchaImageUrl, setCaptchaImageUrl] = useState('');
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+
+  // Co-admin invite activation state
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
+  const [inviteVerifiedInfo, setInviteVerifiedInfo] = useState<{
+    email: string;
+    displayName: string;
+    roleName: string;
+  } | null>(null);
+  const [inviteDisplayName, setInviteDisplayName] = useState('');
+  const [invitePassword, setInvitePassword] = useState('');
+  const [invitePasswordConfirm, setInvitePasswordConfirm] = useState('');
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [liveTargetFixtureId, setLiveTargetFixtureId] = useState<number | null>(null);
@@ -148,7 +178,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
     assets: MediaAssetItem[];
     totalBytes: number;
     quotaBytes: number;
-  }>({ assets: [], totalBytes: 0, quotaBytes: 180 * 1024 * 1024 });
+  }>({ assets: [], totalBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 });
   const [siteConfigs, setSiteConfigs] = useState<SiteConfigMap>({
     branding: null,
     hero: null,
@@ -157,24 +187,43 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
   const [adminUsers, setAdminUsers] = useState<AuthUserProfile[]>([]);
   const [adminLogs, setAdminLogs] = useState<AdminOverviewData['recentLogs']>([]);
   const [loadingData, setLoadingData] = useState(false);
+  const initialLoadedRef = useRef(false);
+
+  const refreshCaptcha = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/captcha', { cache: 'no-store' });
+      if (!res.ok) return;
+      const body = await res.json();
+      setCaptchaToken(body.captchaToken || '');
+      setCaptchaImageUrl(body.imageDataUrl || '');
+      setCaptchaAnswer('');
+    } catch {
+      // Ignore network blip
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCaptcha();
+  }, [refreshCaptcha]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (u) => {
-      setFirebaseUser(u);
       setAuthError('');
-      if (!u) {
-        setProfile(null);
-        setAuthReady(true);
-        return;
-      }
       try {
         const res = await authFetch('/api/auth/me');
+        if (res.status === 401) {
+          setProfile(null);
+          setCanClaimSuperAdmin(false);
+          return;
+        }
         const body = await res.json();
         if (!res.ok) throw new Error(body.error || 'Authentication failed.');
         setProfile(body.user);
         setCanClaimSuperAdmin(Boolean(body.canClaimSuperAdmin));
       } catch (err: unknown) {
-        setAuthError(err instanceof Error ? err.message : 'Unable to verify session.');
+        if (u) {
+          setAuthError(err instanceof Error ? err.message : 'Unable to verify session.');
+        }
         setProfile(null);
       } finally {
         setAuthReady(true);
@@ -186,91 +235,112 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
   const hasAdminAccess =
     profile && ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR', 'TEAM_MANAGER'].includes(profile.roleName);
 
-  const loadAdminWorkspace = useCallback(async () => {
-    if (!profile || !hasAdminAccess) return;
-    setLoadingData(true);
-    try {
-      const seasonQuery = selectedSeasonId ? `?seasonId=${selectedSeasonId}` : '';
-      const ovRes = await authFetch(`/api/admin/overview${seasonQuery}`);
-      if (!ovRes.ok) throw new Error('Failed to load overview');
-      const ovData: AdminOverviewData = await ovRes.json();
-      setOverview(ovData);
+  const loadAdminWorkspace = useCallback(
+    async (silent = false) => {
+      if (!profile || !hasAdminAccess) return;
+      if (!silent) setLoadingData(true);
+      try {
+        const seasonQuery = selectedSeasonId ? `?seasonId=${selectedSeasonId}` : '';
+        const ovRes = await authFetch(`/api/admin/overview${seasonQuery}`);
+        if (!ovRes.ok) throw new Error('Failed to load overview');
+        const ovData: AdminOverviewData = await ovRes.json();
+        setOverview(ovData);
 
-      const resolvedSeason = selectedSeasonId ?? ovData.activeSeason?.id ?? ovData.seasons[0]?.id ?? null;
-      if (!selectedSeasonId && resolvedSeason) {
-        setSelectedSeasonId(resolvedSeason);
+        const resolvedSeason = selectedSeasonId ?? ovData.activeSeason?.id ?? ovData.seasons[0]?.id ?? null;
+        if (!selectedSeasonId && resolvedSeason) {
+          setSelectedSeasonId(resolvedSeason);
+        }
+
+        const requests: Array<Promise<void>> = [
+          authFetch('/api/admin/seasons')
+            .then((r) => (r.ok ? r.json() : { seasons: [] }))
+            .then((d) => setAdminSeasons(d.seasons || [])),
+          authFetch('/api/admin/media')
+            .then((r) => (r.ok ? r.json() : { assets: [], totalBytes: 0, quotaBytes: 2 * 1024 * 1024 * 1024 }))
+            .then((d) =>
+              setAdminMedia({
+                assets: d.assets || [],
+                totalBytes: d.totalBytes || 0,
+                quotaBytes: d.quotaBytes || 2 * 1024 * 1024 * 1024,
+              })
+            ),
+        ];
+
+        if (['SUPER_ADMIN', 'LEAGUE_ADMIN', 'TEAM_MANAGER'].includes(profile.roleName)) {
+          requests.push(
+            authFetch('/api/admin/teams')
+              .then((r) => (r.ok ? r.json() : { teams: [] }))
+              .then((d) => setAdminTeams(d.teams || [])),
+            authFetch('/api/admin/players')
+              .then((r) => (r.ok ? r.json() : { players: [] }))
+              .then((d) => setAdminPlayers(d.players || []))
+          );
+        }
+
+        if (['SUPER_ADMIN', 'LEAGUE_ADMIN'].includes(profile.roleName)) {
+          const fxQs = resolvedSeason ? `?seasonId=${resolvedSeason}` : '';
+          requests.push(
+            authFetch(`/api/admin/fixtures${fxQs}`)
+              .then((r) => (r.ok ? r.json() : { fixtures: [] }))
+              .then((d) => setAdminFixtures(d.fixtures || [])),
+            authFetch('/api/admin/logs')
+              .then((r) => (r.ok ? r.json() : { logs: [] }))
+              .then((d) => setAdminLogs(d.logs || []))
+          );
+        }
+
+        if (['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR'].includes(profile.roleName)) {
+          requests.push(
+            authFetch('/api/admin/news')
+              .then((r) => (r.ok ? r.json() : { news: [] }))
+              .then((d) => setAdminNews(d.news || [])),
+            authFetch('/api/admin/site-config')
+              .then((r) => (r.ok ? r.json() : { configs: null }))
+              .then((d) => {
+                if (d.configs) setSiteConfigs(d.configs);
+              })
+          );
+        }
+
+        if (profile.roleName === 'SUPER_ADMIN') {
+          requests.push(
+            authFetch('/api/admin/users')
+              .then((r) => (r.ok ? r.json() : { users: [] }))
+              .then((d) => setAdminUsers(d.users || []))
+          );
+        }
+
+        await Promise.all(requests);
+      } catch (err) {
+        console.error('Admin load error:', err);
+      } finally {
+        if (!silent) setLoadingData(false);
       }
-
-      const requests: Array<Promise<void>> = [
-        authFetch('/api/admin/seasons')
-          .then((r) => (r.ok ? r.json() : { seasons: [] }))
-          .then((d) => setAdminSeasons(d.seasons || [])),
-        authFetch('/api/admin/media')
-          .then((r) => (r.ok ? r.json() : { assets: [], totalBytes: 0, quotaBytes: 180 * 1024 * 1024 }))
-          .then((d) =>
-            setAdminMedia({
-              assets: d.assets || [],
-              totalBytes: d.totalBytes || 0,
-              quotaBytes: d.quotaBytes || 180 * 1024 * 1024,
-            })
-          ),
-      ];
-
-      if (['SUPER_ADMIN', 'LEAGUE_ADMIN', 'TEAM_MANAGER'].includes(profile.roleName)) {
-        requests.push(
-          authFetch('/api/admin/teams')
-            .then((r) => (r.ok ? r.json() : { teams: [] }))
-            .then((d) => setAdminTeams(d.teams || [])),
-          authFetch('/api/admin/players')
-            .then((r) => (r.ok ? r.json() : { players: [] }))
-            .then((d) => setAdminPlayers(d.players || []))
-        );
-      }
-
-      if (['SUPER_ADMIN', 'LEAGUE_ADMIN'].includes(profile.roleName)) {
-        const fxQs = resolvedSeason ? `?seasonId=${resolvedSeason}` : '';
-        requests.push(
-          authFetch(`/api/admin/fixtures${fxQs}`)
-            .then((r) => (r.ok ? r.json() : { fixtures: [] }))
-            .then((d) => setAdminFixtures(d.fixtures || [])),
-          authFetch('/api/admin/logs')
-            .then((r) => (r.ok ? r.json() : { logs: [] }))
-            .then((d) => setAdminLogs(d.logs || []))
-        );
-      }
-
-      if (['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR'].includes(profile.roleName)) {
-        requests.push(
-          authFetch('/api/admin/news')
-            .then((r) => (r.ok ? r.json() : { news: [] }))
-            .then((d) => setAdminNews(d.news || [])),
-          authFetch('/api/admin/site-config')
-            .then((r) => (r.ok ? r.json() : { configs: null }))
-            .then((d) => {
-              if (d.configs) setSiteConfigs(d.configs);
-            })
-        );
-      }
-
-      if (profile.roleName === 'SUPER_ADMIN') {
-        requests.push(
-          authFetch('/api/admin/users')
-            .then((r) => (r.ok ? r.json() : { users: [] }))
-            .then((d) => setAdminUsers(d.users || []))
-        );
-      }
-
-      await Promise.all(requests);
-    } catch (err) {
-      console.error('Admin load error:', err);
-    } finally {
-      setLoadingData(false);
-    }
-  }, [profile, hasAdminAccess, selectedSeasonId]);
+    },
+    [profile, hasAdminAccess, selectedSeasonId]
+  );
 
   useEffect(() => {
-    void loadAdminWorkspace();
+    const silent = initialLoadedRef.current;
+    initialLoadedRef.current = true;
+    void loadAdminWorkspace(silent);
   }, [loadAdminWorkspace, syncVersion]);
+
+  const handleSilentRefresh = useCallback(() => {
+    void loadAdminWorkspace(true);
+  }, [loadAdminWorkspace]);
+
+  const handleFixturePatched = useCallback(
+    (patched: (typeof adminFixtures)[number]) => {
+      if (!patched || !patched.id) return;
+      setAdminFixtures((prev) =>
+        prev.some((fx) => fx.id === patched.id)
+          ? prev.map((fx) => (fx.id === patched.id ? { ...fx, ...patched } : fx))
+          : prev
+      );
+    },
+    []
+  );
 
   const handleSignIn = async () => {
     setSigningIn(true);
@@ -282,6 +352,115 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
     } finally {
       setSigningIn(false);
     }
+  };
+
+  const handlePasswordLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    setSigningIn(true);
+    setAuthError('');
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: loginEmail.trim(),
+          password: loginPassword,
+          captchaToken,
+          captchaAnswer,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        await refreshCaptcha();
+        throw new Error(body.error || 'Sign-in failed.');
+      }
+      if (body.sessionToken) setCustomAdminSessionToken(body.sessionToken);
+      setProfile(body.user);
+      setLoginPassword('');
+    } catch (err: unknown) {
+      setAuthError(err instanceof Error ? err.message : 'Sign-in failed.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleVerifyInvite = async (e: FormEvent) => {
+    e.preventDefault();
+    setSigningIn(true);
+    setAuthError('');
+    try {
+      const res = await fetch('/api/auth/verify-invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: inviteEmail.trim(),
+          code: inviteCode.trim(),
+          captchaToken,
+          captchaAnswer,
+        }),
+      });
+      const body = await res.json();
+      await refreshCaptcha();
+      if (!res.ok) throw new Error(body.error || 'Code verification failed.');
+      setInviteVerifiedInfo({
+        email: body.email,
+        displayName: body.displayName || '',
+        roleName: body.roleName,
+      });
+      setInviteDisplayName(body.displayName || '');
+    } catch (err: unknown) {
+      setAuthError(err instanceof Error ? err.message : 'Verification failed.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleAcceptInvite = async (e: FormEvent) => {
+    e.preventDefault();
+    if (invitePassword !== invitePasswordConfirm) {
+      setAuthError('Passwords do not match.');
+      return;
+    }
+    setSigningIn(true);
+    setAuthError('');
+    try {
+      const res = await fetch('/api/auth/accept-invite', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: inviteEmail.trim(),
+          code: inviteCode.trim(),
+          password: invitePassword,
+          displayName: inviteDisplayName.trim(),
+          captchaToken,
+          captchaAnswer,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        await refreshCaptcha();
+        throw new Error(body.error || 'Account activation failed.');
+      }
+      if (body.sessionToken) setCustomAdminSessionToken(body.sessionToken);
+      setProfile(body.user);
+      setInvitePassword('');
+      setInvitePasswordConfirm('');
+      setInviteCode('');
+      setInviteVerifiedInfo(null);
+    } catch (err: unknown) {
+      setAuthError(err instanceof Error ? err.message : 'Account activation failed.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await logOut();
+    setProfile(null);
+    setCanClaimSuperAdmin(false);
+    void refreshCaptcha();
   };
 
   const handleClaimSuperAdmin = async () => {
@@ -315,10 +494,11 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
   }
 
   // Unauthenticated or Insufficient Role Gate
-  if (!firebaseUser || !profile || !hasAdminAccess) {
+  if (!profile || !hasAdminAccess) {
     return (
-      <div className="min-h-screen bg-[#071428] text-white flex flex-col justify-center items-center p-4">
-        <div className="w-full max-w-md bg-[#0E2242] border border-[#1E3A6B] rounded-2xl p-6 sm:p-8 space-y-5">
+      <div className="min-h-screen bg-[#071428] text-white flex flex-col justify-between p-4">
+        <div />
+        <div className="w-full max-w-md mx-auto bg-[#0E2242] border border-[#1E3A6B] rounded-2xl p-6 sm:p-8 space-y-5">
           <div className="flex items-center gap-3">
             <ItexLogo size={46} branding={branding} />
             <div>
@@ -335,20 +515,282 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
             </div>
           )}
 
-          {!firebaseUser ? (
+          {!profile ? (
             <div className="space-y-4">
-              <p className="text-sm text-slate-300 leading-relaxed">
-                Sign in with an authorized administrator Google account to manage branding, hero animations, teams, players, fixtures, match results, media, and official news.
-              </p>
-              <button
-                type="button"
-                disabled={signingIn}
-                onClick={handleSignIn}
-                className="w-full min-h-[48px] rounded-xl bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
-              >
-                <LogIn className="w-4 h-4" />
-                {signingIn ? 'Signing In...' : 'Sign In with Google'}
-              </button>
+              <div className="grid grid-cols-3 gap-1.5 bg-[#091833] p-1 rounded-xl border border-[#18315A]">
+                {(
+                  [
+                    { key: 'google', label: 'Google' },
+                    { key: 'password', label: 'Email & Pass' },
+                    { key: 'invite', label: 'Accept Invite' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => {
+                      setAuthMode(item.key);
+                      setAuthError('');
+                    }}
+                    className={`min-h-[34px] px-2 rounded-lg text-[11px] font-bold transition-colors ${
+                      authMode === item.key
+                        ? 'bg-[#1D6FF2] text-white'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              {authMode === 'google' && (
+                <div className="space-y-4">
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Sign in with your authorized administrator Google account to manage matches, standings, players, and official updates.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={signingIn}
+                    onClick={handleSignIn}
+                    className="w-full min-h-[48px] rounded-xl bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    {signingIn ? 'Signing In...' : 'Sign In with Google'}
+                  </button>
+                </div>
+              )}
+
+              {authMode === 'password' && (
+                <form onSubmit={handlePasswordLogin} className="space-y-3">
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">Admin Email *</label>
+                    <input
+                      type="email"
+                      required
+                      value={loginEmail}
+                      onChange={(e) => setLoginEmail(e.target.value)}
+                      placeholder="admin@itexleague.org"
+                      className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">Password *</label>
+                    <input
+                      type="password"
+                      required
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      placeholder="Enter your password"
+                      className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                    />
+                  </div>
+
+                  {/* Server SVG Security CAPTCHA */}
+                  <div className="bg-[#091833] border border-[#1B335C] rounded-xl p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-300 inline-flex items-center gap-1">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[#F5C518]" /> Security Check
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void refreshCaptcha()}
+                        className="text-[11px] text-[#60A5FA] hover:text-white inline-flex items-center gap-1"
+                      >
+                        <RefreshCw className="w-3 h-3" /> Refresh
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      {captchaImageUrl && (
+                        <img
+                          src={captchaImageUrl}
+                          alt="Security arithmetic check"
+                          className="h-[44px] w-[148px] rounded-lg border border-[#1E3A6B] shrink-0"
+                        />
+                      )}
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        required
+                        value={captchaAnswer}
+                        onChange={(e) => setCaptchaAnswer(e.target.value)}
+                        placeholder="Answer"
+                        className="flex-1 min-w-0 min-h-[44px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm font-mono-tabular font-bold text-white text-center"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={signingIn}
+                    className="w-full min-h-[46px] rounded-xl bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-sm font-bold flex items-center justify-center gap-2"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    {signingIn ? 'Verifying...' : 'Sign In with Password'}
+                  </button>
+                </form>
+              )}
+
+              {authMode === 'invite' && (
+                <div className="space-y-3">
+                  {!inviteVerifiedInfo ? (
+                    <form onSubmit={handleVerifyInvite} className="space-y-3">
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        Enter the invited email address and 6-digit verification code sent by the Super Admin.
+                      </p>
+                      <div>
+                        <label className="block text-xs text-slate-300 mb-1">Invited Email *</label>
+                        <input
+                          type="email"
+                          required
+                          value={inviteEmail}
+                          onChange={(e) => setInviteEmail(e.target.value)}
+                          placeholder="coadmin@itexleague.org"
+                          className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-slate-300 mb-1">6-Digit Code *</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="\d{6}"
+                          maxLength={6}
+                          required
+                          value={inviteCode}
+                          onChange={(e) => setInviteCode(e.target.value)}
+                          placeholder="123456"
+                          className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm font-mono-tabular font-bold tracking-widest text-white text-center"
+                        />
+                      </div>
+                      <div className="bg-[#091833] border border-[#1B335C] rounded-xl p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-300 inline-flex items-center gap-1">
+                            <ShieldCheck className="w-3.5 h-3.5 text-[#F5C518]" /> Security Check
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void refreshCaptcha()}
+                            className="text-[11px] text-[#60A5FA] hover:text-white inline-flex items-center gap-1"
+                          >
+                            <RefreshCw className="w-3 h-3" /> Refresh
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-2.5">
+                          {captchaImageUrl && (
+                            <img
+                              src={captchaImageUrl}
+                              alt="Security arithmetic check"
+                              className="h-[44px] w-[148px] rounded-lg border border-[#1E3A6B] shrink-0"
+                            />
+                          )}
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            required
+                            value={captchaAnswer}
+                            onChange={(e) => setCaptchaAnswer(e.target.value)}
+                            placeholder="Answer"
+                            className="flex-1 min-w-0 min-h-[44px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm font-mono-tabular font-bold text-white text-center"
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={signingIn}
+                        className="w-full min-h-[44px] rounded-xl bg-[#F5C518] hover:bg-[#eab308] text-[#071428] text-sm font-extrabold flex items-center justify-center gap-2"
+                      >
+                        <Mail className="w-4 h-4" />
+                        {signingIn ? 'Checking Code...' : 'Verify Invitation Code'}
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleAcceptInvite} className="space-y-3">
+                      <div className="p-2.5 rounded-lg bg-emerald-950/60 border border-emerald-600 text-xs text-emerald-200">
+                        Verified invite for <strong>{inviteVerifiedInfo.email}</strong> ({inviteVerifiedInfo.roleName}). Set your password below.
+                      </div>
+                      <div>
+                        <label className="block text-xs text-slate-300 mb-1">Display Name</label>
+                        <input
+                          value={inviteDisplayName}
+                          onChange={(e) => setInviteDisplayName(e.target.value)}
+                          placeholder="Your Name"
+                          className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-slate-300 mb-1">New Password (min 8 chars) *</label>
+                        <input
+                          type="password"
+                          minLength={8}
+                          required
+                          value={invitePassword}
+                          onChange={(e) => setInvitePassword(e.target.value)}
+                          className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-slate-300 mb-1">Confirm Password *</label>
+                        <input
+                          type="password"
+                          minLength={8}
+                          required
+                          value={invitePasswordConfirm}
+                          onChange={(e) => setInvitePasswordConfirm(e.target.value)}
+                          className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                        />
+                      </div>
+                      <div className="bg-[#091833] border border-[#1B335C] rounded-xl p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-300 inline-flex items-center gap-1">
+                            <ShieldCheck className="w-3.5 h-3.5 text-[#F5C518]" /> Final Security Check
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void refreshCaptcha()}
+                            className="text-[11px] text-[#60A5FA] hover:text-white inline-flex items-center gap-1"
+                          >
+                            <RefreshCw className="w-3 h-3" /> Refresh
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-2.5">
+                          {captchaImageUrl && (
+                            <img
+                              src={captchaImageUrl}
+                              alt="Security arithmetic check"
+                              className="h-[44px] w-[148px] rounded-lg border border-[#1E3A6B] shrink-0"
+                            />
+                          )}
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            required
+                            value={captchaAnswer}
+                            onChange={(e) => setCaptchaAnswer(e.target.value)}
+                            placeholder="Answer"
+                            className="flex-1 min-w-0 min-h-[44px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm font-mono-tabular font-bold text-white text-center"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setInviteVerifiedInfo(null)}
+                          className="min-h-[42px] px-3 rounded-xl bg-[#091833] border border-[#1E3A6B] text-xs text-slate-300"
+                        >
+                          Back
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={signingIn}
+                          className="flex-1 min-h-[42px] rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold"
+                        >
+                          {signingIn ? 'Activating...' : 'Activate & Enter Admin'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
             </div>
           ) : canClaimSuperAdmin ? (
             <div className="space-y-4 bg-[#091833] border border-[#F5C518]/50 rounded-xl p-4">
@@ -379,7 +821,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               </p>
               <button
                 type="button"
-                onClick={() => logOut()}
+                onClick={() => void handleSignOut()}
                 className="w-full min-h-[42px] rounded-xl bg-[#15315E] text-white text-xs font-semibold flex items-center justify-center gap-2"
               >
                 <LogOut className="w-4 h-4" /> Sign Out
@@ -395,11 +837,13 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
             <ArrowLeft className="w-4 h-4" />
             Return to Public Website
           </button>
+        </div>
 
-          <p className="text-center text-[11px] text-slate-500 pt-1">
+        <footer className="w-full pt-4 text-left">
+          <p className="text-[11px] text-slate-500">
             © 2026 NABZ TECHNOLOGIES. All rights reserved.
           </p>
-        </div>
+        </footer>
       </div>
     );
   }
@@ -460,7 +904,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
       key: 'seasons',
       label: 'Seasons',
       group: 'Matchday & League',
-      icon: Trophy,
+      icon: ModernTrophyIcon as unknown as typeof LayoutDashboard,
       roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
     },
     {
@@ -590,13 +1034,13 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
           </button>
           <button
             type="button"
-            onClick={() => logOut()}
+            onClick={() => void handleSignOut()}
             className="w-full min-h-[40px] px-3 rounded-xl bg-red-950/50 hover:bg-red-950 text-xs font-semibold text-red-200 flex items-center gap-2"
           >
             <LogOut className="w-3.5 h-3.5" /> Sign Out
           </button>
-          <p className="px-2 pt-1 text-[10px] text-slate-500">
-            © 2026 NABZ TECHNOLOGIES
+          <p className="px-1 pt-1 text-[10px] text-slate-500 text-left">
+            © 2026 NABZ TECHNOLOGIES. All rights reserved.
           </p>
         </div>
       </aside>
@@ -627,14 +1071,14 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => loadAdminWorkspace()}
+              onClick={() => void loadAdminWorkspace(false)}
               className="min-h-[38px] px-3 rounded-lg bg-[#0E2242] border border-[#1E3A6B] hover:border-[#1D6FF2] text-xs font-semibold text-white"
             >
               {loadingData ? 'Syncing...' : 'Refresh'}
             </button>
             <button
               type="button"
-              onClick={() => logOut()}
+              onClick={() => void handleSignOut()}
               className="md:hidden min-h-[38px] px-3 rounded-lg bg-red-950/60 text-red-200 text-xs font-semibold"
             >
               Sign Out
@@ -720,7 +1164,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
                         >
                           <div className="min-w-0">
                             <p className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">
-                              MW {fx.matchweek} · {fx.livePeriod || 'In Play'} ({fx.liveMinute ?? 1}&apos;)
+                              {formatStageLabel(fx.stage, fx.matchweek)} · {fx.livePeriod || 'In Play'} ({fx.liveMinute ?? 1}&apos;)
                             </p>
                             <p className="text-sm font-bold text-white truncate mt-0.5">
                               {fx.homeTeam?.name} {fx.homeScore ?? 0} - {fx.awayScore ?? 0}{' '}
@@ -840,7 +1284,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               seasons={adminSeasons}
               activeSeasonId={selectedSeasonId}
               roleName={profile.roleName}
-              onRefresh={loadAdminWorkspace}
+              onRefresh={handleSilentRefresh}
             />
           )}
 
@@ -851,7 +1295,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               seasons={adminSeasons}
               activeSeasonId={selectedSeasonId}
               roleName={profile.roleName}
-              onRefresh={loadAdminWorkspace}
+              onRefresh={handleSilentRefresh}
             />
           )}
 
@@ -865,7 +1309,8 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               selectedSeasonId={selectedSeasonId}
               onSelectSeason={(id) => setSelectedSeasonId(id)}
               onOpenLiveMatch={(fxId) => openLiveUpdater(fxId)}
-              onRefresh={loadAdminWorkspace}
+              onFixturePatched={handleFixturePatched}
+              onRefresh={handleSilentRefresh}
             />
           )}
 
@@ -878,7 +1323,8 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               seasons={adminSeasons}
               selectedSeasonId={selectedSeasonId}
               onSelectSeason={(id) => setSelectedSeasonId(id)}
-              onRefresh={loadAdminWorkspace}
+              onFixturePatched={handleFixturePatched}
+              onRefresh={handleSilentRefresh}
             />
           )}
 
@@ -890,7 +1336,8 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               seasons={adminSeasons}
               selectedSeasonId={selectedSeasonId}
               onSelectSeason={(id) => setSelectedSeasonId(id)}
-              onRefresh={loadAdminWorkspace}
+              onFixturePatched={handleFixturePatched}
+              onRefresh={handleSilentRefresh}
             />
           )}
 
@@ -900,7 +1347,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               teams={adminTeams}
               venues={overview?.venues ?? []}
               roleName={profile.roleName}
-              onRefresh={loadAdminWorkspace}
+              onRefresh={handleSilentRefresh}
             />
           )}
 
@@ -909,14 +1356,14 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               news={adminNews}
               seasons={adminSeasons}
               activeSeasonId={selectedSeasonId}
-              onRefresh={loadAdminWorkspace}
+              onRefresh={handleSilentRefresh}
             />
           )}
 
           {tab === 'branding' && (
             <AdminBrandingTab
               entry={siteConfigs.branding}
-              onRefresh={loadAdminWorkspace}
+              onRefresh={handleSilentRefresh}
             />
           )}
 
@@ -925,7 +1372,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               entry={siteConfigs.hero}
               branding={activeBranding}
               content={activeContent}
-              onRefresh={loadAdminWorkspace}
+              onRefresh={handleSilentRefresh}
             />
           )}
 
@@ -933,7 +1380,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
             <AdminContentTab
               entry={siteConfigs.content}
               teams={overview?.teams ?? adminTeams}
-              onRefresh={loadAdminWorkspace}
+              onRefresh={handleSilentRefresh}
             />
           )}
 
@@ -943,7 +1390,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               totalBytes={adminMedia.totalBytes}
               quotaBytes={adminMedia.quotaBytes}
               roleName={profile.roleName}
-              onRefresh={loadAdminWorkspace}
+              onRefresh={handleSilentRefresh}
             />
           )}
 
@@ -954,10 +1401,15 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               logs={adminLogs}
               currentUserRole={profile.roleName}
               currentUserEmail={profile.email}
-              onRefresh={loadAdminWorkspace}
+              onRefresh={handleSilentRefresh}
             />
           )}
         </main>
+        <footer className="md:hidden px-4 py-3 border-t border-[#162C50] text-left">
+          <p className="text-[10px] text-slate-500">
+            © 2026 NABZ TECHNOLOGIES. All rights reserved.
+          </p>
+        </footer>
       </div>
     </div>
   );

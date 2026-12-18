@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Award, History, Trophy } from 'lucide-react';
+import { Award, History } from 'lucide-react';
+import { ModernTrophyIcon } from '../../components/MatchEventIcons.tsx';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
 import type { Season, StandingRow, TeamSummary } from '../../types/league.ts';
 import { formatDateShort, formatLabel } from '../../utils/format.ts';
+import { safeFetchJson } from '../../utils/safeFetch.ts';
 
 interface SeasonArchiveItem extends Season {
   championTeam: TeamSummary | null;
@@ -30,39 +32,41 @@ export function SeasonsPage({ onSelectSeason, onNavigate, syncVersion }: Seasons
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    fetch('/api/public/seasons')
-      .then((r) => r.json())
+    const controller = new AbortController();
+    setLoading((prev) => (seasons.length === 0 ? true : prev));
+    void safeFetchJson<{ seasons?: SeasonArchiveItem[] }>('/api/public/seasons', {
+      signal: controller.signal,
+    })
       .then((res) => {
-        if (!cancelled) setSeasons(res.seasons || []);
+        if (!controller.signal.aborted && res) setSeasons(res.seasons || []);
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [syncVersion]);
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-6">
       <div className="flex items-center gap-2.5">
-        <History className="w-7 h-7 text-[#F5C518]" />
+        <History className="w-7 h-7 text-[#B45309] dark:text-[#F5C518]" />
         <div>
-          <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-white tracking-wide">
+          <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-wide">
             Seasons Archive
           </h1>
-          <p className="text-xs sm:text-sm text-slate-300">
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
             Historical tournament editions, champions, awards, and preserved competition records.
           </p>
         </div>
       </div>
 
-      {loading ? (
+      {loading && seasons.length === 0 ? (
         <div className="space-y-4">
           {[1, 2].map((i) => (
-            <div key={i} className="h-52 rounded-2xl bg-[#0E2242] animate-pulse" />
+            <div key={i} className="h-52 rounded-2xl bg-slate-200 dark:bg-[#0E2242] animate-pulse" />
           ))}
         </div>
       ) : (
@@ -70,18 +74,18 @@ export function SeasonsPage({ onSelectSeason, onNavigate, syncVersion }: Seasons
           {seasons.map((s) => (
             <section
               key={s.id}
-              className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 sm:p-6 space-y-5"
+              className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5 sm:p-6 space-y-5"
             >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#18315A] pb-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-[#18315A] pb-4">
                 <div>
-                  <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <span
                       className={`font-bold ${
                         s.status === 'active'
-                          ? 'text-emerald-400'
+                          ? 'text-emerald-600 dark:text-emerald-400'
                           : s.status === 'upcoming'
-                            ? 'text-[#60A5FA]'
-                            : 'text-[#F5C518]'
+                            ? 'text-[#1D6FF2] dark:text-[#60A5FA]'
+                            : 'text-[#B45309] dark:text-[#F5C518]'
                       }`}
                     >
                       {s.status.toUpperCase()}
@@ -93,11 +97,13 @@ export function SeasonsPage({ onSelectSeason, onNavigate, syncVersion }: Seasons
                       {formatDateShort(s.startDate)} – {formatDateShort(s.endDate)}
                     </span>
                   </div>
-                  <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white mt-1">
+                  <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white mt-1">
                     {s.name}
                   </h2>
                   {s.description && (
-                    <p className="text-xs sm:text-sm text-slate-300 mt-1">{s.description}</p>
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1">
+                      {s.description}
+                    </p>
                   )}
                 </div>
 
@@ -118,7 +124,7 @@ export function SeasonsPage({ onSelectSeason, onNavigate, syncVersion }: Seasons
                       onSelectSeason(s.id);
                       onNavigate('/results');
                     }}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#091833] border border-[#1E3A6B] hover:border-[#F5C518] text-white text-xs sm:text-sm font-semibold"
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#1E3A6B] hover:border-[#F5C518] text-slate-900 dark:text-white text-xs sm:text-sm font-semibold"
                   >
                     Season Results
                   </button>
@@ -127,9 +133,9 @@ export function SeasonsPage({ onSelectSeason, onNavigate, syncVersion }: Seasons
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {/* Champion & Summary */}
-                <div className="bg-[#091833] border border-[#18315A] rounded-xl p-4 space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-bold text-[#F5C518]">
-                    <Trophy className="w-4 h-4" />
+                <div className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] rounded-xl p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#B45309] dark:text-[#F5C518]">
+                    <ModernTrophyIcon className="w-4 h-4" />
                     <span>{s.championTeam ? 'Season Champion' : 'Edition Overview'}</span>
                   </div>
                   {s.championTeam ? (
@@ -147,17 +153,19 @@ export function SeasonsPage({ onSelectSeason, onNavigate, syncVersion }: Seasons
                         size={44}
                       />
                       <div>
-                        <p className="font-display text-xl font-bold text-white">
+                        <p className="font-display text-xl font-bold text-slate-900 dark:text-white">
                           {s.championTeam.name}
                         </p>
-                        <p className="text-xs text-slate-400">Title Holder</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Title Holder</p>
                       </div>
                     </button>
                   ) : (
-                    <p className="text-sm text-slate-300">Title race currently in progress.</p>
+                    <p className="text-sm text-slate-600 dark:text-slate-300">
+                      Title race currently in progress.
+                    </p>
                   )}
 
-                  <div className="pt-2 border-t border-[#172D52] flex items-center justify-between text-xs text-slate-300 font-mono-tabular">
+                  <div className="pt-2 border-t border-slate-200 dark:border-[#172D52] flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 font-mono-tabular">
                     <span>{s.teamCount} Clubs</span>
                     <span>
                       {s.completedMatches}/{s.totalMatches} Matches Played
@@ -166,21 +174,21 @@ export function SeasonsPage({ onSelectSeason, onNavigate, syncVersion }: Seasons
                 </div>
 
                 {/* Top Standings Preview */}
-                <div className="bg-[#091833] border border-[#18315A] rounded-xl p-4 space-y-2">
-                  <p className="text-xs font-bold text-slate-300">Top Standings</p>
+                <div className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] rounded-xl p-4 space-y-2">
+                  <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Top Standings</p>
                   {s.topStandings.length === 0 ? (
-                    <p className="text-xs text-slate-400">No standings recorded.</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">No standings recorded.</p>
                   ) : (
-                    <div className="divide-y divide-[#172D52]">
+                    <div className="divide-y divide-slate-200 dark:divide-[#172D52]">
                       {s.topStandings.map((st) => (
                         <div
                           key={st.teamId}
                           className="py-1.5 flex items-center justify-between text-xs"
                         >
-                          <span className="text-white font-semibold truncate">
+                          <span className="text-slate-900 dark:text-white font-semibold truncate">
                             {st.position}. {st.teamName}
                           </span>
-                          <span className="font-mono-tabular font-bold text-[#F5C518]">
+                          <span className="font-mono-tabular font-bold text-[#B45309] dark:text-[#F5C518]">
                             {st.points} PTS
                           </span>
                         </div>
@@ -190,22 +198,26 @@ export function SeasonsPage({ onSelectSeason, onNavigate, syncVersion }: Seasons
                 </div>
 
                 {/* Honours & Awards */}
-                <div className="bg-[#091833] border border-[#18315A] rounded-xl p-4 space-y-2">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-300">
-                    <Award className="w-4 h-4 text-[#F5C518]" />
-                    <span>Honours & Awards</span>
+                <div className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] rounded-xl p-4 space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300">
+                    <Award className="w-4 h-4 text-[#B45309] dark:text-[#F5C518]" />
+                    <span>Honours &amp; Awards</span>
                   </div>
                   {s.awards.length === 0 ? (
-                    <p className="text-xs text-slate-400">Awards pending season completion.</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Awards pending season completion.
+                    </p>
                   ) : (
                     <div className="space-y-2">
                       {s.awards.map((aw) => (
                         <div key={aw.id} className="text-xs">
-                          <p className="text-slate-400">{aw.title}</p>
-                          <p className="font-bold text-white">
+                          <p className="text-slate-500 dark:text-slate-400">{aw.title}</p>
+                          <p className="font-bold text-slate-900 dark:text-white">
                             {aw.recipientName}{' '}
                             {aw.metricValue && (
-                              <span className="text-[#F5C518]">({aw.metricValue})</span>
+                              <span className="text-[#B45309] dark:text-[#F5C518]">
+                                ({aw.metricValue})
+                              </span>
                             )}
                           </p>
                         </div>

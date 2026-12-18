@@ -4,6 +4,8 @@ import { ClubFormModal } from '../../components/ClubFormModal.tsx';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
 import type { FixtureItem, Season, TeamDetail, TeamSummary } from '../../types/league.ts';
 import { formatDateShort } from '../../utils/format.ts';
+import { formatStageLabel } from '../../utils/matchHelpers.ts';
+import { safeFetchJson } from '../../utils/safeFetch.ts';
 
 interface ResultsPageProps {
   seasons: Season[];
@@ -23,43 +25,52 @@ export function ResultsPage({
   const [results, setResults] = useState<FixtureItem[]>([]);
   const [teams, setTeams] = useState<TeamDetail[]>([]);
   const [teamFilter, setTeamFilter] = useState('');
+  const [seasonFilter, setSeasonFilter] = useState<string>('all');
   const [loading, setLoading] = useState(true);
   const [selectedClub, setSelectedClub] = useState<{ team: TeamSummary; seasonId: number } | null>(null);
 
   useEffect(() => {
-    if (!selectedSeasonId) return;
-    let cancelled = false;
-    setLoading(true);
-    const params = new URLSearchParams({ seasonId: String(selectedSeasonId) });
+    const controller = new AbortController();
+    setLoading((prev) => (results.length === 0 ? true : prev));
+    const params = new URLSearchParams({ seasonId: seasonFilter || 'all' });
     if (teamFilter) params.set('teamId', teamFilter);
 
-    Promise.all([
-      fetch(`/api/public/results?${params.toString()}`).then((r) => r.json()),
-      fetch(`/api/public/teams?seasonId=${selectedSeasonId}`).then((r) => r.json()),
+    const teamsUrl =
+      seasonFilter && seasonFilter !== 'all'
+        ? `/api/public/teams?seasonId=${seasonFilter}`
+        : selectedSeasonId
+          ? `/api/public/teams?seasonId=${selectedSeasonId}`
+          : '/api/public/teams';
+
+    void Promise.all([
+      safeFetchJson<{ results?: FixtureItem[] }>(`/api/public/results?${params.toString()}`, {
+        signal: controller.signal,
+      }),
+      safeFetchJson<{ teams?: TeamDetail[] }>(teamsUrl, { signal: controller.signal }),
     ])
       .then(([resData, tmData]) => {
-        if (cancelled) return;
-        setResults(resData.results || []);
-        setTeams(tmData.teams || []);
+        if (controller.signal.aborted) return;
+        if (resData) setResults(resData.results || []);
+        if (tmData) setTeams(tmData.teams || []);
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [selectedSeasonId, teamFilter, syncVersion]);
+  }, [seasonFilter, selectedSeasonId, teamFilter, syncVersion]);
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-white tracking-wide">
+          <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-wide">
             Match Results
           </h1>
-          <p className="text-xs sm:text-sm text-slate-300 mt-0.5">
-            Official confirmed scores. Tap any completed match for goalscorers, cards, and report.
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5">
+            Latest confirmed scores across league fixtures, cups, group matches, and friendlies.
           </p>
         </div>
 
@@ -68,7 +79,7 @@ export function ResultsPage({
             aria-label="Filter Results by Team"
             value={teamFilter}
             onChange={(e) => setTeamFilter(e.target.value)}
-            className="min-h-[44px] bg-[#0E2242] border border-[#1E3A6B] text-white text-sm rounded-xl px-3"
+            className="min-h-[44px] bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] text-slate-900 dark:text-white text-sm rounded-xl px-3"
           >
             <option value="">All Clubs</option>
             {teams.map((t) => (
@@ -79,13 +90,18 @@ export function ResultsPage({
           </select>
 
           <select
-            aria-label="Select Season"
-            value={selectedSeasonId ?? ''}
-            onChange={(e) => onSelectSeason(Number(e.target.value))}
-            className="min-h-[44px] bg-[#0E2242] border border-[#1E3A6B] text-white text-sm font-semibold rounded-xl px-4"
+            aria-label="Select Competition"
+            value={seasonFilter}
+            onChange={(e) => {
+              const val = e.target.value;
+              setSeasonFilter(val);
+              if (val !== 'all') onSelectSeason(Number(val));
+            }}
+            className="min-h-[44px] bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] text-slate-900 dark:text-white text-sm font-semibold rounded-xl px-4"
           >
+            <option value="all">All Competitions &amp; Friendlies</option>
             {seasons.map((s) => (
-              <option key={s.id} value={s.id}>
+              <option key={s.id} value={String(s.id)}>
                 {s.name}
               </option>
             ))}
@@ -93,17 +109,17 @@ export function ResultsPage({
         </div>
       </div>
 
-      {loading ? (
+      {loading && results.length === 0 ? (
         <div className="space-y-3">
           {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-24 rounded-2xl bg-[#0E2242] animate-pulse" />
+            <div key={i} className="h-24 rounded-2xl bg-slate-200 dark:bg-[#0E2242] animate-pulse" />
           ))}
         </div>
       ) : results.length === 0 ? (
-        <div className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-10 text-center">
-          <Award className="w-9 h-9 text-[#F5C518] mx-auto mb-3" />
-          <h2 className="text-base font-semibold text-white">No confirmed results yet</h2>
-          <p className="text-xs text-slate-300 mt-1">
+        <div className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-10 text-center">
+          <Award className="w-9 h-9 text-[#1D6FF2] dark:text-[#F5C518] mx-auto mb-3" />
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">No confirmed results yet</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-300 mt-1">
             Completed match results will appear here automatically once published by league officials.
           </p>
         </div>
@@ -121,13 +137,15 @@ export function ResultsPage({
                   onNavigate(`/match/${m.id}`);
                 }
               }}
-              className="w-full text-left cursor-pointer bg-[#0E2242] hover:bg-[#122B52] border border-[#1B335C] hover:border-[#1D6FF2] rounded-2xl p-4 transition-colors"
+              className="w-full text-left cursor-pointer bg-white dark:bg-[#0E2242] hover:bg-slate-50 dark:hover:bg-[#122B52] border border-slate-200 dark:border-[#1B335C] hover:border-[#1D6FF2] rounded-2xl p-4 transition-colors shadow-xs"
             >
-              <div className="flex items-center justify-between text-xs text-slate-400 mb-3">
-                <span>
-                  Matchweek {m.matchweek} · {formatDateShort(m.matchDate)}
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-3">
+                <span className="truncate">
+                  {m.seasonName ? `${m.seasonName} · ` : ''}
+                  {formatStageLabel(m.stage, m.matchweek)}
+                  {m.groupName ? ` · ${m.groupName}` : ''} · {formatDateShort(m.matchDate)}
                 </span>
-                <span className="text-emerald-400 font-semibold">Full Time</span>
+                <span className="text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">Full Time</span>
               </div>
 
               <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
@@ -150,20 +168,21 @@ export function ResultsPage({
                       badgeUrl={m.homeTeam?.badgeUrl}
                       primaryColor={m.homeTeam?.primaryColor}
                       secondaryColor={m.homeTeam?.secondaryColor}
+                      redCardsCount={m.redCardsHome}
                       size={40}
                     />
                   </button>
-                  <span className="text-sm sm:text-base font-bold text-white truncate">
+                  <span className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
                     {m.homeTeam?.name}
                   </span>
                 </div>
 
-                <div className="px-3.5 py-1.5 rounded-xl bg-[#071428] border border-[#1F427A] font-mono-tabular text-xl font-extrabold text-[#F5C518]">
+                <div className="px-3.5 py-1.5 rounded-xl bg-[#0D2B6B] dark:bg-[#071428] border border-[#1F427A] font-mono-tabular text-xl font-extrabold text-[#F5C518]">
                   {m.homeScore ?? 0} - {m.awayScore ?? 0}
                 </div>
 
                 <div className="flex items-center justify-end gap-2.5 min-w-0">
-                  <span className="text-sm sm:text-base font-bold text-white truncate text-right">
+                  <span className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate text-right">
                     {m.awayTeam?.name}
                   </span>
                   <button
@@ -184,18 +203,19 @@ export function ResultsPage({
                       badgeUrl={m.awayTeam?.badgeUrl}
                       primaryColor={m.awayTeam?.primaryColor}
                       secondaryColor={m.awayTeam?.secondaryColor}
+                      redCardsCount={m.redCardsAway}
                       size={40}
                     />
                   </button>
                 </div>
               </div>
 
-              <div className="mt-3 pt-2.5 border-t border-[#172D52] flex items-center justify-between text-xs text-slate-400">
+              <div className="mt-3 pt-2.5 border-t border-slate-200 dark:border-[#172D52] flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5 text-[#60A5FA]" />
+                  <MapPin className="w-3.5 h-3.5 text-[#1D6FF2] dark:text-[#60A5FA]" />
                   {m.venueName}
                 </span>
-                <span className="text-[#60A5FA] font-semibold">Match Details →</span>
+                <span className="text-[#1D6FF2] dark:text-[#60A5FA] font-semibold">Match Details →</span>
               </div>
             </div>
           ))}

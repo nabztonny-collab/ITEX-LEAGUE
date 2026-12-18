@@ -1,163 +1,322 @@
+import { useTheme } from '../utils/theme.tsx';
+
 interface IconProps {
   className?: string;
   title?: string;
+  onDarkPitch?: boolean;
 }
 
 export function FootballBallIcon({
   ownGoal = false,
   className = 'w-4 h-4',
   title,
+  onDarkPitch = false,
 }: IconProps & { ownGoal?: boolean }) {
+  const { theme } = useTheme();
+  const isLightSurface = theme === 'light' && !onDarkPitch;
+
+  if (ownGoal) {
+    return (
+      <span
+        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
+        title={title || 'Own Goal'}
+      >
+        <img
+          src="/assets/aistudio/own_goal_1b29ab7f.png"
+          alt={title || 'Own Goal'}
+          draggable={false}
+          className="w-[145%] h-[145%] max-w-none object-contain select-none"
+        />
+      </span>
+    );
+  }
+
+  if (isLightSurface) {
+    return (
+      <span
+        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]`}
+        title={title || 'Goal'}
+      >
+        <img
+          src="/assets/aistudio/balll_b9edd0b1.png"
+          alt={title || 'Goal'}
+          draggable={false}
+          className="w-full h-full object-contain scale-[1.1] select-none"
+        />
+      </span>
+    );
+  }
+
   return (
-    <svg
-      viewBox="0 0 24 24"
-      className={`${className} shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
-      fill="none"
-      aria-label={title || (ownGoal ? 'Own Goal' : 'Goal')}
+    <span
+      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
+      title={title || 'Goal'}
     >
-      {title && <title>{title}</title>}
-      <circle
-        cx="12"
-        cy="12"
-        r="10"
-        fill={ownGoal ? '#DC2626' : '#FFFFFF'}
-        stroke={ownGoal ? '#FCA5A5' : '#0F172A'}
-        strokeWidth="1.4"
+      <img
+        src="/assets/aistudio/BALL_4eb6bca5.png"
+        alt={title || 'Goal'}
+        draggable={false}
+        className="w-full h-full object-contain scale-[1.1] select-none"
       />
-      <polygon
-        points="12,6.8 16.4,10 14.7,15.1 9.3,15.1 7.6,10"
-        fill={ownGoal ? '#FFFFFF' : '#1E293B'}
-      />
-      <path
-        d="M12 2.2V6.8M21.2 8.8L16.4 10M18.2 19.6L14.7 15.1M5.8 19.6L9.3 15.1M2.8 8.8L7.6 10"
-        stroke={ownGoal ? '#FECACA' : '#334155'}
-        strokeWidth="1.25"
-        strokeLinecap="round"
-      />
-    </svg>
+    </span>
   );
 }
 
-/** Football cleat / boot icon representing an assist (inspired by DLS / modern match feeds). */
-export function FootballBootIcon({ className = 'w-4 h-4', title = 'Assist' }: IconProps) {
+/** Football boot icon representing an assist; uses attached light theme icon in Light Mode. */
+export function FootballBootIcon({
+  className = 'w-4 h-4',
+  title = 'Assist',
+  onDarkPitch = false,
+}: IconProps) {
+  const { theme } = useTheme();
+  const isLightSurface = theme === 'light' && !onDarkPitch;
+
+  if (isLightSurface) {
+    return (
+      <span
+        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]`}
+        title={title}
+      >
+        <img
+          src="/assets/aistudio/assistt_6a3b8c98.png"
+          alt={title}
+          draggable={false}
+          className="w-[145%] h-[145%] max-w-none object-contain select-none"
+        />
+      </span>
+    );
+  }
+
   return (
-    <svg
-      viewBox="0 0 24 24"
-      className={`${className} shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
-      fill="none"
-      aria-label={title}
+    <span
+      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
+      title={title}
     >
-      <title>{title}</title>
-      {/* Sleek angled football boot silhouette */}
-      <path
-        d="M4.2 15.5L8.4 6.8C8.8 6 9.7 5.8 10.4 6.2L12.1 7.2C12.7 7.6 13.6 7.5 14.1 7L15.1 6C15.5 5.6 16.2 5.7 16.5 6.2L19.6 11.4C20.5 12.9 20.1 14.9 18.6 15.8L16.4 17.1C15.8 17.5 15 17.6 14.3 17.6H5.6C4.4 17.6 3.7 16.5 4.2 15.5Z"
-        fill="#FFFFFF"
-        stroke="#0F172A"
-        strokeWidth="1.2"
-        strokeLinejoin="round"
+      <img
+        src="/assets/aistudio/ASSIST_13cf73a0.png"
+        alt={title}
+        draggable={false}
+        className="w-[145%] h-[145%] max-w-none object-contain select-none"
       />
-      {/* Lace & collar trim */}
-      <path
-        d="M12.5 9.2L14.6 8.3M13.6 11.2L15.8 10.2"
-        stroke="#1D6FF2"
-        strokeWidth="1.3"
-        strokeLinecap="round"
-      />
-      {/* Studs underneath */}
-      <rect x="5.8" y="17.6" width="1.8" height="2.3" rx="0.6" fill="#E2E8F0" />
-      <rect x="9.8" y="17.6" width="1.8" height="2.3" rx="0.6" fill="#E2E8F0" />
-      <rect x="14.2" y="17.6" width="1.8" height="2.3" rx="0.6" fill="#E2E8F0" />
-      <rect x="17.5" y="16.4" width="1.8" height="2.1" rx="0.6" fill="#E2E8F0" transform="rotate(-18 17.5 16.4)" />
-    </svg>
+    </span>
   );
 }
 
-/** Penalty Scored: Goalposts framing a football with a green checkmark badge. */
+/** Penalty Scored icon; uses attached light theme icon in Light Mode. */
 export function PenaltyScoredIcon({
-  className = 'w-5 h-5',
+  className = 'w-7 h-4',
   title = 'Penalty Scored',
+  onDarkPitch = false,
 }: IconProps) {
+  const { theme } = useTheme();
+  const isLightSurface = theme === 'light' && !onDarkPitch;
+
+  if (isLightSurface) {
+    return (
+      <span
+        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)]`}
+        title={title}
+      >
+        <img
+          src="/assets/aistudio/pen_score_e37118f3.png"
+          alt={title}
+          draggable={false}
+          className="h-[185%] w-auto max-w-none aspect-square object-contain select-none"
+        />
+      </span>
+    );
+  }
+
   return (
-    <svg
-      viewBox="0 0 28 24"
-      className={`${className} shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]`}
-      fill="none"
-      aria-label={title}
+    <span
+      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]`}
+      title={title}
     >
+      <img
+        src="/assets/aistudio/PENALTY_SCORED_8b75cea0.png"
+        alt={title}
+        draggable={false}
+        className="h-[185%] w-auto max-w-none aspect-square object-contain select-none"
+      />
+    </span>
+  );
+}
+
+/** Penalty Missed icon; uses attached light theme icon in Light Mode. */
+export function PenaltyMissedIcon({
+  className = 'w-7 h-4',
+  title = 'Penalty Missed',
+  onDarkPitch = false,
+}: IconProps) {
+  const { theme } = useTheme();
+  const isLightSurface = theme === 'light' && !onDarkPitch;
+
+  if (isLightSurface) {
+    return (
+      <span
+        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)]`}
+        title={title}
+      >
+        <img
+          src="/assets/aistudio/pen_miss_fa964f28.png"
+          alt={title}
+          draggable={false}
+          className="h-[185%] w-auto max-w-none aspect-square object-contain select-none"
+        />
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]`}
+      title={title}
+    >
+      <img
+        src="/assets/aistudio/PENALTY_MISSED_cb004b69.png"
+        alt={title}
+        draggable={false}
+        className="h-[185%] w-auto max-w-none aspect-square object-contain select-none"
+      />
+    </span>
+  );
+}
+
+/** Yellow Card icon */
+export function YellowCardIcon({ className = 'w-4 h-4', title = 'Yellow Card' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" className={`${className} shrink-0`} fill="none" aria-label={title}>
       <title>{title}</title>
-      {/* Goal net mesh */}
-      <path
-        d="M4 5.5H20V16.5H4V5.5Z"
-        fill="rgba(255,255,255,0.08)"
-      />
-      <path
-        d="M8 5.5V16.5M12 5.5V16.5M16 5.5V16.5M4 9H20M4 12.5H20"
-        stroke="rgba(226,232,240,0.45)"
-        strokeWidth="0.7"
-      />
-      {/* White Goalposts (crossbar + left/right posts) */}
-      <path
-        d="M3.5 17V5.2C3.5 4.5 4 4 4.7 4H19.3C20 4 20.5 4.5 20.5 5.2V17"
-        stroke="#FFFFFF"
-        strokeWidth="2.1"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      {/* Football inside goal */}
-      <circle cx="11.5" cy="12" r="4.6" fill="#FFFFFF" stroke="#0F172A" strokeWidth="1" />
-      <polygon points="11.5,9.6 13.5,11.1 12.7,13.5 10.3,13.5 9.5,11.1" fill="#1E293B" />
-      {/* Green tick badge in front */}
-      <circle cx="20.8" cy="16.5" r="5.5" fill="#16A34A" stroke="#FFFFFF" strokeWidth="1.2" />
-      <path
-        d="M18.3 16.6L20 18.3L23.5 14.8"
-        stroke="#FFFFFF"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-        strokeLinejoin="round"
+      <rect
+        x="6.5"
+        y="3"
+        width="11"
+        height="18"
+        rx="2"
+        fill="#FACC15"
+        stroke="#78350F"
+        strokeWidth="1.2"
       />
     </svg>
   );
 }
 
-/** Penalty Missed: Goalposts framing a football with a red X badge. */
-export function PenaltyMissedIcon({
-  className = 'w-5 h-5',
-  title = 'Penalty Missed',
+/** Red Card icon */
+export function RedCardIcon({ className = 'w-4 h-4', title = 'Red Card' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" className={`${className} shrink-0`} fill="none" aria-label={title}>
+      <title>{title}</title>
+      <rect
+        x="6.5"
+        y="3"
+        width="11"
+        height="18"
+        rx="2"
+        fill="#EF4444"
+        stroke="#7F1D1D"
+        strokeWidth="1.2"
+      />
+    </svg>
+  );
+}
+
+/** Second Yellow Card -> Red Card overlapping cards icon */
+export function SecondYellowCardIcon({
+  className = 'w-4 h-4',
+  title = 'Second Yellow / Red Card',
 }: IconProps) {
   return (
-    <svg
-      viewBox="0 0 28 24"
-      className={`${className} shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]`}
-      fill="none"
-      aria-label={title}
-    >
+    <svg viewBox="0 0 24 24" className={`${className} shrink-0`} fill="none" aria-label={title}>
       <title>{title}</title>
-      {/* Goal net mesh */}
-      <path d="M4 5.5H20V16.5H4V5.5Z" fill="rgba(255,255,255,0.06)" />
-      <path
-        d="M8 5.5V16.5M12 5.5V16.5M16 5.5V16.5M4 9H20M4 12.5H20"
-        stroke="rgba(226,232,240,0.4)"
-        strokeWidth="0.7"
+      <rect
+        x="3.8"
+        y="3.5"
+        width="9.5"
+        height="14.5"
+        rx="1.8"
+        transform="rotate(-12 3.8 3.5)"
+        fill="#FACC15"
+        stroke="#78350F"
+        strokeWidth="1.1"
       />
-      {/* White Goalposts */}
+      <rect
+        x="10.2"
+        y="5.5"
+        width="9.5"
+        height="14.5"
+        rx="1.8"
+        transform="rotate(9 10.2 5.5)"
+        fill="#EF4444"
+        stroke="#7F1D1D"
+        strokeWidth="1.1"
+      />
+    </svg>
+  );
+}
+
+/** Corner Flag icon */
+export function CornerFlagIcon({ className = 'w-4 h-4', title = 'Corner Kick' }: IconProps) {
+  const { theme } = useTheme();
+  const poleColor = theme === 'light' ? '#1E293B' : '#E2E8F0';
+  return (
+    <svg viewBox="0 0 24 24" className={`${className} shrink-0`} fill="none" aria-label={title}>
+      <title>{title}</title>
+      <path d="M5 19.5C7 16.5 11.5 16.5 14 19.5" stroke="#64748B" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M8.5 4V19" stroke={poleColor} strokeWidth="2" strokeLinecap="round" />
+      <path d="M9.5 4.2L19.5 7.4L9.5 10.8Z" fill="#F5C518" stroke="#D97706" strokeWidth="0.9" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** Goalkeeper Save Glove icon */
+export function GloveSaveIcon({ className = 'w-4 h-4', title = 'Goalkeeper Save' }: IconProps) {
+  const { theme } = useTheme();
+  const strokeColor = theme === 'light' ? '#0284C7' : '#38BDF8';
+  return (
+    <svg viewBox="0 0 24 24" className={`${className} shrink-0`} fill="none" aria-label={title}>
+      <title>{title}</title>
       <path
-        d="M3.5 17V5.2C3.5 4.5 4 4 4.7 4H19.3C20 4 20.5 4.5 20.5 5.2V17"
-        stroke="#FFFFFF"
-        strokeWidth="2.1"
+        d="M8 10V5.5C8 4.7 8.6 4 9.4 4C10.2 4 10.8 4.7 10.8 5.5V9.5M10.8 9V4.5C10.8 3.7 11.4 3 12.2 3C13 3 13.6 3.7 13.6 4.5V9.5M13.6 9.5V5.2C13.6 4.4 14.2 3.8 15 3.8C15.8 3.8 16.4 4.4 16.4 5.2V11.2M8 10V13.8L6.2 11.8C5.6 11.1 4.5 11.2 4 12C3.6 12.7 3.8 13.5 4.3 14.1L7.8 18.4C8.5 19.3 9.5 19.8 10.6 19.8H14.5C16.5 19.8 18 18.2 18 16.2V11.2"
+        fill={strokeColor}
+        fillOpacity="0.22"
+        stroke={strokeColor}
+        strokeWidth="1.6"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      {/* Football */}
-      <circle cx="11.5" cy="12" r="4.6" fill="#FFFFFF" stroke="#0F172A" strokeWidth="1" />
-      <polygon points="11.5,9.6 13.5,11.1 12.7,13.5 10.3,13.5 9.5,11.1" fill="#1E293B" />
-      {/* Red X badge */}
-      <circle cx="20.8" cy="16.5" r="5.5" fill="#DC2626" stroke="#FFFFFF" strokeWidth="1.2" />
+      <rect x="8.2" y="19.6" width="8.2" height="2.2" rx="1" fill="#F5C518" />
+    </svg>
+  );
+}
+
+/** Modern sleek championship trophy SVG icon */
+export function ModernTrophyIcon({ className = 'w-5 h-5', title = 'Trophy' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" className={`${className} shrink-0`} fill="none" aria-label={title}>
+      {title && <title>{title}</title>}
       <path
-        d="M18.6 14.3L23 18.7M23 14.3L18.6 18.7"
-        stroke="#FFFFFF"
-        strokeWidth="1.9"
+        d="M7 4H17V9.5C17 12.5 14.8 14.8 12 14.8C9.2 14.8 7 12.5 7 9.5V4Z"
+        fill="currentColor"
+        fillOpacity="0.22"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M7 5.5H4.8C4 5.5 3.5 6.1 3.5 6.9C3.5 9.1 4.9 10.7 7 10.9M17 5.5H19.2C20 5.5 20.5 6.1 20.5 6.9C20.5 9.1 19.1 10.7 17 10.9"
+        stroke="currentColor"
+        strokeWidth="1.7"
         strokeLinecap="round"
       />
+      <path d="M12 14.8V18.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+      <path
+        d="M8.2 20.5H15.8C15.5 19 14 18.4 12 18.4C10 18.4 8.5 19 8.2 20.5Z"
+        fill="currentColor"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path d="M10.2 8.2L11.5 9.5L14 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

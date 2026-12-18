@@ -5,6 +5,8 @@ import { TeamBadge } from '../../components/TeamBadge.tsx';
 import type { FixtureItem, Season, TeamDetail, TeamSummary } from '../../types/league.ts';
 import { formatDateLong, statusLabel } from '../../utils/format.ts';
 import { formatLiveClockBadge, useLiveClockTick } from '../../utils/liveClock.ts';
+import { formatStageLabel } from '../../utils/matchHelpers.ts';
+import { safeFetchJson } from '../../utils/safeFetch.ts';
 
 interface FixturesPageProps {
   seasons: Season[];
@@ -41,35 +43,47 @@ export function FixturesPage({
 
   useEffect(() => {
     if (!selectedSeasonId) return;
-    let cancelled = false;
-    setLoading(true);
+    const controller = new AbortController();
+    setLoading((prev) => (fixtures.length === 0 ? true : prev));
     setError('');
 
-    const params = new URLSearchParams({ seasonId: String(selectedSeasonId) });
-    if (statusFilter !== 'all') params.set('status', statusFilter);
-    if (teamFilter) params.set('teamId', teamFilter);
-    if (matchweekFilter) params.set('matchweek', matchweekFilter);
-    if (dateFilter) params.set('date', dateFilter);
+    const loadFixtures = () => {
+      const params = new URLSearchParams({ seasonId: String(selectedSeasonId) });
+      if (statusFilter !== 'all') params.set('status', statusFilter);
+      if (teamFilter) params.set('teamId', teamFilter);
+      if (matchweekFilter) params.set('matchweek', matchweekFilter);
+      if (dateFilter) params.set('date', dateFilter);
 
-    Promise.all([
-      fetch(`/api/public/fixtures?${params.toString()}`).then((r) => r.json()),
-      fetch(`/api/public/teams?seasonId=${selectedSeasonId}`).then((r) => r.json()),
-    ])
-      .then(([fxRes, tmRes]) => {
-        if (cancelled) return;
-        setFixtures(fxRes.fixtures || []);
-        setTeams(tmRes.teams || []);
-      })
-      .catch(() => {
-        if (!cancelled) setError('Unable to load fixtures right now.');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      void Promise.all([
+        safeFetchJson<{ fixtures?: FixtureItem[] }>(`/api/public/fixtures?${params.toString()}`, {
+          signal: controller.signal,
+        }),
+        safeFetchJson<{ teams?: TeamDetail[] }>(`/api/public/teams?seasonId=${selectedSeasonId}`, {
+          signal: controller.signal,
+        }),
+      ])
+        .then(([fxRes, tmRes]) => {
+          if (controller.signal.aborted) return;
+          if (fxRes) setFixtures(fxRes.fixtures || []);
+          if (tmRes) setTeams(tmRes.teams || []);
+          if (!fxRes && fixtures.length === 0) {
+            setError('Unable to load fixtures right now.');
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        });
+    };
+
+    loadFixtures();
+    const shouldPoll = statusFilter === 'live' || fixtures.some((f) => f.status === 'live');
+    const intervalId = shouldPoll ? window.setInterval(loadFixtures, 10000) : undefined;
 
     return () => {
-      cancelled = true;
+      controller.abort();
+      if (intervalId) window.clearInterval(intervalId);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSeasonId, statusFilter, teamFilter, matchweekFilter, dateFilter, syncVersion]);
 
   const matchweeks = useMemo(() => {
@@ -99,10 +113,10 @@ export function FixturesPage({
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-white tracking-wide">
+          <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-wide">
             Fixtures Schedule
           </h1>
-          <p className="text-xs sm:text-sm text-slate-300 mt-0.5">
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5">
             Select any match card for lineups, events, venues, and head-to-head records.
           </p>
         </div>
@@ -111,7 +125,7 @@ export function FixturesPage({
           aria-label="Filter by Season"
           value={selectedSeasonId ?? ''}
           onChange={(e) => onSelectSeason(Number(e.target.value))}
-          className="min-h-[44px] bg-[#0E2242] border border-[#1E3A6B] text-white text-sm font-semibold rounded-xl px-4"
+          className="min-h-[44px] bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] text-slate-900 dark:text-white text-sm font-semibold rounded-xl px-4"
         >
           {seasons.map((s) => (
             <option key={s.id} value={s.id}>
@@ -122,7 +136,7 @@ export function FixturesPage({
       </div>
 
       {/* Status Filter Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[#0E2242] border border-[#1B335C] rounded-xl w-fit max-w-full overflow-x-auto">
+      <div className="flex flex-wrap items-center gap-1.5 p-1 bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-xl w-fit max-w-full overflow-x-auto shadow-xs">
         {[
           { key: 'all', label: 'All' },
           { key: 'scheduled', label: 'Upcoming' },
@@ -138,7 +152,7 @@ export function FixturesPage({
             className={`min-h-[40px] px-4 py-1.5 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
               statusFilter === tab.key
                 ? 'bg-[#1D6FF2] text-white'
-                : 'text-slate-300 hover:text-white hover:bg-[#15315E]'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#15315E]'
             }`}
           >
             {tab.label}
@@ -147,12 +161,12 @@ export function FixturesPage({
       </div>
 
       {/* Secondary Filters: Team, Matchweek, Date */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-[#0E2242] border border-[#1B335C] rounded-xl p-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-xl p-3.5 shadow-xs">
         <select
           aria-label="Filter by Team"
           value={teamFilter}
           onChange={(e) => setTeamFilter(e.target.value)}
-          className="min-h-[44px] bg-[#071428] border border-[#1E3A6B] text-white text-sm rounded-lg px-3"
+          className="min-h-[44px] bg-slate-50 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B] text-slate-900 dark:text-white text-sm rounded-lg px-3"
         >
           <option value="">All Teams</option>
           {teams.map((t) => (
@@ -166,7 +180,7 @@ export function FixturesPage({
           aria-label="Filter by Matchweek"
           value={matchweekFilter}
           onChange={(e) => setMatchweekFilter(e.target.value)}
-          className="min-h-[44px] bg-[#071428] border border-[#1E3A6B] text-white text-sm rounded-lg px-3"
+          className="min-h-[44px] bg-slate-50 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B] text-slate-900 dark:text-white text-sm rounded-lg px-3"
         >
           <option value="">All Matchweeks</option>
           {Array.from(new Set([...matchweeks, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]))
@@ -183,13 +197,13 @@ export function FixturesPage({
           aria-label="Filter by Date"
           value={dateFilter}
           onChange={(e) => setDateFilter(e.target.value)}
-          className="min-h-[44px] bg-[#071428] border border-[#1E3A6B] text-white text-sm rounded-lg px-3"
+          className="min-h-[44px] bg-slate-50 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B] text-slate-900 dark:text-white text-sm rounded-lg px-3"
         />
 
         <button
           type="button"
           onClick={clearFilters}
-          className="min-h-[44px] px-4 rounded-lg bg-[#15315E] hover:bg-[#1D407A] text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+          className="min-h-[44px] px-4 rounded-lg bg-slate-200 dark:bg-[#15315E] hover:bg-slate-300 dark:hover:bg-[#1D407A] text-slate-900 dark:text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
         >
           <RotateCcw className="w-4 h-4" />
           Reset Filters
@@ -197,22 +211,22 @@ export function FixturesPage({
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-red-950/60 border border-red-700 text-red-200 text-sm">
+        <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-700 text-red-700 dark:text-red-200 text-sm">
           {error}
         </div>
       )}
 
-      {loading ? (
+      {loading && fixtures.length === 0 ? (
         <div className="space-y-4">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-28 rounded-2xl bg-[#0E2242] animate-pulse" />
+            <div key={i} className="h-28 rounded-2xl bg-slate-200 dark:bg-[#0E2242] animate-pulse" />
           ))}
         </div>
       ) : groupedByDate.length === 0 ? (
-        <div className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-10 text-center">
+        <div className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-10 text-center">
           <Filter className="w-9 h-9 text-slate-400 mx-auto mb-3" />
-          <h2 className="text-base font-semibold text-white">No fixtures match these filters</h2>
-          <p className="text-xs text-slate-300 mt-1">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">No fixtures match these filters</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-300 mt-1">
             Try clearing the matchweek, date, or status filter to view all scheduled matches.
           </p>
         </div>
@@ -220,7 +234,7 @@ export function FixturesPage({
         <div className="space-y-6">
           {groupedByDate.map(([dateStr, items]) => (
             <section key={dateStr} className="space-y-2.5">
-              <div className="flex items-center gap-2 text-sm font-bold text-[#F5C518]">
+              <div className="flex items-center gap-2 text-sm font-bold text-[#1D6FF2] dark:text-[#F5C518]">
                 <Calendar className="w-4 h-4" />
                 <h2>{formatDateLong(dateStr)}</h2>
               </div>
@@ -241,25 +255,30 @@ export function FixturesPage({
                           onNavigate(`/match/${fx.id}`);
                         }
                       }}
-                      className="w-full text-left cursor-pointer bg-[#F8FAFC] hover:bg-white text-[#0A1A36] rounded-2xl p-4 shadow-sm border border-slate-200 transition-transform active:scale-[0.99]"
+                      className="w-full text-left cursor-pointer bg-white dark:bg-[#0E2242] hover:bg-slate-50 dark:hover:bg-[#122B52] text-slate-900 dark:text-white rounded-2xl p-4 shadow-xs border border-slate-200 dark:border-[#1B335C] hover:border-[#1D6FF2] transition-colors"
                     >
-                      <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 mb-2">
-                        <span>Matchweek {fx.matchweek}</span>
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
+                        <span>
+                          {formatStageLabel(fx.stage, fx.matchweek)}
+                          {fx.groupName ? ` · ${fx.groupName}` : ''}
+                        </span>
                         <span
                           className={
                             isLive
-                              ? 'text-emerald-700 font-bold inline-flex items-center gap-1'
+                              ? 'text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1'
                               : fx.status === 'cancelled' || fx.status === 'postponed'
-                                ? 'text-red-600 font-bold'
-                                : 'text-[#0D2B6B]'
+                                ? 'text-red-600 dark:text-red-400 font-bold'
+                                : 'text-[#0D2B6B] dark:text-[#60A5FA]'
                           }
                         >
                           {isLive ? (
-                            <>
-                              <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
-                              LIVE {formatLiveClockBadge(fx)}
-                              {fx.livePeriod && fx.livePeriod !== 'Half Time' ? ` · ${fx.livePeriod}` : ''}
-                            </>
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                              <span>
+                                LIVE {formatLiveClockBadge(fx)}
+                                {fx.livePeriod && fx.livePeriod !== 'Half Time' ? ` · ${fx.livePeriod}` : ''}
+                              </span>
+                            </span>
                           ) : (
                             statusLabel(fx.status)
                           )}
@@ -286,10 +305,11 @@ export function FixturesPage({
                               badgeUrl={fx.homeTeam?.badgeUrl}
                               primaryColor={fx.homeTeam?.primaryColor}
                               secondaryColor={fx.homeTeam?.secondaryColor}
+                              redCardsCount={fx.redCardsHome}
                               size={44}
                             />
                           </button>
-                          <span className="text-xs sm:text-sm font-bold text-[#071428] truncate max-w-full">
+                          <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate max-w-full">
                             {fx.homeTeam?.name}
                           </span>
                         </div>
@@ -336,17 +356,18 @@ export function FixturesPage({
                               badgeUrl={fx.awayTeam?.badgeUrl}
                               primaryColor={fx.awayTeam?.primaryColor}
                               secondaryColor={fx.awayTeam?.secondaryColor}
+                              redCardsCount={fx.redCardsAway}
                               size={44}
                             />
                           </button>
-                          <span className="text-xs sm:text-sm font-bold text-[#071428] truncate max-w-full">
+                          <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate max-w-full">
                             {fx.awayTeam?.name}
                           </span>
                         </div>
                       </div>
 
-                      <div className="mt-3 pt-2 border-t border-slate-200 flex items-center justify-center gap-1.5 text-xs font-medium text-slate-600">
-                        <MapPin className="w-3.5 h-3.5 text-[#1D6FF2]" />
+                      <div className="mt-3 pt-2 border-t border-slate-200 dark:border-[#172D52] flex items-center justify-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-300">
+                        <MapPin className="w-3.5 h-3.5 text-[#1D6FF2] dark:text-[#60A5FA]" />
                         <span>{fx.venueName}</span>
                       </div>
                     </div>

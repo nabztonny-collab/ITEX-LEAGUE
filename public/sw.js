@@ -8,6 +8,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('push', (event) => {
   let payload = {
+    id: '',
     title: 'ITEX League Update',
     body: 'New tournament activity is available.',
     url: '/',
@@ -17,6 +18,7 @@ self.addEventListener('push', (event) => {
     try {
       const parsed = event.data.json();
       payload = {
+        id: parsed.id ? String(parsed.id) : '',
         title: parsed.title || payload.title,
         body: parsed.body || parsed.message || payload.body,
         url: parsed.url || parsed.linkUrl || payload.url,
@@ -29,7 +31,7 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      tag: 'itex-league-notification',
+      tag: payload.id ? `itex-notif-${payload.id}` : 'itex-league-notification',
       data: { url: payload.url },
     })
   );

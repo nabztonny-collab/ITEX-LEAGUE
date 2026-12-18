@@ -160,6 +160,7 @@ export async function ensureInitialData() {
         .from(seasons);
 
       if ((existingSeasons[0]?.count ?? 0) > 0) {
+        await ensureMinimumSquadSizes();
         await ensureRichMatchDetails();
         seedCompleted = true;
         return;
@@ -944,6 +945,102 @@ function buildLineupSheet(
   return { starters, subs };
 }
 
+const UG_FIRST_NAMES = [
+  'Samuel', 'Daniel', 'Moses', 'Patrick', 'Brian', 'Ronald', 'Allan', 'David',
+  'Ivan', 'Geoffrey', 'Charles', 'Timothy', 'Kenneth', 'Denis', 'Emmanuel', 'Francis',
+  'Martin', 'Julius', 'Nelson', 'Rogers', 'Arthur', 'Victor', 'Henry', 'Vincent',
+];
+
+const UG_SURNAMES = [
+  'Kaggwa', 'Ssemakula', 'Muwonge', 'Wasswa', 'Bwire', 'Tendo', 'Ochieng', 'Okello',
+  'Kasozi', 'Nuwagaba', 'Mukasa', 'Kiggundu', 'Atwine', 'Kalyango', 'Mwesigwa', 'Lukwago',
+  'Ssebugwawo', 'Mugerwa', 'Lwanga', 'Okot', 'Mukalazi', 'Kabuye', 'Odongo', 'Katende',
+];
+
+const SQUAD_POSITION_TEMPLATES = [
+  'Goalkeeper',
+  'Right Back',
+  'Left Back',
+  'Centre Back',
+  'Centre Back',
+  'Defensive Midfielder',
+  'Right Winger',
+  'Central Midfielder',
+  'Centre Forward',
+  'Attacking Midfielder',
+  'Left Winger',
+];
+
+async function ensureMinimumSquadSizes() {
+  try {
+    const allTeams = await db.select().from(teams);
+    if (allTeams.length === 0) return;
+
+    const allPlayers = await db.select().from(players);
+    for (const team of allTeams) {
+      const activeSquad = allPlayers.filter((p) => p.teamId === team.id && p.isActive);
+      if (activeSquad.length >= 11) continue;
+
+      const usedNumbers = new Set(
+        activeSquad.map((p) => p.shirtNumber).filter((n): n is number => typeof n === 'number' && n > 0)
+      );
+      const usedNames = new Set(activeSquad.map((p) => p.fullName.trim().toLowerCase()));
+      let hasGk = activeSquad.some((p) =>
+        ['gk', 'goalkeeper', 'keeper'].includes((p.position || '').trim().toLowerCase())
+      );
+
+      const needed = 11 - activeSquad.length;
+      const toInsert: Array<typeof players.$inferInsert> = [];
+
+      let nextNumber = 1;
+      for (let i = 0; i < needed; i++) {
+        if (!hasGk) {
+          nextNumber = usedNumbers.has(1) ? nextNumber : 1;
+        }
+        while (usedNumbers.has(nextNumber)) {
+          nextNumber += 1;
+        }
+        usedNumbers.add(nextNumber);
+
+        const pos = !hasGk
+          ? 'Goalkeeper'
+          : SQUAD_POSITION_TEMPLATES[(activeSquad.length + i) % SQUAD_POSITION_TEMPLATES.length] ||
+            'Central Midfielder';
+        if (pos === 'Goalkeeper') hasGk = true;
+
+        const seedIdx = team.id * 17 + i * 5;
+        let first = UG_FIRST_NAMES[seedIdx % UG_FIRST_NAMES.length];
+        let last = UG_SURNAMES[(seedIdx * 3 + i) % UG_SURNAMES.length];
+        let full = `${first} ${last}`;
+        let attempt = 1;
+        while (usedNames.has(full.toLowerCase())) {
+          first = UG_FIRST_NAMES[(seedIdx + attempt) % UG_FIRST_NAMES.length];
+          last = UG_SURNAMES[(seedIdx + attempt * 2) % UG_SURNAMES.length];
+          full = `${first} ${last}`;
+          attempt += 1;
+        }
+        usedNames.add(full.toLowerCase());
+
+        toInsert.push({
+          teamId: team.id,
+          fullName: full,
+          jerseyName: last,
+          shirtNumber: nextNumber,
+          position: pos,
+          nationality: 'Uganda',
+          isActive: true,
+        });
+      }
+
+      if (toInsert.length > 0) {
+        await db.insert(players).values(toInsert);
+      }
+    }
+  } catch (err) {
+    console.error('Minimum squad size check failed (non-fatal):', err);
+  }
+}
+
 async function ensureRichMatchDetails() {
   try {
     const [season2026] = await db
@@ -1015,8 +1112,8 @@ async function ensureRichMatchDetails() {
         scheduledMw6[0];
 
       if (targetLive) {
-        const hTeam = teamById.get(targetLive.homeTeamId);
-        const aTeam = teamById.get(targetLive.awayTeamId);
+        const hTeam = teamById.get(targetLive.homeTeamId ?? 0);
+        const aTeam = teamById.get(targetLive.awayTeamId ?? 0);
         if (hTeam && aTeam) {
           const hPlayers = playersByTeam.get(hTeam.id) || [];
           const aPlayers = playersByTeam.get(aTeam.id) || [];
@@ -1296,8 +1393,8 @@ async function ensureRichMatchDetails() {
       if (!needsDetails) continue;
 
       const fxEvents = eventsByFixture.get(fx.id) || [];
-      const hTeam = teamById.get(fx.homeTeamId);
-      const aTeam = teamById.get(fx.awayTeamId);
+      const hTeam = teamById.get(fx.homeTeamId ?? 0);
+      const aTeam = teamById.get(fx.awayTeamId ?? 0);
       if (!hTeam || !aTeam) continue;
 
       // Compute accurate 1st-half scores from actual goal events (minute <= 45)
