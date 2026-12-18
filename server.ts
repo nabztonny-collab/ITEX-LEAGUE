@@ -853,16 +853,59 @@ async function startServer() {
       return;
     }
     const stat = fs.statSync(apkPath);
+    const totalSize = stat.size;
+    const etag = `"itex-apk-${totalSize}-${Math.floor(stat.mtimeMs)}"`;
+
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
     res.setHeader('Content-Disposition', 'attachment; filename="itex-league.apk"');
-    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    const rangeHeader = req.headers.range;
+    if (rangeHeader && typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+      if (match) {
+        const start = match[1] ? parseInt(match[1], 10) : 0;
+        const end = match[2] ? Math.min(parseInt(match[2], 10), totalSize - 1) : totalSize - 1;
+        if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start > end || start >= totalSize) {
+          res.setHeader('Content-Range', `bytes */${totalSize}`);
+          res.status(416).end();
+          return;
+        }
+        const chunkLength = end - start + 1;
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+        res.setHeader('Content-Length', String(chunkLength));
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+        const stream = fs.createReadStream(apkPath, { start, end });
+        stream.on('error', () => {
+          if (!res.headersSent) res.status(500).end();
+          else res.destroy();
+        });
+        req.on('close', () => stream.destroy());
+        stream.pipe(res);
+        return;
+      }
+    }
+
+    res.setHeader('Content-Length', String(totalSize));
     if (req.method === 'HEAD') {
       res.status(200).end();
       return;
     }
-    fs.createReadStream(apkPath).pipe(res);
+    const stream = fs.createReadStream(apkPath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.destroy();
+    });
+    req.on('close', () => stream.destroy());
+    stream.pipe(res);
   };
 
   app.get('/downloads/itex-league.apk', serveAndroidApk);
@@ -4791,7 +4834,7 @@ async function startServer() {
                     });
                     if (generated[1]) {
                       const updatedGoalIdx = commList.findIndex((c) => c.id === goalId);
-                      commList.splice(updatedGoalIdx + 1, 0, generated[1] as unknown as Record<string, unknown>);
+                      commList.splice(updatedGoalIdx, 0, generated[1] as unknown as Record<string, unknown>);
                     }
                   }
                 }
@@ -5613,11 +5656,11 @@ async function startServer() {
 
             if (goalIdx >= 0) {
               if (builtPair[1]) {
-                existingComm.splice(goalIdx + 1, 0, builtPair[1] as unknown as Record<string, unknown>);
+                existingComm.splice(goalIdx, 0, builtPair[1] as unknown as Record<string, unknown>);
               }
             } else if (builtPair.length > 0) {
               existingComm = [
-                ...(builtPair as unknown as Array<Record<string, unknown>>),
+                ...([...builtPair].reverse() as unknown as Array<Record<string, unknown>>),
                 ...existingComm,
               ].slice(0, 160);
             }
@@ -5933,6 +5976,9 @@ async function startServer() {
 
             if (commentText) {
               existingComm = [
+                ...(generatedItems.length > 1
+                  ? (generatedItems.slice(1) as unknown as Array<Record<string, unknown>>)
+                  : []),
                 {
                   id: commentaryBaseId,
                   minute: evMinute,
@@ -5943,14 +5989,11 @@ async function startServer() {
                   type: generatedItems[0]?.type ?? 'info',
                   text: commentText,
                 },
-                ...(generatedItems.length > 1
-                  ? (generatedItems.slice(1) as unknown as Array<Record<string, unknown>>)
-                  : []),
                 ...existingComm,
               ].slice(0, 160);
             } else if (generatedItems.length > 0) {
               existingComm = [
-                ...(generatedItems as unknown as Array<Record<string, unknown>>),
+                ...([...generatedItems].reverse() as unknown as Array<Record<string, unknown>>),
                 ...existingComm,
               ].slice(0, 160);
             }

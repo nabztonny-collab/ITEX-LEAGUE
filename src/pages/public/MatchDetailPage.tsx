@@ -206,10 +206,10 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
   const highlightEvents = events.filter((ev) => summaryHighlightTypes.has(ev.eventType));
   const firstHalfEvents = highlightEvents
     .filter((ev) => isFirstHalfEvent(ev, halfDur))
-    .sort((a, b) => a.minute - b.minute || a.id - b.id);
+    .sort((a, b) => b.minute - a.minute || b.id - a.id);
   const secondHalfEvents = highlightEvents
     .filter((ev) => !isFirstHalfEvent(ev, halfDur))
-    .sort((a, b) => a.minute - b.minute || a.id - b.id);
+    .sort((a, b) => b.minute - a.minute || b.id - a.id);
 
   const liveClockMinute = getDisplayLiveMinute(match);
   const liveClockBadge = formatLiveClockBadge(match);
@@ -948,29 +948,10 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
             </section>
           ) : (
             <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl overflow-hidden">
-              {/* 1st Half Header */}
-              <div className="bg-slate-50 dark:bg-[#050E1E] px-4 py-2.5 flex items-center justify-between border-b border-slate-200 dark:border-[#18315A]">
-                <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  1st Half:
-                </span>
-                <span className="font-mono-tabular text-xs sm:text-sm font-extrabold text-[#B45309] dark:text-[#F5C518]">
-                  {htHome !== null && htAway !== null ? `${htHome} - ${htAway}` : '—'}
-                </span>
-              </div>
-              {firstHalfEvents.length > 0 ? (
-                <div className="divide-y divide-slate-200 dark:divide-[#172D52]">
-                  {firstHalfEvents.map(renderEventRow)}
-                </div>
-              ) : (
-                <p className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
-                  No major events in the 1st half.
-                </p>
-              )}
-
               {/* 2nd Half Header */}
               {showSecondHalfSection && (
                 <>
-                  <div className="bg-slate-50 dark:bg-[#050E1E] px-4 py-2.5 flex items-center justify-between border-y border-slate-200 dark:border-[#18315A]">
+                  <div className="bg-slate-50 dark:bg-[#050E1E] px-4 py-2.5 flex items-center justify-between border-b border-slate-200 dark:border-[#18315A]">
                     <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
                       2nd Half:
                     </span>
@@ -988,6 +969,25 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                     </p>
                   )}
                 </>
+              )}
+
+              {/* 1st Half Header */}
+              <div className="bg-slate-50 dark:bg-[#050E1E] px-4 py-2.5 flex items-center justify-between border-y border-slate-200 dark:border-[#18315A]">
+                <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                  1st Half:
+                </span>
+                <span className="font-mono-tabular text-xs sm:text-sm font-extrabold text-[#B45309] dark:text-[#F5C518]">
+                  {htHome !== null && htAway !== null ? `${htHome} - ${htAway}` : '—'}
+                </span>
+              </div>
+              {firstHalfEvents.length > 0 ? (
+                <div className="divide-y divide-slate-200 dark:divide-[#172D52]">
+                  {firstHalfEvents.map(renderEventRow)}
+                </div>
+              ) : (
+                <p className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                  No major events in the 1st half.
+                </p>
               )}
             </section>
           )}
@@ -1216,7 +1216,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                       </div>
                       <div className="space-y-1 min-w-0">
                         <span className="text-[10px] font-bold uppercase tracking-wider text-[#1D6FF2] dark:text-[#60A5FA]">
-                          {(c.type || 'update').replace(/_/g, ' ')}
+                          {kind === 'assist' ? 'ASSIST' : (c.type || 'update').replace(/_/g, ' ')}
                         </span>
                         <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-100 leading-relaxed">
                           {c.text}

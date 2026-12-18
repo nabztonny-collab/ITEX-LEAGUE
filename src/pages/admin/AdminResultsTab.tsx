@@ -3058,6 +3058,7 @@ export function AdminResultsTab({
                     >
                       <option value="kickoff">Kickoff</option>
                       <option value="goal">Goal</option>
+                      <option value="assist">Assist</option>
                       <option value="chance">Chance</option>
                       <option value="save">Save</option>
                       <option value="card">Card</option>

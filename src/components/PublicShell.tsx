@@ -321,7 +321,7 @@ export function PublicShell({
             {branding.footerCopyright || '© 2026 NABZ TECHNOLOGIES. All rights reserved.'}
           </p>
           <a
-            href="/downloads/itex-league.apk"
+            href="/downloads/itex-league.apk?v=2.3.0"
             download="itex-league.apk"
             className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-[#1D6FF2] dark:text-[#F5C518] hover:underline"
           >

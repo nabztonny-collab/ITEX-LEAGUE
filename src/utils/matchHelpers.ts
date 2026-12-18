@@ -805,32 +805,106 @@ export function getCommentarySortWeight(
 export function sortCommentaryNewestFirst<
   T extends { id?: string; minute: number; displayMinute?: string | null; type?: string | null; eventType?: string | null; text?: string | null }
 >(items: T[], halfDuration = 45): T[] {
-  const pairedAssists = new Map<string, T>();
+  const isAssistItem = (c: T): boolean => {
+    const id = c.id || '';
+    if (id.endsWith('-assist')) return true;
+    const evType = (c.eventType || '').toLowerCase();
+    const type = (c.type || '').toLowerCase();
+    const text = (c.text || '').toLowerCase();
+    if (evType === 'assist' || type === 'assist') return true;
+    if (text.startsWith('goal') || text.includes('own goal') || text.includes('penalty')) {
+      return false;
+    }
+    return (
+      text.includes('provided the assist') ||
+      text.includes('provvided the assist') ||
+      text.includes('assist for the goal') ||
+      text.startsWith('assist:')
+    );
+  };
+
+  const isGoalItem = (c: T): boolean => {
+    const evType = (c.eventType || '').toLowerCase();
+    const type = (c.type || '').toLowerCase();
+    const text = (c.text || '').toLowerCase();
+    if (isAssistItem(c)) return false;
+    return (
+      evType === 'goal' ||
+      evType === 'penalty_goal' ||
+      type === 'goal' ||
+      type === 'penalty_goal' ||
+      text.startsWith('goal')
+    );
+  };
+
+  const pairedAssists = new Map<string, T[]>();
+  const assistItems: T[] = [];
   const primaryItems: T[] = [];
   const itemIds = new Set(items.map((c) => c.id).filter((id): id is string => Boolean(id)));
 
   for (const item of items) {
-    const id = item.id || '';
+    if (isAssistItem(item)) {
+      assistItems.push(item);
+    } else {
+      primaryItems.push(item);
+    }
+  }
+
+  const unpairedAssists: T[] = [];
+  for (const assist of assistItems) {
+    let paired = false;
+    const id = assist.id || '';
     if (id.endsWith('-assist')) {
       const parentId = id.slice(0, -'-assist'.length);
       if (itemIds.has(parentId)) {
-        pairedAssists.set(parentId, item);
-        continue;
+        const list = pairedAssists.get(parentId) || [];
+        list.push(assist);
+        pairedAssists.set(parentId, list);
+        paired = true;
       }
     }
-    primaryItems.push(item);
+
+    if (!paired) {
+      const matchingGoal = primaryItems.find(
+        (g) => isGoalItem(g) && g.minute === assist.minute
+      );
+      if (matchingGoal && matchingGoal.id) {
+        const list = pairedAssists.get(matchingGoal.id) || [];
+        list.push(assist);
+        pairedAssists.set(matchingGoal.id, list);
+        paired = true;
+      }
+    }
+
+    if (!paired) {
+      unpairedAssists.push(assist);
+    }
   }
 
-  const sortedPrimary = [...primaryItems].sort(
-    (a, b) => getCommentarySortWeight(b, halfDuration) - getCommentarySortWeight(a, halfDuration)
-  );
+  const allSortable = [...primaryItems, ...unpairedAssists];
+  const sortedPrimary = allSortable.sort((a, b) => {
+    const wa = getCommentarySortWeight(a, halfDuration);
+    const wb = getCommentarySortWeight(b, halfDuration);
+    if (wb !== wa) return wb - wa;
+    const aGoal = isGoalItem(a);
+    const bGoal = isGoalItem(b);
+    const aAst = isAssistItem(a);
+    const bAst = isAssistItem(b);
+    // In newest-first (latest-on-top) feeds, assist sits ABOVE the goal so it comes chronologically after the goal
+    if (aAst && bGoal) return -1;
+    if (bAst && aGoal) return 1;
+    return 0;
+  });
 
   const result: T[] = [];
   for (const item of sortedPrimary) {
-    result.push(item);
     if (item.id && pairedAssists.has(item.id)) {
-      result.push(pairedAssists.get(item.id)!);
+      const assists = pairedAssists.get(item.id)!;
+      for (const ast of assists) {
+        result.push(ast);
+      }
     }
+    result.push(item);
   }
   return result;
 }
@@ -895,7 +969,7 @@ export function buildAutoCommentaryItems(params: AutoCommentaryParams): MatchCom
           ...base,
           id: `${params.id}-assist`,
           eventType: 'assist',
-          type: 'info',
+          type: 'assist',
           text: `${assist} provided the assist for the goal.`,
         });
       }
@@ -914,7 +988,7 @@ export function buildAutoCommentaryItems(params: AutoCommentaryParams): MatchCom
           ...base,
           id: `${params.id}-assist`,
           eventType: 'assist',
-          type: 'info',
+          type: 'assist',
           text: `${assist} provided the assist for the goal.`,
         });
       }

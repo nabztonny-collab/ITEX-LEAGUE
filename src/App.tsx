@@ -391,6 +391,24 @@ export default function App() {
 
   return (
     <ThemeProvider>
+      {homeLoading && (
+        <div className="fixed inset-0 z-[9999] bg-white flex flex-col items-center justify-center transition-opacity duration-500">
+          <div className="relative flex items-center justify-center">
+            <div className="absolute w-28 h-28 bg-[#1D6FF2]/10 rounded-full animate-ping"></div>
+            <img
+              src="/assets/aistudio/EAL_ITEX_LOGO_438f4501.png"
+              alt="ITEX League"
+              className="w-24 h-24 object-contain animate-bounce drop-shadow-md select-none"
+              draggable={false}
+            />
+          </div>
+          <div className="mt-6 flex items-center gap-1.5">
+            <div className="w-2 h-2 rounded-full bg-[#1D6FF2] animate-bounce"></div>
+            <div className="w-2 h-2 rounded-full bg-[#1D6FF2] animate-bounce [animation-delay:0.2s]"></div>
+            <div className="w-2 h-2 rounded-full bg-[#1D6FF2] animate-bounce [animation-delay:0.4s]"></div>
+          </div>
+        </div>
+      )}
       <PublicShell
         currentPath={path}
         pageTitle={pageMeta.title}

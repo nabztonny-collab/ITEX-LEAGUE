@@ -18,14 +18,14 @@ export function FootballBallIcon({
   if (ownGoal) {
     return (
       <span
-        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
+        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden rounded-full drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
         title={title || 'Own Goal'}
       >
         <img
           src="/assets/aistudio/own_goal_1b29ab7f.png"
           alt={title || 'Own Goal'}
           draggable={false}
-          className="w-[145%] h-[145%] max-w-none object-contain select-none"
+          className="w-full h-full object-cover rounded-full scale-[1.1] select-none"
         />
       </span>
     );
@@ -34,14 +34,14 @@ export function FootballBallIcon({
   if (isLightSurface) {
     return (
       <span
-        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]`}
+        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden rounded-full drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]`}
         title={title || 'Goal'}
       >
         <img
           src="/assets/aistudio/balll_b9edd0b1.png"
           alt={title || 'Goal'}
           draggable={false}
-          className="w-full h-full object-contain scale-[1.1] select-none"
+          className="w-full h-full object-cover rounded-full scale-[1.1] select-none"
         />
       </span>
     );
@@ -49,14 +49,14 @@ export function FootballBallIcon({
 
   return (
     <span
-      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
+      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden rounded-full drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
       title={title || 'Goal'}
     >
       <img
         src="/assets/aistudio/BALL_4eb6bca5.png"
         alt={title || 'Goal'}
         draggable={false}
-        className="w-full h-full object-contain scale-[1.1] select-none"
+        className="w-full h-full object-cover rounded-full scale-[1.1] select-none"
       />
     </span>
   );
@@ -96,6 +96,7 @@ export function FootballBootIcon({
         src="/assets/aistudio/ASSIST_13cf73a0.png"
         alt={title}
         draggable={false}
+        style={{ filter: 'brightness(0) invert(1)' }}
         className="w-[145%] h-[145%] max-w-none object-contain select-none"
       />
     </span>

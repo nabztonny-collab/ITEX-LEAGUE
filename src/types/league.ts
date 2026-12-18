@@ -199,6 +199,7 @@ export interface MatchCommentaryItem {
   type:
     | 'kickoff'
     | 'goal'
+    | 'assist'
     | 'penalty_goal'
     | 'penalty_missed'
     | 'own_goal'
