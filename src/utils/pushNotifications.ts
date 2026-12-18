@@ -3,10 +3,32 @@ declare global {
     ItexAndroid?: {
       isNativeApp: () => boolean;
       isNotificationsAllowed: () => boolean;
+      isNotificationsEnabledPref?: () => boolean;
+      setNotificationsEnabled?: (enabled: boolean) => void;
+      seedLatestNotificationId?: (id: number) => void;
       requestNotificationPermission: () => void;
       showNotification: (title: string, body: string, linkPath: string, notifId: number) => void;
     };
     __onItexAndroidPermResult?: (granted: boolean) => void;
+  }
+}
+
+const PUSH_ENABLED_KEY = 'itex_push_enabled';
+const PUSH_PROMPT_DISMISSED_KEY = 'itex_push_prompt_dismissed';
+
+function safeStorageGet(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -21,14 +43,103 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   return outputArray;
 }
 
+async function sendSubscriptionToServer(subscription: PushSubscription): Promise<boolean> {
+  const subJson = subscription.toJSON();
+  const res = await fetch('/api/public/push/subscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      endpoint: subJson.endpoint,
+      keys: subJson.keys,
+      topics: 'all',
+    }),
+  });
+  return res.ok;
+}
+
+export function isPhoneNotificationsActive(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.ItexAndroid?.isNativeApp?.()) {
+    try {
+      if (typeof window.ItexAndroid.isNotificationsEnabledPref === 'function') {
+        return window.ItexAndroid.isNotificationsEnabledPref();
+      }
+      return (
+        window.ItexAndroid.isNotificationsAllowed() &&
+        safeStorageGet(PUSH_ENABLED_KEY) !== '0'
+      );
+    } catch {
+      return false;
+    }
+  }
+  if (!('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+  return safeStorageGet(PUSH_ENABLED_KEY) !== '0';
+}
+
+export function isPushPromptDismissed(): boolean {
+  if (typeof window === 'undefined') return true;
+  if (isPhoneNotificationsActive()) return true;
+  const enabledPref = safeStorageGet(PUSH_ENABLED_KEY);
+  if (enabledPref === '1' || enabledPref === '0') return true;
+  return safeStorageGet(PUSH_PROMPT_DISMISSED_KEY) === '1';
+}
+
+export async function syncExistingPushSubscription(vapidPublicKey: string): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (window.ItexAndroid?.isNativeApp?.()) {
+    if (isPhoneNotificationsActive()) {
+      try {
+        window.ItexAndroid.setNotificationsEnabled?.(true);
+      } catch {
+        // ignore bridge error
+      }
+    }
+    return;
+  }
+
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (safeStorageGet(PUSH_ENABLED_KEY) === '0') return;
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+
+  try {
+    const registration = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription && vapidPublicKey) {
+      const keyBytes = urlBase64ToUint8Array(vapidPublicKey);
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: keyBytes.buffer as ArrayBuffer,
+      });
+    }
+    if (subscription) {
+      const ok = await sendSubscriptionToServer(subscription);
+      if (ok) {
+        safeStorageSet(PUSH_ENABLED_KEY, '1');
+        safeStorageSet(PUSH_PROMPT_DISMISSED_KEY, '1');
+      }
+    }
+  } catch {
+    // Non-blocking background sync
+  }
+}
+
 export async function subscribePhoneNotifications(
   vapidPublicKey: string
 ): Promise<{ ok: boolean; message: string }> {
   if (typeof window !== 'undefined' && window.ItexAndroid?.isNativeApp()) {
     if (window.ItexAndroid.isNotificationsAllowed()) {
+      safeStorageSet(PUSH_ENABLED_KEY, '1');
+      safeStorageSet(PUSH_PROMPT_DISMISSED_KEY, '1');
+      try {
+        window.ItexAndroid.setNotificationsEnabled?.(true);
+      } catch {
+        // ignore bridge error
+      }
       return {
         ok: true,
-        message: 'Native Android phone notification bar alerts are active.',
+        message: 'Phone alerts are active — even when the app is closed.',
       };
     }
     const granted = await new Promise<boolean>((resolve) => {
@@ -40,12 +151,20 @@ export async function subscribePhoneNotifications(
       };
       window.ItexAndroid?.requestNotificationPermission();
     });
-    return granted
-      ? {
-          ok: true,
-          message: 'Phone notification bar alerts enabled for goals, kickoffs, results & news.',
-        }
-      : { ok: false, message: 'Notification permission was not granted.' };
+    if (granted) {
+      safeStorageSet(PUSH_ENABLED_KEY, '1');
+      safeStorageSet(PUSH_PROMPT_DISMISSED_KEY, '1');
+      try {
+        window.ItexAndroid.setNotificationsEnabled?.(true);
+      } catch {
+        // ignore bridge error
+      }
+      return {
+        ok: true,
+        message: 'Phone alerts enabled — you will receive updates even when the app is closed.',
+      };
+    }
+    return { ok: false, message: 'Notification permission was not granted.' };
   }
 
   if (typeof window === 'undefined' || !('Notification' in window)) {
@@ -54,12 +173,17 @@ export async function subscribePhoneNotifications(
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
     const permission = await Notification.requestPermission();
     if (permission === 'granted') {
+      safeStorageSet(PUSH_ENABLED_KEY, '1');
+      safeStorageSet(PUSH_PROMPT_DISMISSED_KEY, '1');
       return { ok: true, message: 'Browser notification permission granted.' };
     }
     return { ok: false, message: 'Push notifications are not supported in this browser.' };
   }
 
-  const permission = await Notification.requestPermission();
+  const permission =
+    Notification.permission === 'granted'
+      ? 'granted'
+      : await Notification.requestPermission();
   if (permission !== 'granted') {
     return { ok: false, message: 'Notification permission was not granted.' };
   }
@@ -77,29 +201,34 @@ export async function subscribePhoneNotifications(
   }
 
   if (subscription) {
-    const subJson = subscription.toJSON();
-    const res = await fetch('/api/public/push/subscribe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        endpoint: subJson.endpoint,
-        keys: subJson.keys,
-        topics: 'all',
-      }),
-    });
-    if (!res.ok) {
+    const ok = await sendSubscriptionToServer(subscription);
+    if (!ok) {
       throw new Error('Server rejected push subscription');
     }
   }
 
+  safeStorageSet(PUSH_ENABLED_KEY, '1');
+  safeStorageSet(PUSH_PROMPT_DISMISSED_KEY, '1');
   return {
     ok: true,
-    message: 'Phone notification bar alerts enabled for goals, kickoffs, results & news.',
+    message: 'Phone alerts enabled — you will receive updates even when the app is closed.',
   };
 }
 
 export async function unsubscribePhoneNotifications(): Promise<void> {
-  if (!('serviceWorker' in navigator)) return;
+  safeStorageSet(PUSH_ENABLED_KEY, '0');
+  safeStorageSet(PUSH_PROMPT_DISMISSED_KEY, '1');
+
+  if (typeof window !== 'undefined' && window.ItexAndroid?.isNativeApp?.()) {
+    try {
+      window.ItexAndroid.setNotificationsEnabled?.(false);
+    } catch {
+      // ignore bridge error
+    }
+    return;
+  }
+
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
   try {
     const reg = await navigator.serviceWorker.getRegistration('/sw.js');
     const sub = await reg?.pushManager.getSubscription();

@@ -762,6 +762,178 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
 
+  const LIVE_SOURCE_ORIGIN = 'https://itex-league.ai.studio';
+  const LIVE_SOURCE_HOSTS = new Set(['itex-league.ai.studio', 'www.itex-league.ai.studio']);
+
+  const getRequestHost = (req: express.Request): string => {
+    const forwarded = req.headers['x-forwarded-host'];
+    const raw =
+      (Array.isArray(forwarded) ? forwarded[0] : forwarded) ||
+      req.headers.host ||
+      req.hostname ||
+      '';
+    return raw.split(',')[0].trim().split(':')[0].toLowerCase();
+  };
+
+  const shouldProxyPublicFromLiveSource = (req: express.Request): boolean => {
+    if (process.env.DISABLE_LIVE_SOURCE_PROXY === '1') return false;
+    if (req.headers['x-itex-live-proxy'] === '1') return false;
+    if (req.path === '/download-apk' || req.path.startsWith('/download-apk/')) return false;
+    const isReadMethod = req.method === 'GET' || req.method === 'HEAD';
+    const isPushMutation =
+      req.method === 'POST' &&
+      (req.path === '/push/subscribe' || req.path === '/push/unsubscribe');
+    if (!isReadMethod && !isPushMutation) return false;
+    const host = getRequestHost(req);
+    if (!host || LIVE_SOURCE_HOSTS.has(host)) return false;
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.startsWith('ais-dev-') ||
+      host.startsWith('ais-pre-')
+    );
+  };
+
+  // In preview/dev environments, mirror live public data, media, and SSE updates
+  // from https://itex-league.ai.studio so edits made in the live admin appear here.
+  app.use('/api/public', async (req, res, next) => {
+    if (!shouldProxyPublicFromLiveSource(req)) {
+      next();
+      return;
+    }
+
+    let targetUrl: URL;
+    try {
+      targetUrl = new URL(req.originalUrl, LIVE_SOURCE_ORIGIN);
+    } catch {
+      next();
+      return;
+    }
+    if (
+      targetUrl.origin !== LIVE_SOURCE_ORIGIN ||
+      !targetUrl.pathname.startsWith('/api/public/')
+    ) {
+      next();
+      return;
+    }
+
+    const isSse = req.path === '/events' || req.path.startsWith('/events/');
+    const isMedia = req.path.startsWith('/media/');
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeoutId = isSse
+      ? null
+      : setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, isMedia ? 20000 : 10000);
+
+    const handleClientClose = () => {
+      if (!res.writableEnded && !controller.signal.aborted) {
+        controller.abort();
+      }
+    };
+    res.on('close', handleClientClose);
+
+    try {
+      const forwardHeaders: Record<string, string> = {
+        'x-itex-live-proxy': '1',
+      };
+      if (typeof req.headers.accept === 'string') forwardHeaders.accept = req.headers.accept;
+      if (typeof req.headers.range === 'string') forwardHeaders.range = req.headers.range;
+      if (typeof req.headers['user-agent'] === 'string') {
+        forwardHeaders['user-agent'] = req.headers['user-agent'];
+      }
+      if (typeof req.headers['if-none-match'] === 'string') {
+        forwardHeaders['if-none-match'] = req.headers['if-none-match'];
+      }
+      if (typeof req.headers['last-event-id'] === 'string') {
+        forwardHeaders['last-event-id'] = req.headers['last-event-id'];
+      }
+
+      const fetchInit: RequestInit = {
+        method: req.method,
+        headers: forwardHeaders,
+        signal: controller.signal,
+        redirect: 'manual',
+      };
+      if (req.method === 'POST') {
+        forwardHeaders['content-type'] = 'application/json';
+        fetchInit.body = JSON.stringify(req.body ?? {});
+      }
+
+      const upstream = await fetch(targetUrl.toString(), fetchInit);
+
+      if (timeoutId) clearTimeout(timeoutId);
+
+      if (upstream.status >= 500 || (upstream.status >= 300 && upstream.status < 400 && upstream.status !== 304)) {
+        res.off('close', handleClientClose);
+        next();
+        return;
+      }
+
+      res.status(upstream.status);
+      if (isSse) {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+      } else {
+        const passThroughHeaders = [
+          'content-type',
+          'cache-control',
+          'pragma',
+          'expires',
+          'etag',
+          'accept-ranges',
+          'content-range',
+          'content-disposition',
+        ];
+        for (const h of passThroughHeaders) {
+          const val = upstream.headers.get(h);
+          if (val) res.setHeader(h, val);
+        }
+        if (!isMedia && !res.getHeader('Cache-Control')) {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+        }
+      }
+      res.setHeader('X-Itex-Source', 'live');
+
+      if (req.method === 'HEAD' || upstream.status === 204 || upstream.status === 304 || !upstream.body) {
+        res.off('close', handleClientClose);
+        res.end();
+        return;
+      }
+
+      res.flushHeaders();
+      const reader = upstream.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done || res.writableEnded || res.destroyed) break;
+          if (value && value.byteLength > 0) {
+            res.write(Buffer.from(value));
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      res.off('close', handleClientClose);
+      if (!res.writableEnded) res.end();
+    } catch {
+      if (timeoutId) clearTimeout(timeoutId);
+      res.off('close', handleClientClose);
+      if (!res.headersSent && !res.destroyed && (!controller.signal.aborted || timedOut)) {
+        next();
+        return;
+      }
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
   // Lazy DB seed check on API requests (never probes DB on module load)
   app.use('/api', async (req, res, next) => {
     try {
@@ -1069,7 +1241,7 @@ async function startServer() {
         .where(
           and(
             eq(fixtures.seasonId, seasonId),
-            eq(fixtures.status, 'full_time'),
+            inArray(fixtures.status, ['full_time', 'live']),
             inArray(matchEvents.eventType, ['goal', 'penalty_goal'])
           )
         )
@@ -1152,7 +1324,11 @@ async function startServer() {
         (KNOCKOUT_STAGE_ORDER as readonly string[]).includes(f.stage)
       );
       const completedAll = allSeasonFixtures.filter((f) => f.status === 'full_time');
-      const totalGoals = completedAll.reduce((acc, f) => acc + (f.homeScore ?? 0) + (f.awayScore ?? 0), 0);
+      const liveGoals = allSeasonFixtures
+        .filter((f) => f.status === 'live')
+        .reduce((acc, f) => acc + (f.homeScore ?? 0) + (f.awayScore ?? 0), 0);
+      const totalGoals =
+        completedAll.reduce((acc, f) => acc + (f.homeScore ?? 0) + (f.awayScore ?? 0), 0) + liveGoals;
       const upcomingCount = allSeasonFixtures.filter((f) => f.status === 'scheduled').length;
 
       res.json({
@@ -1502,7 +1678,7 @@ async function startServer() {
         .where(
           and(
             eq(fixtures.seasonId, seasonId),
-            eq(fixtures.status, 'full_time'),
+            inArray(fixtures.status, ['full_time', 'live']),
             inArray(matchEvents.eventType, ['goal', 'penalty_goal'])
           )
         )
@@ -1579,13 +1755,10 @@ async function startServer() {
       const allVenues = await db.select().from(venues);
       const venueMap = new Map(allVenues.map((v) => [v.id, v.name]));
 
-      let standingsMap = new Map<number, typeof seasonStandings.$inferSelect>();
+      let standingsMap = new Map<number, Awaited<ReturnType<typeof getEffectiveSeasonStandingsWithLive>>['standings'][number]>();
       if (seasonId) {
-        const sRows = await db
-          .select()
-          .from(seasonStandings)
-          .where(eq(seasonStandings.seasonId, seasonId));
-        standingsMap = new Map(sRows.map((s) => [s.teamId, s]));
+        const effective = await getEffectiveSeasonStandingsWithLive(db, seasonId);
+        standingsMap = new Map(effective.standings.map((s) => [s.teamId, s]));
       }
 
       const rosterCounts = await db
@@ -1630,23 +1803,89 @@ async function startServer() {
         homeVenue = v ?? null;
       }
 
-      const squad = await db
+      const squadRaw = await db
         .select()
         .from(players)
         .where(and(eq(players.teamId, teamId), eq(players.isActive, true)))
         .orderBy(asc(players.shirtNumber), asc(players.fullName));
+
+      const squadEvents =
+        squadRaw.length > 0
+          ? await db
+              .select({
+                playerId: matchEvents.playerId,
+                playerName: matchEvents.playerName,
+                assistPlayerId: matchEvents.assistPlayerId,
+                assistPlayerName: matchEvents.assistPlayerName,
+                teamId: matchEvents.teamId,
+                eventType: matchEvents.eventType,
+              })
+              .from(matchEvents)
+              .innerJoin(fixtures, eq(matchEvents.fixtureId, fixtures.id))
+              .where(
+                and(
+                  inArray(fixtures.status, ['full_time', 'live']),
+                  eq(matchEvents.teamId, teamId)
+                )
+              )
+          : [];
+
+      const squadAgg = new Map<
+        number,
+        { goals: number; assists: number; yellowCards: number; redCards: number }
+      >();
+      const findSquadPlayerId = (pid: number | null, name: string | null) => {
+        if (pid && squadRaw.some((p) => p.id === pid)) return pid;
+        const norm = (name || '').trim().toLowerCase();
+        if (!norm) return null;
+        const found = squadRaw.find(
+          (p) =>
+            p.fullName.trim().toLowerCase() === norm ||
+            (p.jerseyName || '').trim().toLowerCase() === norm
+        );
+        return found?.id ?? null;
+      };
+      for (const p of squadRaw) {
+        squadAgg.set(p.id, { goals: 0, assists: 0, yellowCards: 0, redCards: 0 });
+      }
+      for (const ev of squadEvents) {
+        const scorerId = findSquadPlayerId(ev.playerId, ev.playerName);
+        if (scorerId && squadAgg.has(scorerId)) {
+          const agg = squadAgg.get(scorerId)!;
+          if (ev.eventType === 'goal' || ev.eventType === 'penalty_goal') agg.goals += 1;
+          else if (ev.eventType === 'yellow_card') agg.yellowCards += 1;
+          else if (ev.eventType === 'second_yellow') {
+            agg.yellowCards += 1;
+            agg.redCards += 1;
+          } else if (ev.eventType === 'red_card') agg.redCards += 1;
+        }
+        if (ev.eventType === 'goal' || ev.eventType === 'penalty_goal') {
+          const assisterId = findSquadPlayerId(ev.assistPlayerId, ev.assistPlayerName);
+          if (assisterId && squadAgg.has(assisterId)) {
+            squadAgg.get(assisterId)!.assists += 1;
+          }
+        }
+      }
+      const squad = squadRaw.map((p) => {
+        const agg = squadAgg.get(p.id);
+        return agg
+          ? {
+              ...p,
+              goals: agg.goals,
+              assists: agg.assists,
+              yellowCards: agg.yellowCards,
+              redCards: agg.redCards,
+            }
+          : p;
+      });
 
       let currentStanding = null;
       let recentResults: Awaited<ReturnType<typeof enrichFixtures>> = [];
       let upcomingFixtures: Awaited<ReturnType<typeof enrichFixtures>> = [];
 
       if (seasonId) {
-        const [st] = await db
-          .select()
-          .from(seasonStandings)
-          .where(and(eq(seasonStandings.seasonId, seasonId), eq(seasonStandings.teamId, teamId)))
-          .limit(1);
-        currentStanding = st ?? null;
+        const effective = await getEffectiveSeasonStandingsWithLive(db, seasonId);
+        currentStanding = effective.standings.find((s) => s.teamId === teamId) ?? null;
 
         const resRows = await db
           .select()
@@ -1746,11 +1985,15 @@ async function startServer() {
         seasonName: tr.seasonId ? seasonMap.get(tr.seasonId)?.name ?? '' : '',
       }));
 
-      const playerEvents = await db
+      const playerEventsAll = await db
         .select({
           id: matchEvents.id,
           fixtureId: matchEvents.fixtureId,
           teamId: matchEvents.teamId,
+          playerId: matchEvents.playerId,
+          playerName: matchEvents.playerName,
+          assistPlayerId: matchEvents.assistPlayerId,
+          assistPlayerName: matchEvents.assistPlayerName,
           eventType: matchEvents.eventType,
           minute: matchEvents.minute,
           matchDate: fixtures.matchDate,
@@ -1764,9 +2007,96 @@ async function startServer() {
         .from(matchEvents)
         .innerJoin(fixtures, eq(matchEvents.fixtureId, fixtures.id))
         .innerJoin(seasons, eq(fixtures.seasonId, seasons.id))
-        .where(and(eq(matchEvents.playerId, playerId), eq(fixtures.status, 'full_time')))
-        .orderBy(desc(fixtures.matchDate), desc(matchEvents.id))
-        .limit(25);
+        .where(
+          and(
+            inArray(fixtures.status, ['full_time', 'live']),
+            or(
+              eq(matchEvents.playerId, playerId),
+              eq(matchEvents.assistPlayerId, playerId),
+              eq(matchEvents.teamId, player.teamId)
+            )
+          )
+        )
+        .orderBy(desc(fixtures.matchDate), desc(matchEvents.id));
+
+      const pFullNorm = player.fullName.trim().toLowerCase();
+      const pJerseyNorm = (player.jerseyName || '').trim().toLowerCase();
+      const matchesPlayer = (pid: number | null, name: string | null) => {
+        if (pid === playerId) return true;
+        if (pid !== null) return false;
+        const norm = (name || '').trim().toLowerCase();
+        return Boolean(norm) && (norm === pFullNorm || (Boolean(pJerseyNorm) && norm === pJerseyNorm));
+      };
+
+      let liveGoals = 0;
+      let liveAssists = 0;
+      let liveYellows = 0;
+      let liveReds = 0;
+      const recentEventsRaw: Array<{
+        id: number;
+        fixtureId: number;
+        teamId: number;
+        eventType: string;
+        minute: number;
+        matchDate: string;
+        matchweek: number;
+        seasonName: string;
+        homeTeamId: number | null;
+        awayTeamId: number | null;
+        homeScore: number | null;
+        awayScore: number | null;
+      }> = [];
+
+      for (const ev of playerEventsAll) {
+        const isPrimary = matchesPlayer(ev.playerId, ev.playerName);
+        const isGoalEvent = ev.eventType === 'goal' || ev.eventType === 'penalty_goal';
+        const isAssist = isGoalEvent && matchesPlayer(ev.assistPlayerId, ev.assistPlayerName);
+
+        if (isPrimary) {
+          if (isGoalEvent) liveGoals += 1;
+          else if (ev.eventType === 'yellow_card') liveYellows += 1;
+          else if (ev.eventType === 'second_yellow') {
+            liveYellows += 1;
+            liveReds += 1;
+          } else if (ev.eventType === 'red_card') liveReds += 1;
+
+          if (recentEventsRaw.length < 25) {
+            recentEventsRaw.push({
+              id: ev.id,
+              fixtureId: ev.fixtureId,
+              teamId: ev.teamId,
+              eventType: ev.eventType,
+              minute: ev.minute,
+              matchDate: ev.matchDate,
+              matchweek: ev.matchweek,
+              seasonName: ev.seasonName,
+              homeTeamId: ev.homeTeamId,
+              awayTeamId: ev.awayTeamId,
+              homeScore: ev.homeScore,
+              awayScore: ev.awayScore,
+            });
+          }
+        }
+        if (isAssist) {
+          liveAssists += 1;
+          if (!isPrimary && recentEventsRaw.length < 25) {
+            recentEventsRaw.push({
+              id: ev.id,
+              fixtureId: ev.fixtureId,
+              teamId: ev.teamId,
+              eventType: 'assist',
+              minute: ev.minute,
+              matchDate: ev.matchDate,
+              matchweek: ev.matchweek,
+              seasonName: ev.seasonName,
+              homeTeamId: ev.homeTeamId,
+              awayTeamId: ev.awayTeamId,
+              homeScore: ev.homeScore,
+              awayScore: ev.awayScore,
+            });
+          }
+        }
+      }
 
       const playerAwards = await db
         .select()
@@ -1775,10 +2105,16 @@ async function startServer() {
         .orderBy(desc(awards.createdAt));
 
       res.json({
-        player,
+        player: {
+          ...player,
+          goals: liveGoals,
+          assists: liveAssists,
+          yellowCards: liveYellows,
+          redCards: liveReds,
+        },
         team: currentTeam,
         transfers,
-        recentEvents: playerEvents.map((ev) => ({
+        recentEvents: recentEventsRaw.map((ev) => ({
           ...ev,
           teamName: teamMap.get(ev.teamId)?.name ?? '',
           homeTeamName: ev.homeTeamId ? teamMap.get(ev.homeTeamId)?.name ?? '' : 'TBD',
@@ -1804,31 +2140,7 @@ async function startServer() {
       }
 
       const [season] = await db.select().from(seasons).where(eq(seasons.id, seasonId)).limit(1);
-      const standingsRows = await db
-        .select({
-          teamId: seasonStandings.teamId,
-          teamName: teams.name,
-          shortName: teams.shortName,
-          badgeUrl: teams.badgeUrl,
-          primaryColor: teams.primaryColor,
-          secondaryColor: teams.secondaryColor,
-          position: seasonStandings.position,
-          played: seasonStandings.played,
-          won: seasonStandings.won,
-          drawn: seasonStandings.drawn,
-          lost: seasonStandings.lost,
-          goalsFor: seasonStandings.goalsFor,
-          goalsAgainst: seasonStandings.goalsAgainst,
-          goalDifference: seasonStandings.goalDifference,
-          points: seasonStandings.points,
-          cleanSheets: seasonStandings.cleanSheets,
-          winStreak: seasonStandings.winStreak,
-          bestWinStreak: seasonStandings.bestWinStreak,
-        })
-        .from(seasonStandings)
-        .innerJoin(teams, eq(seasonStandings.teamId, teams.id))
-        .where(eq(seasonStandings.seasonId, seasonId))
-        .orderBy(asc(seasonStandings.position));
+      const { standings: standingsRows } = await getEffectiveSeasonStandingsWithLive(db, seasonId);
 
       // Player rankings computed for teams registered in this season
       const regTeams = await db
@@ -1855,7 +2167,7 @@ async function startServer() {
         .where(
           and(
             eq(fixtures.seasonId, seasonId),
-            eq(fixtures.status, 'full_time'),
+            inArray(fixtures.status, ['full_time', 'live']),
             inArray(matchEvents.eventType, ['goal', 'penalty_goal'])
           )
         )
@@ -1889,7 +2201,8 @@ async function startServer() {
         .where(
           and(
             eq(fixtures.seasonId, seasonId),
-            eq(fixtures.status, 'full_time'),
+            inArray(fixtures.status, ['full_time', 'live']),
+            inArray(matchEvents.eventType, ['goal', 'penalty_goal']),
             sql`${matchEvents.assistPlayerName} <> ''`
           )
         )
@@ -1989,8 +2302,31 @@ async function startServer() {
         };
       };
 
-      const scorers = scorersRaw.map(resolveStatPlayerMeta);
-      const assists = assistsRaw.map(resolveStatPlayerMeta);
+      const mergeStatRows = <
+        T extends { playerId: number | null; playerName: string; teamId: number; value: number }
+      >(
+        rows: T[]
+      ): T[] => {
+        const merged = new Map<string, T>();
+        for (const r of rows) {
+          const key =
+            r.playerId != null
+              ? `id:${r.playerId}:${r.teamId}`
+              : `name:${r.teamId}:${r.playerName.trim().toLowerCase()}`;
+          const prev = merged.get(key);
+          if (prev) {
+            merged.set(key, { ...prev, value: prev.value + r.value });
+          } else {
+            merged.set(key, r);
+          }
+        }
+        return Array.from(merged.values())
+          .sort((a, b) => b.value - a.value || a.playerName.localeCompare(b.playerName))
+          .slice(0, 12);
+      };
+
+      const scorers = mergeStatRows(scorersRaw.map(resolveStatPlayerMeta));
+      const assists = mergeStatRows(assistsRaw.map(resolveStatPlayerMeta));
 
       res.json({
         season,
@@ -1998,10 +2334,10 @@ async function startServer() {
           standings: standingsRows,
           mostWins: [...standingsRows].sort((a, b) => b.won - a.won || b.points - a.points),
           mostGoals: [...standingsRows].sort((a, b) => b.goalsFor - a.goalsFor || b.goalDifference - a.goalDifference),
-          bestDefence: [...standingsRows].filter((t) => t.played > 0).sort((a, b) => a.goalsAgainst - b.goalsAgainst || b.cleanSheets - a.cleanSheets),
+          bestDefence: [...standingsRows].filter((t) => t.played > 0).sort((a, b) => a.goalsAgainst - b.goalsAgainst || (b.cleanSheets ?? 0) - (a.cleanSheets ?? 0)),
           highestGD: [...standingsRows].sort((a, b) => b.goalDifference - a.goalDifference),
           mostPoints: [...standingsRows].sort((a, b) => b.points - a.points),
-          winningStreaks: [...standingsRows].sort((a, b) => b.bestWinStreak - a.bestWinStreak || b.winStreak - a.winStreak),
+          winningStreaks: [...standingsRows].sort((a, b) => (b.bestWinStreak ?? 0) - (a.bestWinStreak ?? 0) || (b.winStreak ?? 0) - (a.winStreak ?? 0)),
         },
         playerStats: {
           topScorers: scorers,

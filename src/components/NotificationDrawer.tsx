@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Bell, BellOff, Check, ExternalLink, Smartphone, X } from 'lucide-react';
 import type { NotificationItem } from '../types/league.ts';
 import { formatTimestamp } from '../utils/format.ts';
 import {
+  isPhoneNotificationsActive,
   subscribePhoneNotifications,
   unsubscribePhoneNotifications,
 } from '../utils/pushNotifications.ts';
@@ -24,13 +25,19 @@ export function NotificationDrawer({
   onNavigate,
   onPushStatusChange,
 }: NotificationDrawerProps) {
-  const [pushState, setPushState] = useState<'idle' | 'subscribing' | 'enabled' | 'error'>(() => {
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-      return 'enabled';
-    }
-    return 'idle';
-  });
+  const [pushState, setPushState] = useState<'idle' | 'subscribing' | 'enabled' | 'error'>(() =>
+    isPhoneNotificationsActive() ? 'enabled' : 'idle'
+  );
   const [statusMessage, setStatusMessage] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setPushState((prev) => {
+        if (prev === 'subscribing') return prev;
+        return isPhoneNotificationsActive() ? 'enabled' : 'idle';
+      });
+    }
+  }, [open]);
 
   if (!open) return null;
 

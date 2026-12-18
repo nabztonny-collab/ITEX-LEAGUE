@@ -333,7 +333,7 @@ export async function recalculateSeasonStandingsAndPlayers(tx: DbLike, seasonId:
         })
         .from(matchEvents)
         .innerJoin(fixtures, eq(matchEvents.fixtureId, fixtures.id))
-        .where(eq(fixtures.status, 'full_time'));
+        .where(inArray(fixtures.status, ['full_time', 'live']));
 
       const motmRows = await tx
         .select({ motmPlayerId: matchResults.motmPlayerId })
@@ -520,15 +520,22 @@ export async function getEffectiveSeasonStandingsWithLive(
       homeRow.goalsFor += hg;
       homeRow.goalsAgainst += ag;
       homeRow.goalDifference = homeRow.goalsFor - homeRow.goalsAgainst;
+      if (ag === 0) {
+        homeRow.cleanSheets = (homeRow.cleanSheets ?? 0) + 1;
+      }
       if (hg > ag) {
         homeRow.won += 1;
         homeRow.points += season.pointsWin;
+        homeRow.winStreak = (homeRow.winStreak ?? 0) + 1;
+        homeRow.bestWinStreak = Math.max(homeRow.bestWinStreak ?? 0, homeRow.winStreak);
       } else if (hg === ag) {
         homeRow.drawn += 1;
         homeRow.points += season.pointsDraw;
+        homeRow.winStreak = 0;
       } else {
         homeRow.lost += 1;
         homeRow.points += season.pointsLoss;
+        homeRow.winStreak = 0;
       }
       const existingForm = homeRow.form ? homeRow.form.split(',').filter(Boolean) : [];
       existingForm.push(hg > ag ? 'W' : hg === ag ? 'D' : 'L');
@@ -548,15 +555,22 @@ export async function getEffectiveSeasonStandingsWithLive(
       awayRow.goalsFor += ag;
       awayRow.goalsAgainst += hg;
       awayRow.goalDifference = awayRow.goalsFor - awayRow.goalsAgainst;
+      if (hg === 0) {
+        awayRow.cleanSheets = (awayRow.cleanSheets ?? 0) + 1;
+      }
       if (ag > hg) {
         awayRow.won += 1;
         awayRow.points += season.pointsWin;
+        awayRow.winStreak = (awayRow.winStreak ?? 0) + 1;
+        awayRow.bestWinStreak = Math.max(awayRow.bestWinStreak ?? 0, awayRow.winStreak);
       } else if (ag === hg) {
         awayRow.drawn += 1;
         awayRow.points += season.pointsDraw;
+        awayRow.winStreak = 0;
       } else {
         awayRow.lost += 1;
         awayRow.points += season.pointsLoss;
+        awayRow.winStreak = 0;
       }
       const existingForm = awayRow.form ? awayRow.form.split(',').filter(Boolean) : [];
       existingForm.push(ag > hg ? 'W' : ag === hg ? 'D' : 'L');

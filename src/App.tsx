@@ -20,7 +20,12 @@ import { SeasonsPage } from './pages/public/SeasonsPage.tsx';
 import { AdminPortal } from './pages/admin/AdminPortal.tsx';
 import { ThemeProvider } from './utils/theme.tsx';
 import { DEFAULT_SITE_CONFIG_BUNDLE } from './services/siteDefaults.ts';
-import { subscribePhoneNotifications } from './utils/pushNotifications.ts';
+import {
+  isPhoneNotificationsActive,
+  isPushPromptDismissed,
+  subscribePhoneNotifications,
+  syncExistingPushSubscription,
+} from './utils/pushNotifications.ts';
 import { safeFetchJson } from './utils/safeFetch.ts';
 import type {
   FixtureItem,
@@ -70,9 +75,9 @@ export default function App() {
   const [pushBannerVisible, setPushBannerVisible] = useState<boolean>(() => {
     try {
       if (typeof window === 'undefined') return false;
-      if (window.localStorage.getItem('itex_push_prompt_dismissed') === '1') return false;
+      if (isPushPromptDismissed()) return false;
       if (window.ItexAndroid?.isNativeApp()) {
-        return !window.ItexAndroid.isNotificationsAllowed();
+        return !isPhoneNotificationsActive();
       }
       if (!('Notification' in window)) return false;
       return Notification.permission === 'default';
@@ -185,11 +190,20 @@ export default function App() {
       activeSeasonId?: number | null;
     }>('/api/public/bootstrap', { retries: 2 });
     if (!data) {
-      setBootError('Unable to reach the ITEX League server. Please refresh.');
+      setBootError('Offline');
       return;
     }
     setSeasons(data.seasons || []);
-    setNotifications(data.notifications || []);
+    const loadedNotifs = data.notifications || [];
+    setNotifications(loadedNotifs);
+    if (loadedNotifs.length > 0) {
+      const maxId = Math.max(...loadedNotifs.map((n) => n.id));
+      try {
+        window.ItexAndroid?.seedLatestNotificationId?.(maxId);
+      } catch {
+        // ignore bridge error
+      }
+    }
     setVapidPublicKey(data.vapidPublicKey || '');
     if (data.siteConfig) {
       setSiteConfig(data.siteConfig);
@@ -204,6 +218,15 @@ export default function App() {
   useEffect(() => {
     void fetchBootstrap();
   }, [fetchBootstrap, syncVersion]);
+
+  // Silently keep existing push subscriptions & Android background polling active across restarts
+  useEffect(() => {
+    if (!vapidPublicKey) return;
+    void syncExistingPushSubscription(vapidPublicKey);
+    if (isPhoneNotificationsActive()) {
+      setPushBannerVisible(false);
+    }
+  }, [vapidPublicKey]);
 
   // Automatically mark incoming notifications as read while the drawer is open
   useEffect(() => {
@@ -222,7 +245,14 @@ export default function App() {
       try {
         const payload = JSON.parse(ev.data) as NotificationItem;
         setNotifications((prev) => [payload, ...prev.filter((n) => n.id !== payload.id)].slice(0, 30));
-        if (window.ItexAndroid?.isNativeApp() && window.ItexAndroid.isNotificationsAllowed()) {
+        if (payload.id) {
+          try {
+            window.ItexAndroid?.seedLatestNotificationId?.(payload.id);
+          } catch {
+            // ignore bridge error
+          }
+        }
+        if (window.ItexAndroid?.isNativeApp() && isPhoneNotificationsActive()) {
           window.ItexAndroid.showNotification(
             payload.title,
             payload.message,
@@ -231,12 +261,13 @@ export default function App() {
           );
         } else if (
           !window.location.pathname.startsWith('/admin') &&
-          typeof Notification !== 'undefined' &&
-          Notification.permission === 'granted'
+          isPhoneNotificationsActive()
         ) {
           const notifTag = payload.id ? `itex-notif-${payload.id}` : `itex-live-${Date.now()}`;
-          const notifOpts = {
+          const notifOpts: NotificationOptions = {
             body: payload.message,
+            icon: '/assets/aistudio/EAL_ITEX_LOGO_438f4501.png',
+            badge: '/assets/aistudio/EAL_ITEX_LOGO_438f4501.png',
             tag: notifTag,
             data: { url: payload.linkUrl || '/' },
           };
@@ -245,14 +276,22 @@ export default function App() {
               .then((reg) => reg.showNotification(payload.title, notifOpts))
               .catch(() => {
                 try {
-                  new Notification(payload.title, { body: payload.message, tag: notifTag });
+                  new Notification(payload.title, {
+                    body: payload.message,
+                    icon: '/assets/aistudio/EAL_ITEX_LOGO_438f4501.png',
+                    tag: notifTag,
+                  });
                 } catch {
                   // ignore
                 }
               });
           } else {
             try {
-              new Notification(payload.title, { body: payload.message, tag: notifTag });
+              new Notification(payload.title, {
+                body: payload.message,
+                icon: '/assets/aistudio/EAL_ITEX_LOGO_438f4501.png',
+                tag: notifTag,
+              });
             } catch {
               // ignore
             }

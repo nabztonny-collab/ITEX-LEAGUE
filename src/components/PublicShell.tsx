@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Award,
   BarChart3,
@@ -39,6 +39,29 @@ interface PublicShellProps {
   children: ReactNode;
 }
 
+const APK_DOWNLOAD_URL = '/downloads/itex-league.apk?v=2.4.0';
+const APK_PROMPT_DISMISSED_KEY = 'itex_apk_prompt_dismissed';
+
+function isInstalledApp(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    if (window.ItexAndroid?.isNativeApp?.()) return true;
+  } catch {
+    // ignore bridge errors
+  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  if (/ITEXLeagueApp/i.test(ua)) return true;
+  if (window.matchMedia?.('(display-mode: standalone)').matches) return true;
+  if (window.matchMedia?.('(display-mode: fullscreen)').matches) return true;
+  if (typeof navigator !== 'undefined' && (navigator as Navigator & { standalone?: boolean }).standalone === true) {
+    return true;
+  }
+  if (typeof document !== 'undefined' && document.referrer.startsWith('android-app://')) {
+    return true;
+  }
+  return false;
+}
+
 export function PublicShell({
   currentPath,
   pageTitle,
@@ -55,9 +78,40 @@ export function PublicShell({
   children,
 }: PublicShellProps) {
   const [moreOpen, setMoreOpen] = useState(false);
+  const [isInstalled, setIsInstalled] = useState<boolean>(() => isInstalledApp());
+  const [promptDismissed, setPromptDismissed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return window.sessionStorage.getItem(APK_PROMPT_DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const { branding, content } = siteConfig;
   const { theme, toggleTheme } = useTheme();
   const isDark = theme === 'dark';
+
+  useEffect(() => {
+    const syncInstalledState = () => setIsInstalled(isInstalledApp());
+    syncInstalledState();
+    const mq = window.matchMedia?.('(display-mode: standalone)');
+    const handleMediaChange = () => syncInstalledState();
+    mq?.addEventListener?.('change', handleMediaChange);
+    window.addEventListener('appinstalled', syncInstalledState);
+    return () => {
+      mq?.removeEventListener?.('change', handleMediaChange);
+      window.removeEventListener('appinstalled', syncInstalledState);
+    };
+  }, []);
+
+  const dismissApkPrompt = () => {
+    setPromptDismissed(true);
+    try {
+      window.sessionStorage.setItem(APK_PROMPT_DISMISSED_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const isActive = (prefix: string) => {
     if (prefix === '/') return currentPath === '/';
@@ -320,17 +374,57 @@ export function PublicShell({
           <p className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
             {branding.footerCopyright || '© 2026 NABZ TECHNOLOGIES. All rights reserved.'}
           </p>
-          <a
-            href="/downloads/itex-league.apk?v=2.3.0"
-            download="itex-league.apk"
-            className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-[#1D6FF2] dark:text-[#F5C518] hover:underline"
-          >
-            <Smartphone className="w-3.5 h-3.5" />
-            <span>Download Android App (APK)</span>
-            <Download className="w-3.5 h-3.5" />
-          </a>
+          {!isInstalled && (
+            <a
+              href={APK_DOWNLOAD_URL}
+              download="itex-league.apk"
+              className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-[#1D6FF2] dark:text-[#F5C518] hover:underline"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>Download Android App (APK)</span>
+              <Download className="w-3.5 h-3.5" />
+            </a>
+          )}
         </div>
       </footer>
+
+      {/* Browser-only App Download Prompt Alert */}
+      {!isInstalled && !promptDismissed && (
+        <div
+          role="alert"
+          aria-live="polite"
+          className="fixed bottom-[72px] md:bottom-5 left-3 right-3 md:left-auto md:right-5 md:w-[360px] z-40 rounded-2xl bg-white dark:bg-[#0B1D3B] border border-[#1D6FF2]/30 dark:border-[#F5C518]/35 shadow-xl p-3.5 flex items-center gap-3"
+        >
+          <ItexLogo size={38} branding={branding} variant={isDark ? 'dark' : 'light'} />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-extrabold text-slate-900 dark:text-white leading-tight truncate">
+              Get the {branding.leagueName || 'ITEX League'} App
+            </p>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug mt-0.5">
+              Download the Android app for faster access and live match alerts.
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <a
+              href={APK_DOWNLOAD_URL}
+              download="itex-league.apk"
+              onClick={dismissApkPrompt}
+              className="inline-flex items-center gap-1 rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-white text-[11px] font-bold px-3 py-2 whitespace-nowrap transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download</span>
+            </a>
+            <button
+              type="button"
+              onClick={dismissApkPrompt}
+              aria-label="Dismiss app download alert"
+              className="min-w-[30px] min-h-[30px] flex items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#13294E]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Mobile Bottom Navigation Bar (64px) */}
       <nav
