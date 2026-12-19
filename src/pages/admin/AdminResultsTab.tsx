@@ -23,6 +23,7 @@ import {
   PLAYER_POSITIONS,
   TEAM_MATCH_EVENT_TYPES,
   computeTeamRedCards,
+  comparePlayersByPosition,
   deriveStatsFromEvents,
   formatEventMinuteCore,
   formatMatchMinuteDisplay,
@@ -30,6 +31,7 @@ import {
   getContrastingTextColor,
   getFixturePlayerStates,
   getPositionShortCode,
+  isKnockoutStage,
   isValidFormation,
   normalizePlayerPosition,
   resolveShortJerseyName,
@@ -442,9 +444,28 @@ export function AdminResultsTab({
     selectedFixture?.resultDetail?.lineupsJson,
   ]);
 
-  const homePlayers = selectedFixture?.homeTeamId ? playersByTeam.get(selectedFixture.homeTeamId) ?? [] : [];
-  const awayPlayers = selectedFixture?.awayTeamId ? playersByTeam.get(selectedFixture.awayTeamId) ?? [] : [];
+  const homePlayers = selectedFixture?.homeTeamId
+    ? [...(playersByTeam.get(selectedFixture.homeTeamId) ?? [])].sort(comparePlayersByPosition)
+    : [];
+  const awayPlayers = selectedFixture?.awayTeamId
+    ? [...(playersByTeam.get(selectedFixture.awayTeamId) ?? [])].sort(comparePlayersByPosition)
+    : [];
   const combinedPlayers = [...homePlayers, ...awayPlayers];
+  const [penHomeInput, setPenHomeInput] = useState<string>('');
+  const [penAwayInput, setPenAwayInput] = useState<string>('');
+
+  useEffect(() => {
+    setPenHomeInput(
+      selectedFixture?.penaltiesHomeScore !== null && selectedFixture?.penaltiesHomeScore !== undefined
+        ? String(selectedFixture.penaltiesHomeScore)
+        : ''
+    );
+    setPenAwayInput(
+      selectedFixture?.penaltiesAwayScore !== null && selectedFixture?.penaltiesAwayScore !== undefined
+        ? String(selectedFixture.penaltiesAwayScore)
+        : ''
+    );
+  }, [selectedFixture?.id, selectedFixture?.penaltiesHomeScore, selectedFixture?.penaltiesAwayScore]);
 
   const buildCoachOptions = (
     teamId: number | null | undefined,
@@ -783,6 +804,11 @@ export function AdminResultsTab({
       | 'kickoff'
       | 'halftime'
       | 'second_half'
+      | 'extra_time_start'
+      | 'extra_time_ht'
+      | 'extra_time_second_half'
+      | 'start_penalties'
+      | 'set_penalties'
       | 'end_match'
       | 'pause'
       | 'resume'
@@ -829,6 +855,16 @@ export function AdminResultsTab({
               ? "1st half ended! Half-time set and live clock paused."
               : actionType === 'second_half'
                 ? `2nd half started! Live minute clock running from ${shStartMin}'.`
+                : actionType === 'extra_time_start'
+                  ? 'Extra Time 1st Half started!'
+                  : actionType === 'extra_time_ht'
+                    ? 'Extra Time Half Time paused.'
+                    : actionType === 'extra_time_second_half'
+                      ? 'Extra Time 2nd Half started!'
+                      : actionType === 'start_penalties'
+                        ? 'Penalty shootout started!'
+                        : actionType === 'set_penalties'
+                          ? `Penalty shootout score saved: ${body.penaltiesHomeScore ?? 0}-${body.penaltiesAwayScore ?? 0}.`
                 : actionType === 'end_match'
                   ? 'Full-time whistle! Match ended, standings recalculated, and final result published.'
                   : actionType === 'pause'
@@ -1088,10 +1124,33 @@ export function AdminResultsTab({
                 const canKickoff = !isLive && !isFinished;
                 const canEnd1H = isLive && selectedFixture.livePeriod === '1st Half';
                 const canStart2H = isLive && selectedFixture.livePeriod === 'Half Time';
+                const isKnockout = isKnockoutStage(selectedFixture.stage);
                 const canEnd2H =
                   isLive &&
+                  ['2nd Half', 'Added Time', 'ET 1st Half', 'ET Half Time', 'ET 2nd Half', 'Penalties'].includes(
+                    selectedFixture.livePeriod || ''
+                  );
+                const canStartEt1 =
+                  isLive &&
+                  isKnockout &&
                   (selectedFixture.livePeriod === '2nd Half' || selectedFixture.livePeriod === 'Added Time');
-                const canPauseResume = isLive && selectedFixture.livePeriod !== 'Half Time';
+                const canEtHt = isLive && selectedFixture.livePeriod === 'ET 1st Half';
+                const canStartEt2 = isLive && selectedFixture.livePeriod === 'ET Half Time';
+                const canStartPens =
+                  isLive &&
+                  isKnockout &&
+                  ['2nd Half', 'Added Time', 'ET 2nd Half'].includes(selectedFixture.livePeriod || '');
+                const showPenInputs =
+                  isKnockout &&
+                  (selectedFixture.livePeriod === 'Penalties' ||
+                    selectedFixture.penaltiesHomeScore !== null ||
+                    selectedFixture.penaltiesAwayScore !== null ||
+                    (isLive && homeGoals === awayGoals));
+                const canPauseResume =
+                  isLive &&
+                  selectedFixture.livePeriod !== 'Half Time' &&
+                  selectedFixture.livePeriod !== 'ET Half Time' &&
+                  selectedFixture.livePeriod !== 'Penalties';
 
                 return (
                   <div className="flex flex-wrap items-center gap-2">
@@ -1171,8 +1230,90 @@ export function AdminResultsTab({
                       }`}
                     >
                       <Flag className="w-3.5 h-3.5" />
-                      End 2nd Half (FT)
+                      End Match (FT)
                     </button>
+
+                    {isKnockout && (
+                      <>
+                        {canStartEt1 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void applyLiveAction('extra_time_start')}
+                            className="min-h-[38px] px-3 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white border border-indigo-400"
+                          >
+                            Start ET 1st Half
+                          </button>
+                        )}
+                        {canEtHt && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void applyLiveAction('extra_time_ht')}
+                            className="min-h-[38px] px-3 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-[#071428] border border-amber-300"
+                          >
+                            ET Half Time
+                          </button>
+                        )}
+                        {canStartEt2 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void applyLiveAction('extra_time_second_half')}
+                            className="min-h-[38px] px-3 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white border border-indigo-400"
+                          >
+                            Start ET 2nd Half
+                          </button>
+                        )}
+                        {canStartPens && selectedFixture.livePeriod !== 'Penalties' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void applyLiveAction('start_penalties')}
+                            className="min-h-[38px] px-3 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-500 text-white border border-purple-400"
+                          >
+                            Penalties
+                          </button>
+                        )}
+                        {showPenInputs && (
+                          <div className="flex items-center gap-1.5 bg-[#071428] border border-purple-500/60 rounded-xl px-2.5 py-1">
+                            <span className="text-[11px] font-bold text-purple-300">Pens</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={50}
+                              value={penHomeInput}
+                              onChange={(e) => setPenHomeInput(e.target.value)}
+                              placeholder="H"
+                              className="w-12 h-7 rounded bg-[#0E2242] border border-[#1E3A6B] text-white text-center font-mono-tabular text-xs font-bold"
+                            />
+                            <span className="text-slate-400 font-bold">-</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={50}
+                              value={penAwayInput}
+                              onChange={(e) => setPenAwayInput(e.target.value)}
+                              placeholder="A"
+                              className="w-12 h-7 rounded bg-[#0E2242] border border-[#1E3A6B] text-white text-center font-mono-tabular text-xs font-bold"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void applyLiveAction('set_penalties', {
+                                  penaltiesHomeScore: Number(penHomeInput) || 0,
+                                  penaltiesAwayScore: Number(penAwayInput) || 0,
+                                })
+                              }
+                              className="h-7 px-2.5 rounded bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-bold"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 );
               })()}
@@ -1362,15 +1503,8 @@ export function AdminResultsTab({
                     p.position.toLowerCase().includes(filterTerm)
                   );
                 };
-                const sortFn = <T extends { position: string; shirtNumber: number | null }>(arr: T[]) =>
-                  [...arr].sort((a, b) => {
-                    if (quickEventType === 'save') {
-                      const aGk = normalizePlayerPosition(a.position) === 'Goalkeeper' ? 0 : 1;
-                      const bGk = normalizePlayerPosition(b.position) === 'Goalkeeper' ? 0 : 1;
-                      if (aGk !== bGk) return aGk - bGk;
-                    }
-                    return (a.shirtNumber ?? 99) - (b.shirtNumber ?? 99);
-                  });
+                const sortFn = <T extends { position: string; shirtNumber: number | null; fullName?: string; name?: string }>(arr: T[]) =>
+                  [...arr].sort(comparePlayersByPosition);
 
                 const onPitchOpts = sortFn(quickPlayerStates.onPitch.filter(filterFn));
                 const benchOpts = sortFn(quickPlayerStates.bench.filter(filterFn));

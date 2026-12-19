@@ -1,9 +1,28 @@
-import { useTheme } from '../utils/theme.tsx';
-
 interface IconProps {
   className?: string;
   title?: string;
   onDarkPitch?: boolean;
+}
+
+const MATCH_EVENT_ICON_URLS = [
+  '/assets/aistudio/own_goal_1b29ab7f.png',
+  '/assets/aistudio/balll_b9edd0b1.png',
+  '/assets/aistudio/BALL_4eb6bca5.png',
+  '/assets/aistudio/assistt_6a3b8c98.png',
+  '/assets/aistudio/ASSIST_13cf73a0.png',
+  '/assets/aistudio/pen_score_e37118f3.png',
+  '/assets/aistudio/PENALTY_SCORED_8b75cea0.png',
+  '/assets/aistudio/pen_miss_fa964f28.png',
+  '/assets/aistudio/PENALTY_MISSED_cb004b69.png',
+];
+
+// Eagerly preload both light & dark icon variants so theme switching is instantaneous (0ms flicker).
+if (typeof window !== 'undefined') {
+  for (const url of MATCH_EVENT_ICON_URLS) {
+    const img = new Image();
+    img.decoding = 'sync';
+    img.src = url;
+  }
 }
 
 export function FootballBallIcon({
@@ -12,9 +31,6 @@ export function FootballBallIcon({
   title,
   onDarkPitch = false,
 }: IconProps & { ownGoal?: boolean }) {
-  const { theme } = useTheme();
-  const isLightSurface = theme === 'light' && !onDarkPitch;
-
   if (ownGoal) {
     return (
       <span
@@ -24,6 +40,8 @@ export function FootballBallIcon({
         <img
           src="/assets/aistudio/own_goal_1b29ab7f.png"
           alt={title || 'Own Goal'}
+          loading="eager"
+          decoding="sync"
           draggable={false}
           className="w-full h-full object-cover rounded-full scale-[1.1] select-none"
         />
@@ -31,15 +49,17 @@ export function FootballBallIcon({
     );
   }
 
-  if (isLightSurface) {
+  if (onDarkPitch) {
     return (
       <span
-        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden rounded-full drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]`}
+        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden rounded-full drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
         title={title || 'Goal'}
       >
         <img
-          src="/assets/aistudio/balll_b9edd0b1.png"
+          src="/assets/aistudio/BALL_4eb6bca5.png"
           alt={title || 'Goal'}
+          loading="eager"
+          decoding="sync"
           draggable={false}
           className="w-full h-full object-cover rounded-full scale-[1.1] select-none"
         />
@@ -49,38 +69,48 @@ export function FootballBallIcon({
 
   return (
     <span
-      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden rounded-full drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
+      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden rounded-full drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)] dark:drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
       title={title || 'Goal'}
     >
       <img
+        src="/assets/aistudio/balll_b9edd0b1.png"
+        alt={title || 'Goal'}
+        loading="eager"
+        decoding="sync"
+        draggable={false}
+        className="w-full h-full object-cover rounded-full scale-[1.1] select-none dark:hidden"
+      />
+      <img
         src="/assets/aistudio/BALL_4eb6bca5.png"
         alt={title || 'Goal'}
+        loading="eager"
+        decoding="sync"
         draggable={false}
-        className="w-full h-full object-cover rounded-full scale-[1.1] select-none"
+        className="hidden dark:block w-full h-full object-cover rounded-full scale-[1.1] select-none"
       />
     </span>
   );
 }
 
-/** Football boot icon representing an assist; uses attached light theme icon in Light Mode. */
+/** Football boot icon representing an assist; both theme variants stay mounted for instant CSS switching. */
 export function FootballBootIcon({
   className = 'w-4 h-4',
   title = 'Assist',
   onDarkPitch = false,
 }: IconProps) {
-  const { theme } = useTheme();
-  const isLightSurface = theme === 'light' && !onDarkPitch;
-
-  if (isLightSurface) {
+  if (onDarkPitch) {
     return (
       <span
-        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]`}
+        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
         title={title}
       >
         <img
-          src="/assets/aistudio/assistt_6a3b8c98.png"
+          src="/assets/aistudio/ASSIST_13cf73a0.png"
           alt={title}
+          loading="eager"
+          decoding="sync"
           draggable={false}
+          style={{ filter: 'brightness(0) invert(1)' }}
           className="w-[145%] h-[145%] max-w-none object-contain select-none"
         />
       </span>
@@ -89,38 +119,47 @@ export function FootballBootIcon({
 
   return (
     <span
-      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
+      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)] dark:drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]`}
       title={title}
     >
       <img
+        src="/assets/aistudio/assistt_6a3b8c98.png"
+        alt={title}
+        loading="eager"
+        decoding="sync"
+        draggable={false}
+        className="w-[145%] h-[145%] max-w-none object-contain select-none dark:hidden"
+      />
+      <img
         src="/assets/aistudio/ASSIST_13cf73a0.png"
         alt={title}
+        loading="eager"
+        decoding="sync"
         draggable={false}
         style={{ filter: 'brightness(0) invert(1)' }}
-        className="w-[145%] h-[145%] max-w-none object-contain select-none"
+        className="hidden dark:block w-[145%] h-[145%] max-w-none object-contain select-none"
       />
     </span>
   );
 }
 
-/** Penalty Scored icon; uses attached light theme icon in Light Mode. */
+/** Penalty Scored icon; both theme variants stay mounted for instant CSS switching. */
 export function PenaltyScoredIcon({
   className = 'w-7 h-4',
   title = 'Penalty Scored',
   onDarkPitch = false,
 }: IconProps) {
-  const { theme } = useTheme();
-  const isLightSurface = theme === 'light' && !onDarkPitch;
-
-  if (isLightSurface) {
+  if (onDarkPitch) {
     return (
       <span
-        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)]`}
+        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]`}
         title={title}
       >
         <img
-          src="/assets/aistudio/pen_score_e37118f3.png"
+          src="/assets/aistudio/PENALTY_SCORED_8b75cea0.png"
           alt={title}
+          loading="eager"
+          decoding="sync"
           draggable={false}
           className="h-[185%] w-auto max-w-none aspect-square object-contain select-none"
         />
@@ -130,37 +169,46 @@ export function PenaltyScoredIcon({
 
   return (
     <span
-      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]`}
+      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)] dark:drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]`}
       title={title}
     >
       <img
+        src="/assets/aistudio/pen_score_e37118f3.png"
+        alt={title}
+        loading="eager"
+        decoding="sync"
+        draggable={false}
+        className="h-[185%] w-auto max-w-none aspect-square object-contain select-none dark:hidden"
+      />
+      <img
         src="/assets/aistudio/PENALTY_SCORED_8b75cea0.png"
         alt={title}
+        loading="eager"
+        decoding="sync"
         draggable={false}
-        className="h-[185%] w-auto max-w-none aspect-square object-contain select-none"
+        className="hidden dark:block h-[185%] w-auto max-w-none aspect-square object-contain select-none"
       />
     </span>
   );
 }
 
-/** Penalty Missed icon; uses attached light theme icon in Light Mode. */
+/** Penalty Missed icon; both theme variants stay mounted for instant CSS switching. */
 export function PenaltyMissedIcon({
   className = 'w-7 h-4',
   title = 'Penalty Missed',
   onDarkPitch = false,
 }: IconProps) {
-  const { theme } = useTheme();
-  const isLightSurface = theme === 'light' && !onDarkPitch;
-
-  if (isLightSurface) {
+  if (onDarkPitch) {
     return (
       <span
-        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)]`}
+        className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]`}
         title={title}
       >
         <img
-          src="/assets/aistudio/pen_miss_fa964f28.png"
+          src="/assets/aistudio/PENALTY_MISSED_cb004b69.png"
           alt={title}
+          loading="eager"
+          decoding="sync"
           draggable={false}
           className="h-[185%] w-auto max-w-none aspect-square object-contain select-none"
         />
@@ -170,14 +218,24 @@ export function PenaltyMissedIcon({
 
   return (
     <span
-      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]`}
+      className={`${className} inline-flex items-center justify-center shrink-0 overflow-hidden drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)] dark:drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)]`}
       title={title}
     >
       <img
+        src="/assets/aistudio/pen_miss_fa964f28.png"
+        alt={title}
+        loading="eager"
+        decoding="sync"
+        draggable={false}
+        className="h-[185%] w-auto max-w-none aspect-square object-contain select-none dark:hidden"
+      />
+      <img
         src="/assets/aistudio/PENALTY_MISSED_cb004b69.png"
         alt={title}
+        loading="eager"
+        decoding="sync"
         draggable={false}
-        className="h-[185%] w-auto max-w-none aspect-square object-contain select-none"
+        className="hidden dark:block h-[185%] w-auto max-w-none aspect-square object-contain select-none"
       />
     </span>
   );
@@ -255,32 +313,28 @@ export function SecondYellowCardIcon({
   );
 }
 
-/** Corner Flag icon */
+/** Corner Flag icon (CSS theme classes for instantaneous paint switch) */
 export function CornerFlagIcon({ className = 'w-4 h-4', title = 'Corner Kick' }: IconProps) {
-  const { theme } = useTheme();
-  const poleColor = theme === 'light' ? '#1E293B' : '#E2E8F0';
   return (
-    <svg viewBox="0 0 24 24" className={`${className} shrink-0`} fill="none" aria-label={title}>
+    <svg viewBox="0 0 24 24" className={`${className} shrink-0 text-slate-800 dark:text-slate-200`} fill="none" aria-label={title}>
       <title>{title}</title>
       <path d="M5 19.5C7 16.5 11.5 16.5 14 19.5" stroke="#64748B" strokeWidth="1.5" strokeLinecap="round" />
-      <path d="M8.5 4V19" stroke={poleColor} strokeWidth="2" strokeLinecap="round" />
+      <path d="M8.5 4V19" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
       <path d="M9.5 4.2L19.5 7.4L9.5 10.8Z" fill="#F5C518" stroke="#D97706" strokeWidth="0.9" strokeLinejoin="round" />
     </svg>
   );
 }
 
-/** Goalkeeper Save Glove icon */
+/** Goalkeeper Save Glove icon (CSS theme classes for instantaneous paint switch) */
 export function GloveSaveIcon({ className = 'w-4 h-4', title = 'Goalkeeper Save' }: IconProps) {
-  const { theme } = useTheme();
-  const strokeColor = theme === 'light' ? '#0284C7' : '#38BDF8';
   return (
-    <svg viewBox="0 0 24 24" className={`${className} shrink-0`} fill="none" aria-label={title}>
+    <svg viewBox="0 0 24 24" className={`${className} shrink-0 text-sky-600 dark:text-sky-400`} fill="none" aria-label={title}>
       <title>{title}</title>
       <path
         d="M8 10V5.5C8 4.7 8.6 4 9.4 4C10.2 4 10.8 4.7 10.8 5.5V9.5M10.8 9V4.5C10.8 3.7 11.4 3 12.2 3C13 3 13.6 3.7 13.6 4.5V9.5M13.6 9.5V5.2C13.6 4.4 14.2 3.8 15 3.8C15.8 3.8 16.4 4.4 16.4 5.2V11.2M8 10V13.8L6.2 11.8C5.6 11.1 4.5 11.2 4 12C3.6 12.7 3.8 13.5 4.3 14.1L7.8 18.4C8.5 19.3 9.5 19.8 10.6 19.8H14.5C16.5 19.8 18 18.2 18 16.2V11.2"
-        fill={strokeColor}
+        fill="currentColor"
         fillOpacity="0.22"
-        stroke={strokeColor}
+        stroke="currentColor"
         strokeWidth="1.6"
         strokeLinecap="round"
         strokeLinejoin="round"

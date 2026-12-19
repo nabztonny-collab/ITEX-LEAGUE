@@ -127,6 +127,35 @@ export function formatStageLabel(stage?: string | null, matchweek?: number | nul
   return found.label;
 }
 
+export function isKnockoutStage(stage?: string | null): boolean {
+  const s = (stage || '').trim();
+  return (
+    s === 'round_of_16' ||
+    s === 'quarter_final' ||
+    s === 'semi_final' ||
+    s === 'third_place' ||
+    s === 'final'
+  );
+}
+
+export function getPositionSortRank(pos?: string | null): number {
+  const norm = normalizePlayerPosition(pos);
+  const idx = PLAYER_POSITIONS.indexOf(norm);
+  return idx >= 0 ? idx : PLAYER_POSITIONS.length;
+}
+
+export function comparePlayersByPosition<
+  T extends { position?: string | null; shirtNumber?: number | null; fullName?: string | null; name?: string | null }
+>(a: T, b: T): number {
+  const ra = getPositionSortRank(a.position);
+  const rb = getPositionSortRank(b.position);
+  if (ra !== rb) return ra - rb;
+  const na = a.shirtNumber ?? 999;
+  const nb = b.shirtNumber ?? 999;
+  if (na !== nb) return na - nb;
+  return (a.fullName || a.name || '').localeCompare(b.fullName || b.name || '');
+}
+
 export function getContrastingTextColor(hex?: string | null): string {
   const raw = (hex || '').trim().replace('#', '');
   if (!raw) return '#FFFFFF';
@@ -1122,9 +1151,7 @@ export function buildAutoCommentaryItems(params: AutoCommentaryParams): MatchCom
       const reasonLabel =
         params.subReason === 'injury'
           ? 'Injury-forced substitution'
-          : params.subReason === 'tactical'
-            ? 'Tactical substitution'
-            : 'Substitution';
+          : 'Tactical substitution';
       const subText = assist
         ? `${reasonLabel} for ${team}: ${assist} replaced by ${player}.`
         : `${reasonLabel} for ${team}: ${player} comes on.`;

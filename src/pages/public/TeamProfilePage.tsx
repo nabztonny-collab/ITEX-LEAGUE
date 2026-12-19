@@ -4,9 +4,10 @@ import { ModernTrophyIcon } from '../../components/MatchEventIcons.tsx';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
 import { PlayerAvatar } from '../../components/PlayerAvatar.tsx';
 import { FormBadges } from '../../components/FormBadges.tsx';
+import { ImageLightboxModal } from '../../components/ImageLightboxModal.tsx';
 import type { FixtureItem, PlayerItem, StandingRow, TeamDetail } from '../../types/league.ts';
 import { formatDateShort } from '../../utils/format.ts';
-import { formatStageLabel, normalizePlayerPosition } from '../../utils/matchHelpers.ts';
+import { comparePlayersByPosition, formatStageLabel, normalizePlayerPosition } from '../../utils/matchHelpers.ts';
 import { safeFetchJson } from '../../utils/safeFetch.ts';
 
 interface TeamProfileData {
@@ -47,6 +48,7 @@ export function TeamProfilePage({
   const [data, setData] = useState<TeamProfileData | null>(null);
   const [tab, setTab] = useState<'overview' | 'players' | 'matches'>('overview');
   const [loading, setLoading] = useState(true);
+  const [zoomPhoto, setZoomPhoto] = useState<{ src: string; alt: string } | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -114,6 +116,7 @@ export function TeamProfilePage({
             primaryColor={team.primaryColor}
             secondaryColor={team.secondaryColor}
             size={76}
+            zoomable
           />
           <div>
             <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-wide">
@@ -247,11 +250,20 @@ export function TeamProfilePage({
                   <img
                     src={team.teamPhotoUrl}
                     alt={`${team.name} squad`}
-                    className="w-full h-44 object-cover"
+                    onClick={() => setZoomPhoto({ src: team.teamPhotoUrl!, alt: `${team.name} squad` })}
+                    title="Tap to zoom"
+                    className="w-full h-44 object-cover cursor-zoom-in"
                     referrerPolicy="no-referrer"
                   />
                 </div>
               )}
+              <ImageLightboxModal
+                open={Boolean(zoomPhoto)}
+                src={zoomPhoto?.src || ''}
+                alt={zoomPhoto?.alt || ''}
+                caption={zoomPhoto?.alt}
+                onClose={() => setZoomPhoto(null)}
+              />
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                 {team.description || 'Official registered club competing in the ITEX League.'}
               </p>
@@ -323,7 +335,7 @@ export function TeamProfilePage({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-[#172D52]">
-                  {squad.map((p) => (
+                  {[...squad].sort(comparePlayersByPosition).map((p) => (
                     <tr
                       key={p.id}
                       onClick={() => onNavigate(`/player/${p.id}`)}
@@ -339,6 +351,7 @@ export function TeamProfilePage({
                             photoUrl={p.photoUrl}
                             shirtNumber={p.shirtNumber}
                             size={30}
+                            zoomable
                           />
                           <span className="min-w-0">
                             <span className="block hover:text-[#1D6FF2] dark:hover:text-[#F5C518] transition-colors">

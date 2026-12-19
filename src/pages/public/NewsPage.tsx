@@ -64,8 +64,18 @@ export function NewsPage({ syncVersion }: NewsPageProps) {
     { key: 'match_reports', label: 'Match Reports' },
     { key: 'disciplinary_announcements', label: 'Disciplinary' },
     { key: 'awards', label: 'Awards' },
+    { key: 'transfers', label: 'Transfers' },
     { key: 'general_announcements', label: 'General' },
   ];
+
+  const extractArticleCaption = (article: NewsItem): { caption: string; body: string } => {
+    const raw = article.content || '';
+    const match = raw.match(/^Photo Caption:\s*(.+?)(?:\n\n|\r\n\r\n)([\s\S]*)$/);
+    if (match) {
+      return { caption: match[1].trim(), body: match[2].trim() };
+    }
+    return { caption: '', body: raw };
+  };
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-5">
@@ -129,7 +139,9 @@ export function NewsPage({ syncVersion }: NewsPageProps) {
                   src={item.imageUrl}
                   alt={item.title}
                   referrerPolicy="no-referrer"
-                  className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl object-contain shrink-0 bg-slate-100 dark:bg-[#071428] border border-slate-200 dark:border-[#18315A]"
+                  className={`w-24 h-24 sm:w-28 sm:h-28 rounded-xl shrink-0 bg-slate-100 dark:bg-[#071428] border border-slate-200 dark:border-[#18315A] ${
+                    item.category === 'transfers' ? 'object-cover object-top' : 'object-contain'
+                  }`}
                 />
               ) : (
                 <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-[#1D6FF2] flex items-center justify-center shrink-0">
@@ -192,33 +204,49 @@ export function NewsPage({ syncVersion }: NewsPageProps) {
             </div>
 
             <div className="overflow-y-auto flex-1">
-              {activeArticle.imageUrl && (
-                <div className="relative bg-slate-100 dark:bg-[#050E1E] border-b border-slate-200 dark:border-[#18315A] p-2 sm:p-3 flex flex-col items-center">
-                  <button
-                    type="button"
-                    onClick={openImageZoom}
-                    className="group relative w-full flex items-center justify-center focus:outline-none"
-                    title="Tap or click to inspect full image with zoom"
-                  >
-                    <img
-                      src={activeArticle.imageUrl}
-                      alt={activeArticle.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full max-h-[60vh] object-contain rounded-lg"
-                    />
-                    <span className="absolute bottom-3 right-3 px-3 py-1.5 rounded-full bg-black/75 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-md group-hover:bg-[#1D6FF2] transition-colors">
-                      <ZoomIn className="w-3.5 h-3.5" />
-                      Tap to Zoom Full Image
-                    </span>
-                  </button>
-                </div>
-              )}
+              {(() => {
+                const { caption, body } = extractArticleCaption(activeArticle);
+                return (
+                  <>
+                    {activeArticle.imageUrl && (
+                      <figure className="relative bg-slate-100 dark:bg-[#050E1E] border-b border-slate-200 dark:border-[#18315A] p-2 sm:p-3 flex flex-col items-center">
+                        <button
+                          type="button"
+                          onClick={openImageZoom}
+                          className="group relative w-full flex items-center justify-center focus:outline-none"
+                          title="Tap or click to inspect full image with zoom"
+                        >
+                          <img
+                            src={activeArticle.imageUrl}
+                            alt={caption || activeArticle.title}
+                            referrerPolicy="no-referrer"
+                            className={`w-full max-h-[60vh] rounded-lg ${
+                              activeArticle.category === 'transfers'
+                                ? 'object-contain bg-[#071428]'
+                                : 'object-contain'
+                            }`}
+                          />
+                          <span className="absolute bottom-3 right-3 px-3 py-1.5 rounded-full bg-black/75 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-md group-hover:bg-[#1D6FF2] transition-colors">
+                            <ZoomIn className="w-3.5 h-3.5" />
+                            Tap to Zoom Full Image
+                          </span>
+                        </button>
+                        {caption && (
+                          <figcaption className="mt-2.5 w-full px-2 text-center text-xs sm:text-sm italic text-slate-600 dark:text-slate-300">
+                            {caption}
+                          </figcaption>
+                        )}
+                      </figure>
+                    )}
 
-              <div className="p-5 sm:p-6">
-                <p className="text-sm sm:text-base text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
-                  {activeArticle.content}
-                </p>
-              </div>
+                    <div className="p-5 sm:p-6">
+                      <p className="text-sm sm:text-base text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                        {body}
+                      </p>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>

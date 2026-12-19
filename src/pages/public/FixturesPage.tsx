@@ -322,9 +322,21 @@ export function FixturesPage({
                           }`}
                         >
                           {isCompleted || isLive ? (
-                            <span className="font-mono-tabular text-lg font-extrabold">
-                              {fx.homeScore ?? 0} - {fx.awayScore ?? 0}
-                            </span>
+                            <div className="flex flex-col items-center leading-tight">
+                              <span className="font-mono-tabular text-lg font-extrabold">
+                                {fx.homeScore ?? 0} - {fx.awayScore ?? 0}
+                              </span>
+                              {fx.penaltiesHomeScore !== null &&
+                              fx.penaltiesHomeScore !== undefined &&
+                              fx.penaltiesAwayScore !== null &&
+                              fx.penaltiesAwayScore !== undefined ? (
+                                <span className="font-mono-tabular text-[10px] font-bold text-[#F5C518]">
+                                  P {fx.penaltiesHomeScore}-{fx.penaltiesAwayScore}
+                                </span>
+                              ) : fx.extraTimeEnabled && isCompleted ? (
+                                <span className="text-[10px] font-bold text-[#F5C518]">AET</span>
+                              ) : null}
+                            </div>
                           ) : (
                             <>
                               <p className="font-mono-tabular text-base font-extrabold leading-tight">

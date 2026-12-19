@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { ArrowRightLeft, Award, ChevronLeft, Flag, Shield, User } from 'lucide-react';
 import { ModernTrophyIcon } from '../../components/MatchEventIcons.tsx';
+import { ImageLightboxModal } from '../../components/ImageLightboxModal.tsx';
+import { TeamBadge } from '../../components/TeamBadge.tsx';
 import type { PlayerItem, PlayerTransferItem, TeamDetail } from '../../types/league.ts';
 import { formatDateShort } from '../../utils/format.ts';
 import { normalizePlayerPosition } from '../../utils/matchHelpers.ts';
@@ -48,6 +50,7 @@ export function PlayerProfilePage({
 }: PlayerProfilePageProps) {
   const [data, setData] = useState<PlayerProfileData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [zoomOpen, setZoomOpen] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -114,12 +117,25 @@ export function PlayerProfilePage({
       <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
         <div className="flex items-center gap-4 sm:gap-5">
           {player.photoUrl ? (
-            <img
-              src={player.photoUrl}
-              alt={player.fullName}
-              referrerPolicy="no-referrer"
-              className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover border-2 border-[#F5C518] bg-slate-100 dark:bg-[#071428] shrink-0"
-            />
+            <>
+              <img
+                src={player.photoUrl}
+                alt={player.fullName}
+                referrerPolicy="no-referrer"
+                loading="eager"
+                decoding="async"
+                onClick={() => setZoomOpen(true)}
+                title="Tap to zoom"
+                className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover border-2 border-[#F5C518] bg-slate-100 dark:bg-[#071428] shrink-0 cursor-zoom-in"
+              />
+              <ImageLightboxModal
+                open={zoomOpen}
+                src={player.photoUrl}
+                alt={player.fullName}
+                caption={player.shirtNumber ? `#${player.shirtNumber} ${player.fullName}` : player.fullName}
+                onClose={() => setZoomOpen(false)}
+              />
+            </>
           ) : (
             <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl bg-slate-100 dark:bg-[#071428] border-2 border-slate-200 dark:border-[#1E3A6B] flex flex-col items-center justify-center shrink-0">
               <User className="w-8 h-8 text-[#1D6FF2] dark:text-[#60A5FA]" />
@@ -159,7 +175,8 @@ export function PlayerProfilePage({
                   onClick={() => onNavigate(`/team/${team.id}`)}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B] text-slate-900 dark:text-white hover:border-[#1D6FF2] hover:text-[#1D6FF2] dark:hover:text-[#F5C518] font-semibold transition-colors"
                 >
-                  <span>Club: {team.name}</span>
+                  <TeamBadge name={team.name} badgeUrl={team.badgeUrl} size={18} zoomable />
+                  <span>{team.name}</span>
                 </button>
               )}
             </div>
@@ -301,6 +318,19 @@ export function PlayerProfilePage({
                       {formatDateShort(tr.transferDate)}
                       {tr.seasonName ? ` · ${tr.seasonName}` : ''}
                     </p>
+                    {tr.transferType === 'Loan' && (tr.loanEndDate || tr.loanEndSeasonName) && (
+                      <p className="text-[11px] font-medium text-[#B45309] dark:text-[#F5C518]">
+                        {tr.loanReturnStatus === 'returned' ? 'Loan completed · Returned to parent club' : 'Loan spell ends: '}
+                        {tr.loanReturnStatus !== 'returned'
+                          ? [
+                              tr.loanEndDate ? formatDateShort(tr.loanEndDate) : '',
+                              tr.loanEndSeasonName ? `End of ${tr.loanEndSeasonName}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' or ')
+                          : ''}
+                      </p>
+                    )}
                     {tr.notes && <p className="text-slate-600 dark:text-slate-300">{tr.notes}</p>}
                   </div>
                 ))}

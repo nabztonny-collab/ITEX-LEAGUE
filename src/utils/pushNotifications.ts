@@ -43,6 +43,57 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   return outputArray;
 }
 
+async function postToServiceWorker(message: Record<string, unknown>): Promise<void> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const target = reg.active || navigator.serviceWorker.controller;
+    target?.postMessage(message);
+  } catch {
+    // ignore SW messaging errors
+  }
+}
+
+export async function registerAppServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    // Register resilient background notification polling when browser supports it
+    const periodicSync = (reg as ServiceWorkerRegistration & {
+      periodicSync?: { register: (tag: string, opts: { minInterval: number }) => Promise<void> };
+    }).periodicSync;
+    if (periodicSync) {
+      periodicSync.register('itex-notif-poll', { minInterval: 15 * 60 * 1000 }).catch(() => {});
+    }
+    const syncMgr = (reg as ServiceWorkerRegistration & {
+      sync?: { register: (tag: string) => Promise<void> };
+    }).sync;
+    if (syncMgr) {
+      syncMgr.register('itex-notif-sync').catch(() => {});
+    }
+    return reg;
+  } catch {
+    return null;
+  }
+}
+
+export function seedSwNotifBaseline(maxId: number): void {
+  void postToServiceWorker({ type: 'SEED_NOTIF_ID', id: maxId });
+}
+
+export function warmSwMediaCache(urls: Array<string | null | undefined>): void {
+  const clean = Array.from(
+    new Set(
+      urls
+        .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+        .map((u) => u.trim())
+        .filter((u) => u.startsWith('/api/public/media/') || u.startsWith('/assets/aistudio/'))
+    )
+  );
+  if (clean.length === 0) return;
+  void postToServiceWorker({ type: 'WARM_MEDIA_CACHE', urls: clean });
+}
+
 async function sendSubscriptionToServer(subscription: PushSubscription): Promise<boolean> {
   const subJson = subscription.toJSON();
   const res = await fetch('/api/public/push/subscribe', {
@@ -103,7 +154,8 @@ export async function syncExistingPushSubscription(vapidPublicKey: string): Prom
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
 
   try {
-    const registration = await navigator.serviceWorker.register('/sw.js');
+    const registration = await registerAppServiceWorker();
+    if (!registration) return;
     await navigator.serviceWorker.ready;
     let subscription = await registration.pushManager.getSubscription();
     if (!subscription && vapidPublicKey) {
@@ -188,7 +240,10 @@ export async function subscribePhoneNotifications(
     return { ok: false, message: 'Notification permission was not granted.' };
   }
 
-  const registration = await navigator.serviceWorker.register('/sw.js');
+  const registration = await registerAppServiceWorker();
+  if (!registration) {
+    throw new Error('Could not register service worker');
+  }
   await navigator.serviceWorker.ready;
 
   let subscription = await registration.pushManager.getSubscription();

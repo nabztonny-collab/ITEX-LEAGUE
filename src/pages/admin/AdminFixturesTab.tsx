@@ -10,11 +10,13 @@ import {
   MATCH_EVENT_TYPES,
   ON_PITCH_RESTRICTED_EVENT_TYPES,
   TEAM_MATCH_EVENT_TYPES,
+  comparePlayersByPosition,
   formatEventMinuteCore,
   formatMatchMinuteDisplay,
   formatStageLabel,
   getFixturePlayerStates,
   getPositionShortCode,
+  isKnockoutStage,
   normalizePlayerPosition,
   resolveShortJerseyName,
   stageUsesMatchdayNumber,
@@ -305,6 +307,11 @@ export function AdminFixturesTab({
       | 'kickoff'
       | 'halftime'
       | 'second_half'
+      | 'extra_time_start'
+      | 'extra_time_ht'
+      | 'extra_time_second_half'
+      | 'start_penalties'
+      | 'set_penalties'
       | 'end_match'
       | 'pause'
       | 'resume'
@@ -937,15 +944,8 @@ export function AdminFixturesTab({
                     p.position.toLowerCase().includes(term)
                   );
                 };
-                const sortFn = <T extends { position: string; shirtNumber: number | null }>(arr: T[]) =>
-                  [...arr].sort((a, b) => {
-                    if (liveEventType === 'save') {
-                      const aGk = normalizePlayerPosition(a.position) === 'Goalkeeper' ? 0 : 1;
-                      const bGk = normalizePlayerPosition(b.position) === 'Goalkeeper' ? 0 : 1;
-                      if (aGk !== bGk) return aGk - bGk;
-                    }
-                    return (a.shirtNumber ?? 99) - (b.shirtNumber ?? 99);
-                  });
+                const sortFn = <T extends { position: string; shirtNumber: number | null; fullName?: string; name?: string }>(arr: T[]) =>
+                  [...arr].sort(comparePlayersByPosition);
 
                 const onPitchOpts = sortFn(playerStates.onPitch.filter(filterFn));
                 const benchOpts = sortFn(playerStates.bench.filter(filterFn));
@@ -1061,10 +1061,28 @@ export function AdminFixturesTab({
                   }
                 };
 
-                const canPauseOrResume = fx.livePeriod !== 'Half Time';
+                const isKnockout = isKnockoutStage(fx.stage);
+                const canPauseOrResume =
+                  fx.livePeriod !== 'Half Time' &&
+                  fx.livePeriod !== 'ET Half Time' &&
+                  fx.livePeriod !== 'Penalties';
                 const canEnd1H = fx.livePeriod === '1st Half';
                 const canStart2H = fx.livePeriod === 'Half Time';
-                const canEnd2H = fx.livePeriod === '2nd Half' || fx.livePeriod === 'Added Time';
+                const canEnd2H = [
+                  '2nd Half',
+                  'Added Time',
+                  'ET 1st Half',
+                  'ET Half Time',
+                  'ET 2nd Half',
+                  'Penalties',
+                ].includes(fx.livePeriod || '');
+                const canStartEt1 =
+                  isKnockout && (fx.livePeriod === '2nd Half' || fx.livePeriod === 'Added Time');
+                const canEtHt = fx.livePeriod === 'ET 1st Half';
+                const canStartEt2 = fx.livePeriod === 'ET Half Time';
+                const canStartPens =
+                  isKnockout &&
+                  ['2nd Half', 'Added Time', 'ET 2nd Half'].includes(fx.livePeriod || '');
 
                 const recordedEventsNewest = [...(fx.events || [])].reverse();
 
@@ -1134,8 +1152,48 @@ export function AdminFixturesTab({
                           }`}
                         >
                           <Flag className="w-3 h-3" />
-                          End 2nd Half (FT)
+                          End Match (FT)
                         </button>
+                        {canStartEt1 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void submitFixtureLiveAction(fx, 'extra_time_start')}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold"
+                          >
+                            Start ET 1H
+                          </button>
+                        )}
+                        {canEtHt && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void submitFixtureLiveAction(fx, 'extra_time_ht')}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#071428] text-[11px] font-bold"
+                          >
+                            ET HT
+                          </button>
+                        )}
+                        {canStartEt2 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void submitFixtureLiveAction(fx, 'extra_time_second_half')}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold"
+                          >
+                            Start ET 2H
+                          </button>
+                        )}
+                        {canStartPens && fx.livePeriod !== 'Penalties' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void submitFixtureLiveAction(fx, 'start_penalties')}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-bold"
+                          >
+                            Penalties
+                          </button>
+                        )}
                       </div>
                     </div>
 

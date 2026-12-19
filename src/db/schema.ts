@@ -197,6 +197,11 @@ export const fixtures = pgTable(
     livePeriod: text('live_period').notNull().default(''),
     addedTimeFirstHalf: integer('added_time_first_half').notNull().default(0),
     addedTimeSecondHalf: integer('added_time_second_half').notNull().default(0),
+    extraTimeEnabled: boolean('extra_time_enabled').notNull().default(false),
+    addedTimeEtFirstHalf: integer('added_time_et_first_half').notNull().default(0),
+    addedTimeEtSecondHalf: integer('added_time_et_second_half').notNull().default(0),
+    penaltiesHomeScore: integer('penalties_home_score'),
+    penaltiesAwayScore: integer('penalties_away_score'),
     homeScore: integer('home_score'),
     awayScore: integer('away_score'),
     notes: text('notes').notNull().default(''),
@@ -394,12 +399,20 @@ export const playerTransfers = pgTable(
       .notNull(),
     seasonId: integer('season_id').references(() => seasons.id, { onDelete: 'set null' }),
     transferDate: text('transfer_date').notNull(), // YYYY-MM-DD
-    transferType: text('transfer_type').notNull().default('Permanent'), // Permanent | Free | Loan
+    transferType: text('transfer_type').notNull().default('Permanent'), // Permanent | Free | Loan | Loan Return
+    loanEndDate: text('loan_end_date'), // YYYY-MM-DD for Loan spell end
+    loanEndSeasonId: integer('loan_end_season_id').references(() => seasons.id, { onDelete: 'set null' }),
+    loanReturnStatus: text('loan_return_status').notNull().default('none'), // none | active | returned
+    loanReturnedAt: timestamp('loan_returned_at'),
+    originalShirtNumber: integer('original_shirt_number'),
     notes: text('notes').notNull().default(''),
     recordedByUserId: integer('recorded_by_user_id').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [index('player_transfers_player_idx').on(table.playerId)]
+  (table) => [
+    index('player_transfers_player_idx').on(table.playerId),
+    index('player_transfers_loan_status_idx').on(table.loanReturnStatus),
+  ]
 );
 
 export const mediaAssets = pgTable(

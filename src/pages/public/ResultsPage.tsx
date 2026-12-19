@@ -177,8 +177,20 @@ export function ResultsPage({
                   </span>
                 </div>
 
-                <div className="px-3.5 py-1.5 rounded-xl bg-[#0D2B6B] dark:bg-[#071428] border border-[#1F427A] font-mono-tabular text-xl font-extrabold text-[#F5C518]">
-                  {m.homeScore ?? 0} - {m.awayScore ?? 0}
+                <div className="px-3.5 py-1.5 rounded-xl bg-[#0D2B6B] dark:bg-[#071428] border border-[#1F427A] text-center leading-tight">
+                  <div className="font-mono-tabular text-xl font-extrabold text-[#F5C518]">
+                    {m.homeScore ?? 0} - {m.awayScore ?? 0}
+                  </div>
+                  {m.penaltiesHomeScore !== null &&
+                  m.penaltiesHomeScore !== undefined &&
+                  m.penaltiesAwayScore !== null &&
+                  m.penaltiesAwayScore !== undefined ? (
+                    <div className="font-mono-tabular text-[10px] font-bold text-slate-200 mt-0.5">
+                      Pens {m.penaltiesHomeScore}-{m.penaltiesAwayScore}
+                    </div>
+                  ) : m.extraTimeEnabled ? (
+                    <div className="text-[10px] font-bold text-slate-200 mt-0.5">AET</div>
+                  ) : null}
                 </div>
 
                 <div className="flex items-center justify-end gap-2.5 min-w-0">

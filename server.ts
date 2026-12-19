@@ -512,6 +512,364 @@ async function promoteScheduledNews() {
       if (notif) void sendWebPushBroadcast(notif);
     }
   }
+
+  await processExpiredLoanReturns();
+}
+
+let lastLoanCheckAt = 0;
+
+function getTodayEatDate(): string {
+  return new Date(Date.now() + 3 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function formatReadableDate(dateStr: string | null | undefined): string {
+  if (!dateStr) return '';
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return dateStr;
+  return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2])).toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+function buildTransferNewsPayload(params: {
+  player: {
+    id: number;
+    fullName: string;
+    position: string;
+    shirtNumber: number | null;
+    photoUrl: string;
+    nationality: string;
+  };
+  fromTeamName: string;
+  toTeamName: string;
+  transferType: 'Permanent' | 'Free' | 'Loan' | 'Loan Return' | string;
+  transferDate: string;
+  seasonName?: string;
+  loanEndDate?: string | null;
+  loanEndSeasonName?: string;
+  returnReason?: string;
+  notes?: string;
+  newShirtNumber?: number | null;
+}) {
+  const {
+    player,
+    fromTeamName,
+    toTeamName,
+    transferType,
+    transferDate,
+    seasonName,
+    loanEndDate,
+    loanEndSeasonName,
+    returnReason,
+    notes,
+    newShirtNumber,
+  } = params;
+  const shirt = newShirtNumber ?? player.shirtNumber;
+  const shirtLabel = shirt ? ` (#${shirt})` : '';
+  const posLabel = player.position || 'Player';
+  const dateLabel = formatReadableDate(transferDate) || transferDate;
+
+  let spellPhrase = '';
+  if (transferType === 'Loan') {
+    if (loanEndDate && loanEndSeasonName) {
+      spellPhrase = ` until ${formatReadableDate(loanEndDate)} (or the conclusion of ${loanEndSeasonName})`;
+    } else if (loanEndDate) {
+      spellPhrase = ` until ${formatReadableDate(loanEndDate)}`;
+    } else if (loanEndSeasonName) {
+      spellPhrase = ` until the end of ${loanEndSeasonName}`;
+    }
+  }
+
+  let title = '';
+  let summary = '';
+  let caption = '';
+  let bodyLead = '';
+
+  if (transferType === 'Loan') {
+    title = `LOAN DEAL: ${player.fullName} joins ${toTeamName} from ${fromTeamName}`;
+    summary = `${toTeamName} have secured ${posLabel} ${player.fullName}${shirtLabel} on loan from ${fromTeamName}${spellPhrase}.`;
+    caption = `${player.fullName} (${posLabel}) moves to ${toTeamName} on loan from ${fromTeamName}${spellPhrase}.`;
+    bodyLead = `${player.fullName} has officially completed a loan move from ${fromTeamName} to ${toTeamName}${seasonName ? ` for ${seasonName}` : ''}${spellPhrase}. The ${posLabel} will wear ${shirt ? `shirt #${shirt}` : 'his new club colours'} at ${toTeamName} and is scheduled to automatically return to parent club ${fromTeamName} once the loan spell concludes.`;
+  } else if (transferType === 'Loan Return') {
+    const reasonText = returnReason ? ` following ${returnReason}` : ' following the end of his loan spell';
+    title = `LOAN RETURN: ${player.fullName} returns to ${toTeamName} from ${fromTeamName}`;
+    summary = `${player.fullName} has officially returned to parent club ${toTeamName} after his loan spell at ${fromTeamName}${reasonText}.`;
+    caption = `${player.fullName} returns to ${toTeamName} after completing his loan spell with ${fromTeamName}.`;
+    bodyLead = `${posLabel} ${player.fullName}${shirtLabel} is officially back with ${toTeamName} after his loan stint at ${fromTeamName}${reasonText}. He has been restored to the ${toTeamName} squad register${seasonName ? ` for ${seasonName}` : ''} while all match statistics recorded during his loan remain preserved in the league archive.`;
+  } else if (transferType === 'Free') {
+    title = `DONE DEAL: ${player.fullName} joins ${toTeamName} on a free transfer`;
+    summary = `${player.fullName} has completed a free transfer move from ${fromTeamName} to ${toTeamName}.`;
+    caption = `${player.fullName} (${posLabel}) unveils his move to ${toTeamName} on a free transfer.`;
+    bodyLead = `${toTeamName} have officially confirmed the signing of ${posLabel} ${player.fullName}${shirtLabel} on a free transfer from ${fromTeamName}${seasonName ? ` ahead of ${seasonName} fixtures` : ''}. Historical goals, assists, cards, and appearances remain preserved in the league archive.`;
+  } else {
+    title = `OFFICIAL: ${player.fullName} completes permanent move to ${toTeamName}`;
+    summary = `${player.fullName} has completed a permanent transfer from ${fromTeamName} to ${toTeamName}.`;
+    caption = `${player.fullName} (${posLabel}) completes a permanent transfer from ${fromTeamName} to ${toTeamName}.`;
+    bodyLead = `${toTeamName} have completed the permanent signing of ${posLabel} ${player.fullName}${shirtLabel} from ${fromTeamName}${seasonName ? ` for ${seasonName}` : ''}. All career statistics, match reports, and historical records remain safely preserved across the ITEX League archive.`;
+  }
+
+  const detailLines = [
+    `• Player: ${player.fullName}${shirtLabel}`,
+    `• Position: ${posLabel}`,
+    `• Nationality: ${player.nationality || 'Uganda'}`,
+    `• Move: ${fromTeamName} → ${toTeamName}`,
+    `• Deal Type: ${transferType}`,
+    `• Date: ${dateLabel}`,
+  ];
+  if (seasonName) detailLines.push(`• Season: ${seasonName}`);
+  if (transferType === 'Loan' && loanEndDate) {
+    detailLines.push(`• Loan Spell Ends: ${formatReadableDate(loanEndDate)}`);
+  }
+  if (transferType === 'Loan' && loanEndSeasonName) {
+    detailLines.push(`• Return After Season: ${loanEndSeasonName}`);
+  }
+  if (notes && notes.trim()) {
+    detailLines.push(`• Notes: ${notes.trim()}`);
+  }
+
+  const content = `Photo Caption: ${caption}\n\n${bodyLead}\n\nTransfer Details:\n${detailLines.join('\n')}`;
+
+  return {
+    title,
+    summary,
+    content,
+    imageUrl: player.photoUrl || '',
+    caption,
+  };
+}
+
+async function executeLoanReturn(
+  loanRow: typeof playerTransfers.$inferSelect,
+  options: {
+    returnReason: string;
+    actorUserId?: number | null;
+    actorEmail?: string;
+    actorRole?: string;
+    forceEvenIfMoved?: boolean;
+  }
+) {
+  const now = new Date();
+  const today = getTodayEatDate();
+
+  return db.transaction(async (tx) => {
+    const [claimedLoan] = await tx
+      .update(playerTransfers)
+      .set({
+        loanReturnStatus: 'returned',
+        loanReturnedAt: now,
+      })
+      .where(
+        and(
+          eq(playerTransfers.id, loanRow.id),
+          eq(playerTransfers.loanReturnStatus, 'active')
+        )
+      )
+      .returning();
+
+    if (!claimedLoan) return null;
+
+    const [player] = await tx
+      .select()
+      .from(players)
+      .where(eq(players.id, claimedLoan.playerId))
+      .limit(1);
+
+    if (!player || !claimedLoan.fromTeamId) return null;
+    if (!options.forceEvenIfMoved && player.teamId !== claimedLoan.toTeamId) {
+      return null;
+    }
+    if (player.teamId === claimedLoan.fromTeamId) {
+      return null;
+    }
+
+    const [parentTeam] = await tx
+      .select()
+      .from(teams)
+      .where(eq(teams.id, claimedLoan.fromTeamId))
+      .limit(1);
+    const [loanTeam] = await tx
+      .select()
+      .from(teams)
+      .where(eq(teams.id, claimedLoan.toTeamId))
+      .limit(1);
+
+    if (!parentTeam) return null;
+
+    const targetSeasonId = claimedLoan.loanEndSeasonId ?? claimedLoan.seasonId ?? null;
+    const [targetSeason] = targetSeasonId
+      ? await tx.select().from(seasons).where(eq(seasons.id, targetSeasonId)).limit(1)
+      : [];
+
+    const restoredShirt = claimedLoan.originalShirtNumber ?? player.shirtNumber;
+
+    const [returnTransfer] = await tx
+      .insert(playerTransfers)
+      .values({
+        playerId: player.id,
+        fromTeamId: claimedLoan.toTeamId,
+        toTeamId: parentTeam.id,
+        seasonId: targetSeasonId,
+        transferDate: today,
+        transferType: 'Loan Return',
+        loanReturnStatus: 'none',
+        notes: `Automatic return ${options.returnReason}.`.slice(0, 300),
+        recordedByUserId: options.actorUserId ?? null,
+      })
+      .returning();
+
+    const [updatedPlayer] = await tx
+      .update(players)
+      .set({
+        teamId: parentTeam.id,
+        shirtNumber: restoredShirt,
+        isActive: true,
+        updatedAt: now,
+      })
+      .where(eq(players.id, player.id))
+      .returning();
+
+    const newsPayload = buildTransferNewsPayload({
+      player,
+      fromTeamName: loanTeam?.name ?? 'Loan Club',
+      toTeamName: parentTeam.name,
+      transferType: 'Loan Return',
+      transferDate: today,
+      seasonName: targetSeason?.name,
+      returnReason: options.returnReason,
+      newShirtNumber: restoredShirt,
+    });
+
+    const slug = `loan-return-${claimedLoan.id}`;
+    const [existingNews] = await tx
+      .select()
+      .from(newsAnnouncements)
+      .where(eq(newsAnnouncements.slug, slug))
+      .limit(1);
+
+    const [newsArticle] = existingNews
+      ? [existingNews]
+      : await tx
+          .insert(newsAnnouncements)
+          .values({
+            title: newsPayload.title,
+            slug,
+            category: 'transfers',
+            summary: newsPayload.summary,
+            content: newsPayload.content,
+            imageUrl: newsPayload.imageUrl,
+            seasonId: targetSeasonId,
+            status: 'published',
+            isImportant: true,
+            authorId: options.actorUserId ?? null,
+            publishedAt: now,
+          })
+          .returning();
+
+    const notif = existingNews
+      ? null
+      : await dispatchNotification(tx, {
+          type: 'announcement',
+          title: newsPayload.title,
+          message: newsPayload.summary,
+          linkUrl: `/news?article=${newsArticle.id}`,
+          seasonId: targetSeasonId,
+          isImportant: true,
+        });
+
+    await tx.insert(adminActivityLogs).values({
+      userId: options.actorUserId ?? null,
+      actorEmail: options.actorEmail ?? 'system',
+      actorRole: options.actorRole ?? 'SYSTEM',
+      action: 'LOAN_RETURN_PLAYER',
+      entityType: 'player',
+      entityId: String(player.id),
+      summary: `Returned ${player.fullName} from ${loanTeam?.name ?? claimedLoan.toTeamId} to parent club ${parentTeam.name} (${options.returnReason}).`,
+    });
+
+    return {
+      transfer: returnTransfer,
+      updatedPlayer,
+      newsArticle,
+      notif,
+    };
+  });
+}
+
+async function processExpiredLoanReturns(force = false) {
+  const nowMs = Date.now();
+  if (!force && nowMs - lastLoanCheckAt < 20_000) return;
+  lastLoanCheckAt = nowMs;
+
+  try {
+    const activeLoans = await db
+      .select()
+      .from(playerTransfers)
+      .where(
+        and(
+          eq(playerTransfers.transferType, 'Loan'),
+          eq(playerTransfers.loanReturnStatus, 'active')
+        )
+      );
+    if (activeLoans.length === 0) return;
+
+    const seasonIds = Array.from(
+      new Set(
+        activeLoans
+          .map((l) => l.loanEndSeasonId)
+          .filter((id): id is number => typeof id === 'number' && id > 0)
+      )
+    );
+    const seasonRows =
+      seasonIds.length > 0
+        ? await db.select().from(seasons).where(inArray(seasons.id, seasonIds))
+        : [];
+    const seasonMap = new Map(seasonRows.map((s) => [s.id, s]));
+    const today = getTodayEatDate();
+
+    let anyReturned = false;
+    for (const loan of activeLoans) {
+      let reason = '';
+      if (
+        loan.loanEndDate &&
+        /^\d{4}-\d{2}-\d{2}$/.test(loan.loanEndDate) &&
+        (loan.loanEndDate < today || (loan.loanEndDate === today && loan.transferDate < today))
+      ) {
+        reason = `after loan spell ended on ${formatReadableDate(loan.loanEndDate)}`;
+      } else if (loan.loanEndSeasonId) {
+        const endSeason = seasonMap.get(loan.loanEndSeasonId);
+        if (
+          endSeason &&
+          (endSeason.status === 'closed' ||
+            endSeason.status === 'archived' ||
+            (endSeason.endDate &&
+              /^\d{4}-\d{2}-\d{2}$/.test(endSeason.endDate) &&
+              endSeason.endDate < today))
+        ) {
+          reason = `following the end of ${endSeason.name}`;
+        }
+      }
+
+      if (!reason) continue;
+
+      const outcome = await executeLoanReturn(loan, {
+        returnReason: reason,
+      });
+      if (outcome) {
+        anyReturned = true;
+        if (outcome.notif) void sendWebPushBroadcast(outcome.notif);
+      }
+    }
+
+    if (anyReturned) {
+      broadcastSyncEvent('sync', { scope: 'players', action: 'loan_returned' });
+      broadcastSyncEvent('sync', { scope: 'news', action: 'published' });
+    }
+  } catch (err) {
+    console.error('Automatic loan return check error:', err);
+  }
 }
 
 const SEASON_STATUS_PRIORITY: Record<string, number> = {
@@ -677,6 +1035,15 @@ async function evaluateCompetitionProgression(
       const ag = feeder.awayScore ?? 0;
       if (hg > ag) return feeder.homeTeamId;
       if (ag > hg) return feeder.awayTeamId;
+      if (
+        feeder.penaltiesHomeScore !== null &&
+        feeder.penaltiesHomeScore !== undefined &&
+        feeder.penaltiesAwayScore !== null &&
+        feeder.penaltiesAwayScore !== undefined
+      ) {
+        if (feeder.penaltiesHomeScore > feeder.penaltiesAwayScore) return feeder.homeTeamId;
+        if (feeder.penaltiesAwayScore > feeder.penaltiesHomeScore) return feeder.awayTeamId;
+      }
       const penMatch = (feeder.notes || '').match(/\[PEN_WINNER:(\d+)\]/);
       if (penMatch) {
         const penWinnerId = Number(penMatch[1]);
@@ -752,11 +1119,17 @@ function computeLiveMinute(fx: {
   livePeriod?: string;
   addedTimeFirstHalf?: number;
   addedTimeSecondHalf?: number;
+  extraTimeEnabled?: boolean;
+  addedTimeEtFirstHalf?: number;
+  addedTimeEtSecondHalf?: number;
   halfDurationMinutes?: number | null;
 }): number | null {
   if (fx.status !== 'live') return fx.liveMinute;
   const halfDur = Math.max(5, Math.min(60, fx.halfDurationMinutes || 45));
   const fullDur = halfDur * 2;
+  const etHalfDur = Math.max(5, Math.round(halfDur / 3));
+  const etEnd1 = fullDur + etHalfDur;
+  const etEnd2 = fullDur + etHalfDur * 2;
   const base = fx.liveBaseMinute ?? fx.liveMinute ?? 1;
   if (!fx.liveClockStartedAt) return base;
   const elapsedMins = Math.max(
@@ -770,7 +1143,13 @@ function computeLiveMinute(fx: {
   if ((fx.livePeriod === '2nd Half' || fx.livePeriod === 'Added Time') && (fx.addedTimeSecondHalf ?? 0) > 0) {
     return Math.min(fullDur + (fx.addedTimeSecondHalf ?? 0), raw);
   }
-  return Math.min(fullDur + 40, raw);
+  if (fx.livePeriod === 'ET 1st Half') {
+    return Math.min(etEnd1 + Math.max(0, fx.addedTimeEtFirstHalf ?? 0), raw);
+  }
+  if (fx.livePeriod === 'ET 2nd Half') {
+    return Math.min(etEnd2 + Math.max(0, fx.addedTimeEtSecondHalf ?? 0), raw);
+  }
+  return Math.min(fullDur + 45, raw);
 }
 
 async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) {
@@ -853,6 +1232,11 @@ async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) 
       liveClockRunning: f.status === 'live' && Boolean(f.liveClockStartedAt),
       addedTimeFirstHalf: f.addedTimeFirstHalf ?? 0,
       addedTimeSecondHalf: f.addedTimeSecondHalf ?? 0,
+      extraTimeEnabled: Boolean(f.extraTimeEnabled),
+      addedTimeEtFirstHalf: f.addedTimeEtFirstHalf ?? 0,
+      addedTimeEtSecondHalf: f.addedTimeEtSecondHalf ?? 0,
+      penaltiesHomeScore: f.penaltiesHomeScore ?? null,
+      penaltiesAwayScore: f.penaltiesAwayScore ?? null,
       activePlayersHome: activePlayers.home,
       activePlayersAway: activePlayers.away,
       redCardsHome: redCards.home,
@@ -1894,6 +2278,7 @@ async function startServer() {
 
   app.get('/api/public/teams', async (req, res) => {
     try {
+      await processExpiredLoanReturns();
       const seasonId = await resolveSeasonId(req.query.seasonId);
       const allTeams = await db
         .select()
@@ -1933,6 +2318,7 @@ async function startServer() {
 
   app.get('/api/public/teams/:id', async (req, res) => {
     try {
+      await processExpiredLoanReturns();
       const teamId = Number(req.params.id);
       if (!Number.isInteger(teamId) || teamId <= 0) {
         res.status(400).json({ error: 'Invalid team ID.' });
@@ -2132,6 +2518,7 @@ async function startServer() {
         fromTeamName: tr.fromTeamId ? teamMap.get(tr.fromTeamId)?.name ?? 'Previous Club' : 'Academy / Free Agent',
         toTeamName: teamMap.get(tr.toTeamId)?.name ?? 'Club',
         seasonName: tr.seasonId ? seasonMap.get(tr.seasonId)?.name ?? '' : '',
+        loanEndSeasonName: tr.loanEndSeasonId ? seasonMap.get(tr.loanEndSeasonId)?.name ?? '' : '',
       }));
 
       const playerEventsAll = await db
@@ -3490,6 +3877,7 @@ async function startServer() {
     requireRoles('SUPER_ADMIN', 'LEAGUE_ADMIN', 'TEAM_MANAGER'),
     async (req: AuthRequest, res) => {
       try {
+        await processExpiredLoanReturns();
         const user = req.dbUser!;
         const allTeams = await db.select().from(teams).orderBy(asc(teams.name));
         const teamMap = new Map(allTeams.map((t) => [t.id, t]));
@@ -3519,6 +3907,7 @@ async function startServer() {
             fromTeamName: tr.fromTeamId ? teamMap.get(tr.fromTeamId)?.name ?? 'Previous Club' : 'Academy / Free Agent',
             toTeamName: teamMap.get(tr.toTeamId)?.name ?? 'Club',
             seasonName: tr.seasonId ? seasonMap.get(tr.seasonId)?.name ?? '' : '',
+            loanEndSeasonName: tr.loanEndSeasonId ? seasonMap.get(tr.loanEndSeasonId)?.name ?? '' : '',
           });
           transfersByPlayer.set(tr.playerId, arr);
         }
@@ -3703,7 +4092,16 @@ async function startServer() {
       try {
         const user = req.dbUser!;
         const playerId = Number(req.params.id);
-        const { toTeamId, seasonId, transferDate, transferType, notes, newShirtNumber } = req.body ?? {};
+        const {
+          toTeamId,
+          seasonId,
+          transferDate,
+          transferType,
+          notes,
+          newShirtNumber,
+          loanEndDate,
+          loanEndSeasonId,
+        } = req.body ?? {};
         const nextTeamId = Number(toTeamId);
 
         if (!Number.isInteger(playerId) || playerId <= 0 || !Number.isInteger(nextTeamId) || nextTeamId <= 0) {
@@ -3729,15 +4127,80 @@ async function startServer() {
         }
 
         const resolvedSeasonId = await resolveSeasonId(seasonId);
+        const [transferSeason] = resolvedSeasonId
+          ? await db.select().from(seasons).where(eq(seasons.id, resolvedSeasonId)).limit(1)
+          : [];
         const cleanDate =
           typeof transferDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(transferDate)
             ? transferDate
-            : new Date().toISOString().slice(0, 10);
+            : getTodayEatDate();
         const cleanType = ['Permanent', 'Free', 'Loan'].includes(String(transferType))
           ? String(transferType)
           : 'Permanent';
 
+        let cleanLoanEndDate: string | null = null;
+        let cleanLoanEndSeasonId: number | null = null;
+        let loanEndSeasonName = '';
+
+        if (cleanType === 'Loan') {
+          if (typeof loanEndDate === 'string' && loanEndDate.trim()) {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(loanEndDate.trim())) {
+              res.status(400).json({ error: 'Loan end date must be a valid YYYY-MM-DD date.' });
+              return;
+            }
+            if (loanEndDate.trim() < cleanDate) {
+              res.status(400).json({ error: 'Loan end date cannot be earlier than the transfer date.' });
+              return;
+            }
+            cleanLoanEndDate = loanEndDate.trim();
+          }
+          if (loanEndSeasonId !== undefined && loanEndSeasonId !== null && loanEndSeasonId !== '') {
+            const parsedEndSeasonId = Number(loanEndSeasonId);
+            if (!Number.isInteger(parsedEndSeasonId) || parsedEndSeasonId <= 0) {
+              res.status(400).json({ error: 'Select a valid season for the loan spell end.' });
+              return;
+            }
+            const [endSeason] = await db
+              .select()
+              .from(seasons)
+              .where(eq(seasons.id, parsedEndSeasonId))
+              .limit(1);
+            if (!endSeason) {
+              res.status(404).json({ error: 'Selected loan end season was not found.' });
+              return;
+            }
+            if (endSeason.status === 'closed' || endSeason.status === 'archived') {
+              res.status(400).json({ error: 'Choose an active or upcoming season for the loan spell end.' });
+              return;
+            }
+            cleanLoanEndSeasonId = endSeason.id;
+            loanEndSeasonName = endSeason.name;
+          }
+        }
+
+        const nextShirtNumber =
+          newShirtNumber !== undefined && Number(newShirtNumber) > 0
+            ? Number(newShirtNumber)
+            : existing.shirtNumber;
+        const cleanNotes = typeof notes === 'string' ? notes.trim().slice(0, 300) : '';
+        const hasAutoReturn = cleanType === 'Loan' && Boolean(cleanLoanEndDate || cleanLoanEndSeasonId);
+
         const result = await db.transaction(async (tx) => {
+          const now = new Date();
+          // Close any prior active loan for this player so it won't auto-revert this new move
+          await tx
+            .update(playerTransfers)
+            .set({
+              loanReturnStatus: 'returned',
+              loanReturnedAt: now,
+            })
+            .where(
+              and(
+                eq(playerTransfers.playerId, playerId),
+                eq(playerTransfers.loanReturnStatus, 'active')
+              )
+            );
+
           const [transfer] = await tx
             .insert(playerTransfers)
             .values({
@@ -3747,7 +4210,11 @@ async function startServer() {
               seasonId: resolvedSeasonId,
               transferDate: cleanDate,
               transferType: cleanType,
-              notes: typeof notes === 'string' ? notes.trim().slice(0, 300) : '',
+              loanEndDate: cleanLoanEndDate,
+              loanEndSeasonId: cleanLoanEndSeasonId,
+              loanReturnStatus: hasAutoReturn ? 'active' : 'none',
+              originalShirtNumber: cleanType === 'Loan' ? existing.shirtNumber : null,
+              notes: cleanNotes,
               recordedByUserId: user.id,
             })
             .returning();
@@ -3756,15 +4223,56 @@ async function startServer() {
             .update(players)
             .set({
               teamId: nextTeamId,
-              shirtNumber:
-                newShirtNumber !== undefined && Number(newShirtNumber) > 0
-                  ? Number(newShirtNumber)
-                  : existing.shirtNumber,
+              shirtNumber: nextShirtNumber,
               isActive: true,
-              updatedAt: new Date(),
+              updatedAt: now,
             })
             .where(eq(players.id, playerId))
             .returning();
+
+          const newsPayload = buildTransferNewsPayload({
+            player: existing,
+            fromTeamName: fromTeam?.name ?? 'Previous Club',
+            toTeamName: destTeam.name,
+            transferType: cleanType,
+            transferDate: cleanDate,
+            seasonName: transferSeason?.name,
+            loanEndDate: cleanLoanEndDate,
+            loanEndSeasonName,
+            notes: cleanNotes,
+            newShirtNumber: nextShirtNumber,
+          });
+
+          const slug = `transfer-${transfer.id}-${slugify(existing.fullName).slice(0, 32)}`;
+          const [newsArticle] = await tx
+            .insert(newsAnnouncements)
+            .values({
+              title: newsPayload.title,
+              slug,
+              category: 'transfers',
+              summary: newsPayload.summary,
+              content: newsPayload.content,
+              imageUrl: newsPayload.imageUrl,
+              seasonId: resolvedSeasonId,
+              status: 'published',
+              isImportant: true,
+              authorId: user.id,
+              publishedAt: now,
+            })
+            .returning();
+
+          const notif = await dispatchNotification(tx, {
+            type: 'announcement',
+            title: newsPayload.title,
+            message: newsPayload.summary,
+            linkUrl: `/news?article=${newsArticle.id}`,
+            seasonId: resolvedSeasonId,
+            isImportant: true,
+          });
+
+          const loanSummary = hasAutoReturn
+            ? ` [auto-return: ${[cleanLoanEndDate ? `on ${cleanLoanEndDate}` : '', loanEndSeasonName ? `after ${loanEndSeasonName}` : ''].filter(Boolean).join(' or ')}]`
+            : '';
 
           await tx.insert(adminActivityLogs).values({
             userId: user.id,
@@ -3773,17 +4281,92 @@ async function startServer() {
             action: 'TRANSFER_PLAYER',
             entityType: 'player',
             entityId: String(playerId),
-            summary: `Transferred ${existing.fullName} from ${fromTeam?.name ?? existing.teamId} to ${destTeam.name} (${cleanType}, ${cleanDate}). Historical match statistics preserved.`,
+            summary: `Transferred ${existing.fullName} from ${fromTeam?.name ?? existing.teamId} to ${destTeam.name} (${cleanType}, ${cleanDate})${loanSummary}. Transfer news published.`,
           });
 
-          return { transfer, updatedPlayer };
+          return {
+            transfer: {
+              ...transfer,
+              fromTeamName: fromTeam?.name ?? 'Previous Club',
+              toTeamName: destTeam.name,
+              seasonName: transferSeason?.name ?? '',
+              loanEndSeasonName,
+            },
+            updatedPlayer,
+            newsArticle,
+            notif,
+          };
         });
 
         broadcastSyncEvent('sync', { scope: 'players', action: 'transferred', playerId });
-        res.json(result);
+        broadcastSyncEvent('sync', { scope: 'news', action: 'published', id: result.newsArticle.id });
+        if (result.notif) void sendWebPushBroadcast(result.notif);
+        res.json({
+          transfer: result.transfer,
+          updatedPlayer: result.updatedPlayer,
+          newsArticle: result.newsArticle,
+        });
       } catch (err) {
         console.error('Player transfer error:', err);
         res.status(500).json({ error: 'Failed to record player transfer.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/players/:id/return-loan',
+    requireAuth,
+    requireRoles('SUPER_ADMIN', 'LEAGUE_ADMIN'),
+    async (req: AuthRequest, res) => {
+      try {
+        const user = req.dbUser!;
+        const playerId = Number(req.params.id);
+        if (!Number.isInteger(playerId) || playerId <= 0) {
+          res.status(400).json({ error: 'Valid player ID is required.' });
+          return;
+        }
+        const [activeLoan] = await db
+          .select()
+          .from(playerTransfers)
+          .where(
+            and(
+              eq(playerTransfers.playerId, playerId),
+              eq(playerTransfers.transferType, 'Loan'),
+              eq(playerTransfers.loanReturnStatus, 'active')
+            )
+          )
+          .orderBy(desc(playerTransfers.id))
+          .limit(1);
+
+        if (!activeLoan) {
+          res.status(404).json({ error: 'No active loan spell found for this player.' });
+          return;
+        }
+
+        const outcome = await executeLoanReturn(activeLoan, {
+          returnReason: 'recall by parent club',
+          actorUserId: user.id,
+          actorEmail: user.email,
+          actorRole: user.roleName,
+        });
+
+        if (!outcome) {
+          res.status(400).json({ error: 'Unable to return player — player may have already moved clubs.' });
+          return;
+        }
+
+        broadcastSyncEvent('sync', { scope: 'players', action: 'loan_returned', playerId });
+        broadcastSyncEvent('sync', { scope: 'news', action: 'published', id: outcome.newsArticle.id });
+        if (outcome.notif) void sendWebPushBroadcast(outcome.notif);
+        res.json({
+          returned: true,
+          transfer: outcome.transfer,
+          updatedPlayer: outcome.updatedPlayer,
+          newsArticle: outcome.newsArticle,
+        });
+      } catch (err) {
+        console.error('Manual loan return error:', err);
+        res.status(500).json({ error: 'Failed to return player from loan.' });
       }
     }
   );
@@ -5075,6 +5658,11 @@ async function startServer() {
           livePeriod,
           addedTimeFirstHalf,
           addedTimeSecondHalf,
+          extraTimeEnabled,
+          addedTimeEtFirstHalf,
+          addedTimeEtSecondHalf,
+          penaltiesHomeScore,
+          penaltiesAwayScore,
           action, // 'draft' | 'live' | 'confirm'
         } = req.body ?? {};
 
@@ -5116,6 +5704,28 @@ async function startServer() {
           addedTimeSecondHalf !== undefined && addedTimeSecondHalf !== '' && addedTimeSecondHalf !== null
             ? Math.max(0, Math.min(30, Number(addedTimeSecondHalf) || 0))
             : fx.addedTimeSecondHalf ?? 0;
+        const nextExtraTimeEnabled =
+          typeof extraTimeEnabled === 'boolean' ? extraTimeEnabled : Boolean(fx.extraTimeEnabled);
+        const nextAddedEt1st =
+          addedTimeEtFirstHalf !== undefined && addedTimeEtFirstHalf !== '' && addedTimeEtFirstHalf !== null
+            ? Math.max(0, Math.min(15, Number(addedTimeEtFirstHalf) || 0))
+            : fx.addedTimeEtFirstHalf ?? 0;
+        const nextAddedEt2nd =
+          addedTimeEtSecondHalf !== undefined && addedTimeEtSecondHalf !== '' && addedTimeEtSecondHalf !== null
+            ? Math.max(0, Math.min(15, Number(addedTimeEtSecondHalf) || 0))
+            : fx.addedTimeEtSecondHalf ?? 0;
+        const nextPenHome =
+          penaltiesHomeScore !== undefined
+            ? penaltiesHomeScore === null || penaltiesHomeScore === ''
+              ? null
+              : Math.max(0, Math.min(50, Math.floor(Number(penaltiesHomeScore) || 0)))
+            : fx.penaltiesHomeScore ?? null;
+        const nextPenAway =
+          penaltiesAwayScore !== undefined
+            ? penaltiesAwayScore === null || penaltiesAwayScore === ''
+              ? null
+              : Math.max(0, Math.min(50, Math.floor(Number(penaltiesAwayScore) || 0)))
+            : fx.penaltiesAwayScore ?? null;
 
         const validEventTypes = [...MATCH_EVENT_TYPES] as string[];
         const yellowTracker = new Set<string>();
@@ -5259,7 +5869,8 @@ async function startServer() {
             .where(eq(matchResults.fixtureId, fId))
             .limit(1);
 
-          const shouldCheckLeader = (fx.stage || 'matchday') === 'matchday' && (isLiveUpdate || isConfirm);
+          // Table leader change news & push alerts fire ONLY when the match is finished.
+          const shouldCheckLeader = (fx.stage || 'matchday') === 'matchday' && isConfirm;
           const beforeStandingsState = shouldCheckLeader
             ? isConfirm && fx.status !== 'full_time'
               ? {
@@ -5482,6 +6093,11 @@ async function startServer() {
                 livePeriod: nextPeriod,
                 addedTimeFirstHalf: nextAdded1st,
                 addedTimeSecondHalf: nextAdded2nd,
+                extraTimeEnabled: nextExtraTimeEnabled,
+                addedTimeEtFirstHalf: nextAddedEt1st,
+                addedTimeEtSecondHalf: nextAddedEt2nd,
+                penaltiesHomeScore: nextPenHome,
+                penaltiesAwayScore: nextPenAway,
                 updatedAt: new Date(),
               })
               .where(eq(fixtures.id, fId));
@@ -5521,6 +6137,11 @@ async function startServer() {
                 livePeriod: 'Finished',
                 addedTimeFirstHalf: nextAdded1st,
                 addedTimeSecondHalf: nextAdded2nd,
+                extraTimeEnabled: nextExtraTimeEnabled,
+                addedTimeEtFirstHalf: nextAddedEt1st,
+                addedTimeEtSecondHalf: nextAddedEt2nd,
+                penaltiesHomeScore: nextPenHome,
+                penaltiesAwayScore: nextPenAway,
                 updatedAt: new Date(),
               })
               .where(eq(fixtures.id, fId));
@@ -5551,6 +6172,11 @@ async function startServer() {
               .set({
                 addedTimeFirstHalf: nextAdded1st,
                 addedTimeSecondHalf: nextAdded2nd,
+                extraTimeEnabled: nextExtraTimeEnabled,
+                addedTimeEtFirstHalf: nextAddedEt1st,
+                addedTimeEtSecondHalf: nextAddedEt2nd,
+                penaltiesHomeScore: nextPenHome,
+                penaltiesAwayScore: nextPenAway,
                 updatedAt: new Date(),
               })
               .where(eq(fixtures.id, fId));
@@ -5605,7 +6231,7 @@ async function startServer() {
             }
           }
 
-          if (beforeStandingsState && (isLiveUpdate || isConfirm)) {
+          if (beforeStandingsState && isConfirm) {
             const afterStandingsState = await getEffectiveSeasonStandingsWithLive(tx, fx.seasonId);
             const leaderRes = await checkAndNotifyTableLeaderChange(tx, {
               seasonId: fx.seasonId,
@@ -5617,7 +6243,7 @@ async function startServer() {
               hg,
               ag,
               userId: user.id,
-              isLiveMatch: isLiveUpdate,
+              isLiveMatch: false,
             });
             if (leaderRes) {
               newsPublished = true;
@@ -5816,6 +6442,11 @@ async function startServer() {
           'kickoff',
           'halftime',
           'second_half',
+          'extra_time_start',
+          'extra_time_ht',
+          'extra_time_second_half',
+          'start_penalties',
+          'set_penalties',
           'end_match',
           'pause',
           'resume',
@@ -5843,10 +6474,36 @@ async function startServer() {
           return;
         }
         if (
-          actionType === 'end_match' &&
+          actionType === 'extra_time_start' &&
           (fx.status !== 'live' || (fx.livePeriod !== '2nd Half' && fx.livePeriod !== 'Added Time'))
         ) {
-          res.status(400).json({ error: 'Cannot end 2nd Half / match before 2nd Half has kicked off.' });
+          res.status(400).json({ error: 'Extra time can only start at the end of the 2nd Half.' });
+          return;
+        }
+        if (actionType === 'extra_time_ht' && (fx.status !== 'live' || fx.livePeriod !== 'ET 1st Half')) {
+          res.status(400).json({ error: 'Cannot pause for ET Half Time unless ET 1st Half is in play.' });
+          return;
+        }
+        if (actionType === 'extra_time_second_half' && (fx.status !== 'live' || fx.livePeriod !== 'ET Half Time')) {
+          res.status(400).json({ error: 'Cannot start ET 2nd Half until ET Half Time.' });
+          return;
+        }
+        if (
+          actionType === 'start_penalties' &&
+          (fx.status !== 'live' ||
+            (fx.livePeriod !== 'ET 2nd Half' && fx.livePeriod !== '2nd Half' && fx.livePeriod !== 'Added Time'))
+        ) {
+          res.status(400).json({ error: 'Penalties can only start after regulation or extra time.' });
+          return;
+        }
+        if (
+          actionType === 'end_match' &&
+          (fx.status !== 'live' ||
+            !['2nd Half', 'Added Time', 'ET 1st Half', 'ET Half Time', 'ET 2nd Half', 'Penalties'].includes(
+              fx.livePeriod || ''
+            ))
+        ) {
+          res.status(400).json({ error: 'Cannot end match before 2nd Half has kicked off.' });
           return;
         }
         if (actionType === 'pause' && (fx.status !== 'live' || !fx.liveClockStartedAt)) {
@@ -5855,7 +6512,11 @@ async function startServer() {
         }
         if (
           actionType === 'resume' &&
-          (fx.status !== 'live' || Boolean(fx.liveClockStartedAt) || fx.livePeriod === 'Half Time')
+          (fx.status !== 'live' ||
+            Boolean(fx.liveClockStartedAt) ||
+            fx.livePeriod === 'Half Time' ||
+            fx.livePeriod === 'ET Half Time' ||
+            fx.livePeriod === 'Penalties')
         ) {
           res.status(400).json({ error: 'Clock cannot be resumed in the current match phase.' });
           return;
@@ -5934,13 +6595,13 @@ async function startServer() {
           let liveGoalNotifData: { title: string; message: string } | null = null;
           let appliedAdded1st = actionType === 'set_added_time' ? (fx.addedTimeFirstHalf ?? 0) : nextAdded1st;
           let appliedAdded2nd = actionType === 'set_added_time' ? (fx.addedTimeSecondHalf ?? 0) : nextAdded2nd;
+          let nextExtraTimeEnabled = Boolean(fx.extraTimeEnabled);
+          let nextPenHome: number | null = fx.penaltiesHomeScore ?? null;
+          let nextPenAway: number | null = fx.penaltiesAwayScore ?? null;
 
+          // Table leader change news & push alerts fire ONLY when the match is finished.
           const mayImpactTable =
-            (fx.stage || 'matchday') === 'matchday' &&
-            (actionType === 'end_match' ||
-              actionType === 'remove_event' ||
-              (actionType === 'quick_event' &&
-                ['goal', 'penalty_goal', 'own_goal'].includes(String(body.eventType || ''))));
+            (fx.stage || 'matchday') === 'matchday' && actionType === 'end_match';
           const beforeStandingsState = mayImpactTable
             ? actionType === 'end_match' && fx.status !== 'full_time'
               ? {
@@ -6028,7 +6689,120 @@ async function startServer() {
               ...existingComm,
             ];
             summary = `Started 2nd half (${halfDur + 1}').`;
+          } else if (actionType === 'extra_time_start') {
+            const etStart = fullDur + 1;
+            nextExtraTimeEnabled = true;
+            nextMinute = etStart;
+            nextBaseMinute = etStart;
+            nextPeriod = 'ET 1st Half';
+            nextClockStartedAt = new Date();
+            existingComm = [
+              {
+                id: `et1-${Date.now()}`,
+                minute: etStart,
+                displayMinute: `${etStart}'`,
+                type: 'kickoff',
+                text: `Extra time underway! ${homeTeam?.shortName ?? 'HOME'} ${currHome} - ${currAway} ${awayTeam?.shortName ?? 'AWAY'}.`,
+              },
+              ...existingComm,
+            ];
+            summary = `Started Extra Time 1st Half (${etStart}').`;
+          } else if (actionType === 'extra_time_ht') {
+            const etHalfDur = Math.max(5, Math.round(halfDur / 3));
+            const etEnd1 = fullDur + etHalfDur;
+            nextExtraTimeEnabled = true;
+            nextMinute = Math.max(etEnd1, currentMinute);
+            nextBaseMinute = nextMinute;
+            nextPeriod = 'ET Half Time';
+            nextClockStartedAt = null;
+            existingComm = [
+              {
+                id: `etht-${Date.now()}`,
+                minute: nextMinute,
+                displayMinute: `${etEnd1}'`,
+                type: 'halftime',
+                text: `Extra time half-time: ${homeTeam?.shortName ?? 'HOME'} ${currHome} - ${currAway} ${awayTeam?.shortName ?? 'AWAY'}.`,
+              },
+              ...existingComm,
+            ];
+            summary = `Extra time half-time paused at ${currHome}-${currAway}.`;
+          } else if (actionType === 'extra_time_second_half') {
+            const etHalfDur = Math.max(5, Math.round(halfDur / 3));
+            const etStart2 = fullDur + etHalfDur + 1;
+            nextExtraTimeEnabled = true;
+            nextMinute = etStart2;
+            nextBaseMinute = etStart2;
+            nextPeriod = 'ET 2nd Half';
+            nextClockStartedAt = new Date();
+            existingComm = [
+              {
+                id: `et2-${Date.now()}`,
+                minute: etStart2,
+                displayMinute: `${etStart2}'`,
+                type: 'kickoff',
+                text: `Extra time 2nd half underway! ${homeTeam?.shortName ?? 'HOME'} ${currHome} - ${currAway} ${awayTeam?.shortName ?? 'AWAY'}.`,
+              },
+              ...existingComm,
+            ];
+            summary = `Started Extra Time 2nd Half (${etStart2}').`;
+          } else if (actionType === 'start_penalties') {
+            nextExtraTimeEnabled = true;
+            nextPeriod = 'Penalties';
+            nextClockStartedAt = null;
+            if (nextPenHome === null) nextPenHome = 0;
+            if (nextPenAway === null) nextPenAway = 0;
+            existingComm = [
+              {
+                id: `pens-start-${Date.now()}`,
+                minute: Math.max(fullDur, currentMinute),
+                displayMinute: 'PEN',
+                type: 'info',
+                text: `Still level at ${currHome}-${currAway}! We are heading to a penalty shootout.`,
+              },
+              ...existingComm,
+            ];
+            summary = `Entered penalty shootout at ${currHome}-${currAway}.`;
+          } else if (actionType === 'set_penalties') {
+            const pHome = Math.max(0, Math.min(50, Math.floor(Number(body.penaltiesHomeScore) || 0)));
+            const pAway = Math.max(0, Math.min(50, Math.floor(Number(body.penaltiesAwayScore) || 0)));
+            nextPenHome = pHome;
+            nextPenAway = pAway;
+            nextExtraTimeEnabled = true;
+            if (fx.status === 'live') {
+              nextPeriod = 'Penalties';
+              nextClockStartedAt = null;
+            }
+            existingComm = [
+              {
+                id: `pens-upd-${Date.now()}`,
+                minute: Math.max(fullDur, currentMinute),
+                displayMinute: 'PEN',
+                type: 'info',
+                text: `Penalty shootout score: ${homeTeam?.shortName ?? 'HOME'} ${pHome} - ${pAway} ${awayTeam?.shortName ?? 'AWAY'}.`,
+              },
+              ...existingComm,
+            ].slice(0, 160);
+            summary = `Updated penalties score: ${homeTeam?.shortName ?? 'HOME'} ${pHome} - ${pAway} ${awayTeam?.shortName ?? 'AWAY'}.`;
           } else if (actionType === 'end_match') {
+            if (
+              body.penaltiesHomeScore !== undefined &&
+              body.penaltiesHomeScore !== null &&
+              body.penaltiesHomeScore !== ''
+            ) {
+              nextPenHome = Math.max(0, Math.min(50, Math.floor(Number(body.penaltiesHomeScore) || 0)));
+            }
+            if (
+              body.penaltiesAwayScore !== undefined &&
+              body.penaltiesAwayScore !== null &&
+              body.penaltiesAwayScore !== ''
+            ) {
+              nextPenAway = Math.max(0, Math.min(50, Math.floor(Number(body.penaltiesAwayScore) || 0)));
+            }
+            const etLabel = nextExtraTimeEnabled ? ' (AET)' : '';
+            const penLabel =
+              nextPenHome !== null && nextPenAway !== null
+                ? ` · Pens: ${nextPenHome}-${nextPenAway}`
+                : '';
             nextMinute = Math.max(fullDur, currentMinute);
             nextBaseMinute = nextMinute;
             nextPeriod = 'Finished';
@@ -6039,13 +6813,13 @@ async function startServer() {
               {
                 id: `ft-${Date.now()}`,
                 minute: nextMinute,
-                displayMinute: nextMinute > fullDur ? `${fullDur}+${nextMinute - fullDur}'` : `${fullDur}'`,
+                displayMinute: nextExtraTimeEnabled ? 'AET' : nextMinute > fullDur ? `${fullDur}+${nextMinute - fullDur}'` : `${fullDur}'`,
                 type: 'fulltime',
-                text: `Full-time whistle! ${homeTeam?.shortName ?? 'HOME'} ${currHome} - ${currAway} ${awayTeam?.shortName ?? 'AWAY'}.`,
+                text: `Full-time whistle${etLabel}! ${homeTeam?.shortName ?? 'HOME'} ${currHome} - ${currAway} ${awayTeam?.shortName ?? 'AWAY'}${penLabel}.`,
               },
               ...existingComm,
             ];
-            summary = `Ended 2nd half & confirmed Full Time: ${homeTeam?.name ?? 'Home'} ${currHome} - ${currAway} ${awayTeam?.name ?? 'Away'}. Standings recalculated.`;
+            summary = `Confirmed Full Time${etLabel}: ${homeTeam?.name ?? 'Home'} ${currHome} - ${currAway} ${awayTeam?.name ?? 'Away'}${penLabel}.`;
           } else if (actionType === 'pause') {
             nextMinute = currentMinute;
             nextBaseMinute = currentMinute;
@@ -6201,6 +6975,12 @@ async function startServer() {
               shirtNumber: matchedScorer?.shirtNumber ?? null,
               assistPlayerName: finalAssistDisplay,
               assistShirtNumber: matchedSquadAssist?.shirtNumber ?? null,
+              subReason:
+                targetEv.eventType === 'substitution'
+                  ? targetEv.subReason === 'injury'
+                    ? 'injury'
+                    : 'tactical'
+                  : undefined,
             });
 
             let goalIdx = existingComm.findIndex((c) => c.id === goalCommId);
@@ -6347,6 +7127,12 @@ async function startServer() {
               typeof body.assistPlayerName === 'string' ? body.assistPlayerName.trim().slice(0, 120) : '';
             let dismissalReason =
               typeof body.dismissalReason === 'string' ? body.dismissalReason.trim().slice(0, 60) : '';
+            const subReason =
+              evType === 'substitution'
+                ? body.subReason === 'injury'
+                  ? 'injury'
+                  : 'tactical'
+                : '';
             const commentText =
               typeof body.commentaryText === 'string' ? body.commentaryText.trim().slice(0, 400) : '';
 
@@ -6464,9 +7250,10 @@ async function startServer() {
                   minute: evMinute,
                   displayMinute: displayMinStr,
                   dismissalReason,
+                  subReason,
                   recordedByUserId: user.id,
                   recordedByEmail: user.email,
-                  notes: nextPeriod === '1st Half' ? '[1H]' : nextPeriod === '2nd Half' ? '[2H]' : '',
+                  notes: nextPeriod === '1st Half' ? '[1H]' : nextPeriod === '2nd Half' ? '[2H]' : nextPeriod === 'ET 1st Half' ? '[ET1]' : nextPeriod === 'ET 2nd Half' ? '[ET2]' : '',
                 })
                 .returning();
 
@@ -6533,6 +7320,7 @@ async function startServer() {
               assistPlayerName: assistJerseyDisplay,
               assistShirtNumber: assistShirtNum,
               dismissalReason,
+              subReason: evType === 'substitution' ? (subReason === 'injury' ? 'injury' : 'tactical') : undefined,
               activePlayersAfter: activeAfter,
             });
 
@@ -6599,6 +7387,7 @@ async function startServer() {
             actionType !== 'set_added_time' &&
             actionType !== 'remove_event' &&
             actionType !== 'edit_event' &&
+            actionType !== 'set_penalties' &&
             !isEndMatch;
 
           await tx
@@ -6613,6 +7402,9 @@ async function startServer() {
               livePeriod: nextPeriod,
               addedTimeFirstHalf: appliedAdded1st,
               addedTimeSecondHalf: appliedAdded2nd,
+              extraTimeEnabled: nextExtraTimeEnabled,
+              penaltiesHomeScore: nextPenHome,
+              penaltiesAwayScore: nextPenAway,
               updatedAt: new Date(),
             })
             .where(eq(fixtures.id, fId));
@@ -6705,7 +7497,7 @@ async function startServer() {
                   : null;
 
           let leaderNewsCreated = false;
-          if (beforeStandingsState) {
+          if (beforeStandingsState && isEndMatch) {
             const afterStandingsState = await getEffectiveSeasonStandingsWithLive(tx, fx.seasonId);
             const leaderRes = await checkAndNotifyTableLeaderChange(tx, {
               seasonId: fx.seasonId,
@@ -6717,7 +7509,7 @@ async function startServer() {
               hg: nextHomeGoals,
               ag: nextAwayGoals,
               userId: user.id,
-              isLiveMatch: !isEndMatch && fx.status !== 'full_time',
+              isLiveMatch: false,
             });
             if (leaderRes) {
               leaderNewsCreated = true;
@@ -6736,6 +7528,9 @@ async function startServer() {
             nextAwayGoals,
             addedTimeFirstHalf: appliedAdded1st,
             addedTimeSecondHalf: appliedAdded2nd,
+            extraTimeEnabled: nextExtraTimeEnabled,
+            penaltiesHomeScore: nextPenHome,
+            penaltiesAwayScore: nextPenAway,
             escalatedSecondYellow,
             isEndMatch,
           };
@@ -7171,6 +7966,9 @@ async function startServer() {
         });
 
         broadcastSyncEvent('sync', { scope: 'seasons', action: 'updated', seasonId });
+        if (updated.status === 'closed' || updated.status === 'archived') {
+          await processExpiredLoanReturns(true);
+        }
         res.json({ season: updated });
       } catch (err) {
         console.error('Update season error:', err);

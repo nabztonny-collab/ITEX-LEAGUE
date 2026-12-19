@@ -220,8 +220,16 @@ export function HomePage({
                   </span>
                 </div>
                 <div className="flex flex-col items-center shrink-0 gap-1">
-                  <div className="px-3 py-1 rounded-lg bg-[#16A34A] text-white font-mono-tabular text-base font-bold">
-                    {m.homeScore ?? 0} - {m.awayScore ?? 0}
+                  <div className="px-3 py-1 rounded-lg bg-[#16A34A] text-white font-mono-tabular text-base font-bold leading-tight text-center">
+                    <div>{m.homeScore ?? 0} - {m.awayScore ?? 0}</div>
+                    {m.penaltiesHomeScore !== null &&
+                      m.penaltiesHomeScore !== undefined &&
+                      m.penaltiesAwayScore !== null &&
+                      m.penaltiesAwayScore !== undefined && (
+                        <div className="text-[10px] font-bold text-[#FEF08A]">
+                          P {m.penaltiesHomeScore}-{m.penaltiesAwayScore}
+                        </div>
+                      )}
                   </div>
                   <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 font-mono-tabular">
                     {formatLiveClockBadge(m) || 'LIVE'}
@@ -332,7 +340,16 @@ export function HomePage({
                         <span className="font-mono-tabular text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
                           {match.homeScore ?? 0} - {match.awayScore ?? 0}
                         </span>
-                        <span className="text-[11px] font-semibold text-[#1D6FF2] dark:text-[#60A5FA]">FT</span>
+                        <span className="text-[11px] font-semibold text-[#1D6FF2] dark:text-[#60A5FA]">
+                          {match.penaltiesHomeScore !== null &&
+                          match.penaltiesHomeScore !== undefined &&
+                          match.penaltiesAwayScore !== null &&
+                          match.penaltiesAwayScore !== undefined
+                            ? `P ${match.penaltiesHomeScore}-${match.penaltiesAwayScore}`
+                            : match.extraTimeEnabled
+                              ? 'AET'
+                              : 'FT'}
+                        </span>
                       </div>
 
                       <div className="flex items-center justify-end gap-2.5 min-w-0 flex-1">

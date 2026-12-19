@@ -747,6 +747,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                 secondaryColor={match.homeTeam?.secondaryColor}
                 redCardsCount={match.redCardsHome}
                 size={64}
+                zoomable
               />
               <span className="font-display text-lg sm:text-2xl font-extrabold text-white group-hover:text-[#F5C518] transition-colors truncate max-w-full">
                 {match.homeTeam?.name}
@@ -768,6 +769,14 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                       )
                     </div>
                   )}
+                  {match.penaltiesHomeScore !== null &&
+                    match.penaltiesHomeScore !== undefined &&
+                    match.penaltiesAwayScore !== null &&
+                    match.penaltiesAwayScore !== undefined && (
+                      <div className="px-2.5 py-0.5 rounded-full bg-[#F5C518]/20 border border-[#F5C518]/60 font-mono-tabular text-xs font-extrabold text-[#F5C518]">
+                        Pens: {match.penaltiesHomeScore} - {match.penaltiesAwayScore}
+                      </div>
+                    )}
                 </>
               ) : (
                 <div className="font-mono-tabular text-2xl sm:text-3xl font-extrabold text-[#F5C518]">
@@ -787,7 +796,9 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                 {isLive
                   ? `${liveClockBadge}${match.livePeriod && match.livePeriod !== 'Half Time' ? ` · ${match.livePeriod}` : ''}`
                   : isCompleted
-                    ? 'Finished'
+                    ? match.extraTimeEnabled
+                      ? 'Finished · AET'
+                      : 'Finished'
                     : statusLabel(match.status)}
               </span>
             </div>
@@ -808,6 +819,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                 secondaryColor={match.awayTeam?.secondaryColor}
                 redCardsCount={match.redCardsAway}
                 size={64}
+                zoomable
               />
               <span className="font-display text-lg sm:text-2xl font-extrabold text-white group-hover:text-[#F5C518] transition-colors truncate max-w-full">
                 {match.awayTeam?.name}

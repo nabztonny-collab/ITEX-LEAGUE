@@ -203,6 +203,7 @@ export function AdminNewsTab({ news, seasons, activeSeasonId, onRefresh }: Admin
                 <option value="match_reports">Match Reports</option>
                 <option value="disciplinary_announcements">Disciplinary</option>
                 <option value="awards">Awards</option>
+                <option value="transfers">Transfers</option>
                 <option value="general_announcements">General</option>
               </select>
             </div>

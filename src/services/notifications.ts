@@ -172,20 +172,30 @@ export async function sendWebPushBroadcast(notification: {
       type: notification.type,
     });
 
+    const pushOptions = {
+      TTL: 86400,
+      urgency: 'high' as const,
+    };
+
     await Promise.all(
       subs.map(async (sub) => {
-        try {
-          await webpush.sendNotification(
-            {
-              endpoint: sub.endpoint,
-              keys: { p256dh: sub.p256dh, auth: sub.auth },
-            },
-            payload
-          );
-        } catch (err: unknown) {
-          const statusCode = (err as { statusCode?: number })?.statusCode;
-          if (statusCode === 404 || statusCode === 410) {
-            await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, sub.id));
+        const subscription = {
+          endpoint: sub.endpoint,
+          keys: { p256dh: sub.p256dh, auth: sub.auth },
+        };
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            await webpush.sendNotification(subscription, payload, pushOptions);
+            break;
+          } catch (err: unknown) {
+            const statusCode = (err as { statusCode?: number })?.statusCode;
+            if (statusCode === 404 || statusCode === 410) {
+              await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, sub.id));
+              break;
+            }
+            if (attempt === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 1200));
+            }
           }
         }
       })

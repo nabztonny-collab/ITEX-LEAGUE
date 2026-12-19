@@ -67,6 +67,8 @@ export function categoryLabel(category: string): string {
       return 'Disciplinary';
     case 'awards':
       return 'Awards';
+    case 'transfers':
+      return 'Transfers';
     default:
       return 'Announcement';
   }

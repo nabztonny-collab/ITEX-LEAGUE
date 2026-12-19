@@ -117,6 +117,11 @@ export interface FixtureItem {
   livePeriod?: string;
   addedTimeFirstHalf?: number;
   addedTimeSecondHalf?: number;
+  extraTimeEnabled?: boolean;
+  addedTimeEtFirstHalf?: number;
+  addedTimeEtSecondHalf?: number;
+  penaltiesHomeScore?: number | null;
+  penaltiesAwayScore?: number | null;
   activePlayersHome?: number;
   activePlayersAway?: number;
   redCardsHome?: number;
@@ -369,6 +374,12 @@ export interface PlayerTransferItem {
   seasonName?: string;
   transferDate: string;
   transferType: string;
+  loanEndDate?: string | null;
+  loanEndSeasonId?: number | null;
+  loanEndSeasonName?: string;
+  loanReturnStatus?: 'none' | 'active' | 'returned' | string;
+  loanReturnedAt?: string | null;
+  originalShirtNumber?: number | null;
   notes: string;
   createdAt: string;
 }

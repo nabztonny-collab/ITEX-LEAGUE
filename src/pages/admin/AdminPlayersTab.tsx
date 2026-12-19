@@ -7,6 +7,7 @@ import {
   Crop,
   Edit3,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   Upload,
@@ -26,7 +27,7 @@ import type {
   Season,
   TeamDetail,
 } from '../../types/league.ts';
-import { normalizePlayerPosition, PLAYER_POSITIONS } from '../../utils/matchHelpers.ts';
+import { comparePlayersByPosition, normalizePlayerPosition, PLAYER_POSITIONS } from '../../utils/matchHelpers.ts';
 
 export interface AdminPlayerRecord extends PlayerItem {
   transfers: PlayerTransferItem[];
@@ -78,6 +79,8 @@ export function AdminPlayersTab({
   const [transferSeasonId, setTransferSeasonId] = useState<string>(activeSeasonId ? String(activeSeasonId) : '');
   const [transferDate, setTransferDate] = useState(new Date().toISOString().slice(0, 10));
   const [transferType, setTransferType] = useState<'Permanent' | 'Free' | 'Loan'>('Permanent');
+  const [loanEndDate, setLoanEndDate] = useState('');
+  const [loanEndSeasonId, setLoanEndSeasonId] = useState('');
   const [newShirtNumber, setNewShirtNumber] = useState('');
   const [transferNotes, setTransferNotes] = useState('');
 
@@ -226,6 +229,9 @@ export function AdminPlayersTab({
     const dest = activeClubs.find((t) => t.id !== p.teamId)?.id ?? 0;
     setTransferPlayer(p);
     setToTeamId(dest);
+    setTransferType('Permanent');
+    setLoanEndDate('');
+    setLoanEndSeasonId('');
     setNewShirtNumber(p.shirtNumber ? String(p.shirtNumber) : '');
     setTransferNotes('');
   };
@@ -233,6 +239,10 @@ export function AdminPlayersTab({
   const handleTransferSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!transferPlayer || !toTeamId) return;
+    if (transferType === 'Loan' && loanEndDate && loanEndDate < transferDate) {
+      setFeedback({ type: 'err', text: 'Loan spell end date cannot be earlier than the transfer date.' });
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {
@@ -243,20 +253,48 @@ export function AdminPlayersTab({
           seasonId: transferSeasonId ? Number(transferSeasonId) : activeSeasonId,
           transferDate,
           transferType,
+          loanEndDate: transferType === 'Loan' && loanEndDate ? loanEndDate : undefined,
+          loanEndSeasonId:
+            transferType === 'Loan' && loanEndSeasonId ? Number(loanEndSeasonId) : undefined,
           newShirtNumber: newShirtNumber ? Number(newShirtNumber) : undefined,
           notes: transferNotes,
         }),
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Transfer failed.');
+      const loanNote =
+        transferType === 'Loan' && (loanEndDate || loanEndSeasonId)
+          ? ' Auto-return scheduled for end of loan spell.'
+          : '';
       setFeedback({
         type: 'ok',
-        text: `Transferred ${transferPlayer.fullName} successfully while preserving historical match statistics.`,
+        text: `Transferred ${transferPlayer.fullName} and published official transfer news with player photo & caption.${loanNote}`,
       });
       setTransferPlayer(null);
       onRefresh();
     } catch (err: unknown) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Transfer failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRecallLoan = async (player: AdminPlayerRecord) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/admin/players/${player.id}/return-loan`, {
+        method: 'POST',
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Failed to recall player from loan.');
+      setFeedback({
+        type: 'ok',
+        text: `${player.fullName} has returned to his parent club and Loan Return news was published.`,
+      });
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Failed to recall player.' });
     } finally {
       setBusy(false);
     }
@@ -277,7 +315,7 @@ export function AdminPlayersTab({
       }
     }
     return true;
-  });
+  }).sort(comparePlayersByPosition);
 
   return (
     <div className="space-y-6">
@@ -667,14 +705,49 @@ export function AdminPlayersTab({
 
                 {/* Historical Transfers */}
                 {p.transfers && p.transfers.length > 0 && (
-                  <div className="text-[11px] text-slate-300 space-y-1 pt-1">
+                  <div className="text-[11px] text-slate-300 space-y-1.5 pt-1">
                     <p className="font-semibold text-[#60A5FA]">Transfer History:</p>
-                    {p.transfers.map((tr) => (
-                      <p key={tr.id} className="text-slate-400">
-                        {tr.transferDate}: {tr.fromTeamName} →{' '}
-                        <span className="text-white font-semibold">{tr.toTeamName}</span> ({tr.transferType})
-                      </p>
-                    ))}
+                    {p.transfers.map((tr) => {
+                      const isActiveLoan =
+                        tr.transferType === 'Loan' && tr.loanReturnStatus === 'active';
+                      const spellEndsText = [
+                        tr.loanEndDate ? `on ${tr.loanEndDate}` : '',
+                        tr.loanEndSeasonName ? `after ${tr.loanEndSeasonName}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' or ');
+                      return (
+                        <div
+                          key={tr.id}
+                          className="flex flex-wrap items-center justify-between gap-2 text-slate-400"
+                        >
+                          <p>
+                            {tr.transferDate}: {tr.fromTeamName} →{' '}
+                            <span className="text-white font-semibold">{tr.toTeamName}</span> ({tr.transferType})
+                            {tr.transferType === 'Loan' && spellEndsText && (
+                              <span
+                                className={`ml-1.5 ${
+                                  isActiveLoan ? 'text-amber-300 font-semibold' : 'text-emerald-300'
+                                }`}
+                              >
+                                · {isActiveLoan ? `Active loan (returns ${spellEndsText})` : `Returned`}
+                              </span>
+                            )}
+                          </p>
+                          {isActiveLoan && canTransfer && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleRecallLoan(p)}
+                              className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-[10px] font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              Return Now
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -758,6 +831,47 @@ export function AdminPlayersTab({
                 </div>
               </div>
 
+              {transferType === 'Loan' && (
+                <div className="rounded-xl bg-[#071428]/80 border border-amber-500/40 p-3 space-y-2.5">
+                  <div>
+                    <p className="text-xs font-bold text-[#F5C518]">Loan Spell End (Auto-Return)</p>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      Set a return date, an end-of-season target, or both. The player will automatically transfer back to{' '}
+                      <strong className="text-white">{transferPlayer.teamName}</strong> when the period ends.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] text-slate-300 mb-1">Return Date</label>
+                      <input
+                        type="date"
+                        min={transferDate}
+                        value={loanEndDate}
+                        onChange={(e) => setLoanEndDate(e.target.value)}
+                        className="w-full min-h-[38px] px-2.5 rounded-lg bg-[#0E2242] border border-[#1E3A6B] text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-300 mb-1">End After Season</label>
+                      <select
+                        value={loanEndSeasonId}
+                        onChange={(e) => setLoanEndSeasonId(e.target.value)}
+                        className="w-full min-h-[38px] px-2.5 rounded-lg bg-[#0E2242] border border-[#1E3A6B] text-xs text-white"
+                      >
+                        <option value="">None (date only)</option>
+                        {seasons
+                          .filter((s) => s.status !== 'closed' && s.status !== 'archived')
+                          .map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name} ({s.status})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-slate-300 mb-1">Season</label>
@@ -795,6 +909,11 @@ export function AdminPlayersTab({
                   className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
                 />
               </div>
+
+              <p className="text-[11px] text-slate-300 bg-[#091833] border border-[#1B335C] rounded-lg px-3 py-2">
+                Publishing this move automatically posts official <strong className="text-[#F5C518]">Transfer News</strong> with{' '}
+                {transferPlayer.photoUrl ? "the player's photo and a generated caption." : 'a generated headline and caption.'}
+              </p>
 
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button

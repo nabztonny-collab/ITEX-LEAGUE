@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react';
 import { User } from 'lucide-react';
+import { ImageLightboxModal } from './ImageLightboxModal.tsx';
 
 interface PlayerAvatarProps {
   name: string;
@@ -6,6 +8,7 @@ interface PlayerAvatarProps {
   shirtNumber?: number | null;
   size?: number;
   className?: string;
+  zoomable?: boolean;
 }
 
 export function PlayerAvatar({
@@ -14,19 +17,50 @@ export function PlayerAvatar({
   shirtNumber,
   size = 32,
   className = '',
+  zoomable = false,
 }: PlayerAvatarProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
   const cleanUrl = (photoUrl || '').trim();
   const style = { width: size, height: size, minWidth: size, minHeight: size };
 
-  if (cleanUrl) {
+  useEffect(() => {
+    setImgFailed(false);
+  }, [cleanUrl]);
+
+  if (cleanUrl && !imgFailed) {
     return (
-      <img
-        src={cleanUrl}
-        alt={name}
-        referrerPolicy="no-referrer"
-        style={style}
-        className={`rounded-full object-cover border border-slate-300 dark:border-[#2B4E87] bg-slate-100 dark:bg-[#071428] shrink-0 ${className}`}
-      />
+      <>
+        <img
+          src={cleanUrl}
+          alt={name}
+          referrerPolicy="no-referrer"
+          loading="eager"
+          decoding="async"
+          onError={() => setImgFailed(true)}
+          onClick={
+            zoomable
+              ? (e) => {
+                  e.stopPropagation();
+                  setLightboxOpen(true);
+                }
+              : undefined
+          }
+          style={style}
+          className={`rounded-full object-cover border border-slate-300 dark:border-[#2B4E87] bg-slate-100 dark:bg-[#071428] shrink-0 ${
+            zoomable ? 'cursor-zoom-in' : ''
+          } ${className}`}
+        />
+        {zoomable && (
+          <ImageLightboxModal
+            open={lightboxOpen}
+            src={cleanUrl}
+            alt={name}
+            caption={shirtNumber ? `#${shirtNumber} ${name}` : name}
+            onClose={() => setLightboxOpen(false)}
+          />
+        )}
+      </>
     );
   }
 

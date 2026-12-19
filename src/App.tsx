@@ -23,8 +23,11 @@ import { DEFAULT_SITE_CONFIG_BUNDLE } from './services/siteDefaults.ts';
 import {
   isPhoneNotificationsActive,
   isPushPromptDismissed,
+  registerAppServiceWorker,
+  seedSwNotifBaseline,
   subscribePhoneNotifications,
   syncExistingPushSubscription,
+  warmSwMediaCache,
 } from './utils/pushNotifications.ts';
 import { safeFetchJson } from './utils/safeFetch.ts';
 import type {
@@ -72,6 +75,13 @@ export default function App() {
       return 0;
     }
   });
+  const [notifBaselineSeeded, setNotifBaselineSeeded] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('itex_notif_baseline_seeded') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [newsMeta, setNewsMeta] = useState<Array<{ id: number; publishedAt: string | null; createdAt: string }>>([]);
   const [lastSeenNewsId, setLastSeenNewsId] = useState<number>(() => {
     try {
@@ -79,6 +89,13 @@ export default function App() {
       return Number.isFinite(saved) ? saved : 0;
     } catch {
       return 0;
+    }
+  });
+  const [newsBaselineSeeded, setNewsBaselineSeeded] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('itex_news_baseline_seeded') === '1';
+    } catch {
+      return false;
     }
   });
   const [pushBannerVisible, setPushBannerVisible] = useState<boolean>(() => {
@@ -107,11 +124,14 @@ export default function App() {
       const next = Math.max(prev, maxId);
       try {
         window.localStorage.setItem('itex_last_seen_notif_id', String(next));
+        window.localStorage.setItem('itex_notif_baseline_seeded', '1');
       } catch {
         // ignore storage restrictions
       }
+      seedSwNotifBaseline(next);
       return next;
     });
+    setNotifBaselineSeeded(true);
   }, []);
 
   const persistSeenNewsId = useCallback((maxId: number) => {
@@ -119,11 +139,30 @@ export default function App() {
       const next = Math.max(prev, maxId);
       try {
         window.localStorage.setItem('itex_last_seen_news_id', String(next));
+        window.localStorage.setItem('itex_news_baseline_seeded', '1');
       } catch {
         // ignore storage restrictions
       }
       return next;
     });
+    setNewsBaselineSeeded(true);
+  }, []);
+
+  // Ensure every device has a persistent ID & install timestamp and register SW immediately for fast offline caching.
+  useEffect(() => {
+    try {
+      if (!window.localStorage.getItem('itex_device_id')) {
+        const deviceId =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        window.localStorage.setItem('itex_device_id', deviceId);
+        window.localStorage.setItem('itex_device_installed_at', new Date().toISOString());
+      }
+    } catch {
+      // ignore storage errors
+    }
+    void registerAppServiceWorker();
   }, []);
 
   const navigate = useCallback((nextPath: string) => {
@@ -224,35 +263,72 @@ export default function App() {
       } catch {
         // ignore bridge error
       }
+      // Fresh install: seed baseline to current latest notification so old alerts never flag as unread
+      const alreadySeeded = (() => {
+        try {
+          return window.localStorage.getItem('itex_notif_baseline_seeded') === '1';
+        } catch {
+          return false;
+        }
+      })();
+      if (!alreadySeeded) {
+        persistSeenNotifId(maxId);
+      } else {
+        seedSwNotifBaseline(maxId);
+      }
+    } else {
+      try {
+        if (window.localStorage.getItem('itex_notif_baseline_seeded') !== '1') {
+          window.localStorage.setItem('itex_notif_baseline_seeded', '1');
+          setNotifBaselineSeeded(true);
+          seedSwNotifBaseline(0);
+        }
+      } catch {
+        // ignore
+      }
     }
     setVapidPublicKey(data.vapidPublicKey || '');
     if (data.siteConfig) {
       setSiteConfig(data.siteConfig);
+      warmSwMediaCache([
+        data.siteConfig.branding?.logoUrl,
+        data.siteConfig.branding?.logoLightUrl,
+        data.siteConfig.branding?.logoDarkUrl,
+        data.siteConfig.branding?.appIconUrl,
+      ]);
     }
     if (typeof data.liveMatchCount === 'number') {
       setLiveMatchCount(data.liveMatchCount);
     }
     setSelectedSeasonId((prev) => prev ?? data.activeSeasonId ?? data.seasons?.[0]?.id ?? null);
     setBootError('');
-  }, []);
+  }, [persistSeenNotifId]);
 
   useEffect(() => {
     void fetchBootstrap();
     const controller = new AbortController();
     void safeFetchJson<{ news?: NewsItem[] }>('/api/public/news', { signal: controller.signal }).then((res) => {
       if (controller.signal.aborted || !res?.news) return;
-      setNewsMeta(
-        res.news.map((n) => ({
-          id: n.id,
-          publishedAt: n.publishedAt ?? null,
-          createdAt: n.createdAt,
-        }))
-      );
+      const mapped = res.news.map((n) => ({
+        id: n.id,
+        publishedAt: n.publishedAt ?? null,
+        createdAt: n.createdAt,
+      }));
+      setNewsMeta(mapped);
+      // Fresh install: seed news baseline to current max ID so past news never flags as unread
+      try {
+        if (window.localStorage.getItem('itex_news_baseline_seeded') !== '1') {
+          const maxNewsId = mapped.length > 0 ? Math.max(...mapped.map((n) => n.id)) : 0;
+          persistSeenNewsId(maxNewsId);
+        }
+      } catch {
+        // ignore
+      }
     });
     return () => {
       controller.abort();
     };
-  }, [fetchBootstrap, syncVersion]);
+  }, [fetchBootstrap, persistSeenNewsId, syncVersion]);
 
   // Automatically mark all published news as read when viewing the News page
   useEffect(() => {
@@ -387,6 +463,12 @@ export default function App() {
         if (res?.siteConfig) {
           setSiteConfig(res.siteConfig);
         }
+        // Warm offline cache for club badges and top scorer photos so they render instantaneously offline
+        warmSwMediaCache([
+          ...(res.topStandings || []).map((r) => r.badgeUrl),
+          ...(res.featuredTeams || []).map((t) => t.badgeUrl),
+          ...(res.topScorers || []).flatMap((p) => [p.badgeUrl, p.playerPhotoUrl]),
+        ]);
       })
       .finally(() => {
         if (!controller.signal.aborted) setHomeLoading(false);
@@ -407,17 +489,13 @@ export default function App() {
     );
   }
 
-  const unreadCount = notifOpen ? 0 : notifications.filter((n) => n.id > lastSeenNotifId).length;
+  const unreadCount =
+    notifOpen || !notifBaselineSeeded
+      ? 0
+      : notifications.filter((n) => n.id > lastSeenNotifId).length;
   const unreadNewsCount = (() => {
-    if (path === '/news' || newsMeta.length === 0) return 0;
-    if (lastSeenNewsId > 0) {
-      return newsMeta.filter((n) => n.id > lastSeenNewsId).length;
-    }
-    const cutoff = Date.now() - 48 * 60 * 60 * 1000;
-    return newsMeta.filter((n) => {
-      const ts = Date.parse(n.publishedAt || n.createdAt || '');
-      return Number.isFinite(ts) && ts >= cutoff;
-    }).length;
+    if (path === '/news' || newsMeta.length === 0 || !newsBaselineSeeded) return 0;
+    return newsMeta.filter((n) => n.id > lastSeenNewsId).length;
   })();
   const openNotifications = () => {
     setNotifOpen(true);
@@ -485,18 +563,18 @@ export default function App() {
     <ThemeProvider>
       {homeLoading && (
         <div className="fixed inset-0 z-[9999] bg-white flex flex-col items-center justify-center transition-opacity duration-500">
-          <div className="relative flex items-center justify-center">
-            <img
-              src="/assets/aistudio/EAL_ITEX_LOGO_438f4501.png"
-              alt="ITEX League"
-              className="w-24 h-24 object-contain animate-bounce drop-shadow-md select-none"
-              draggable={false}
-            />
-          </div>
-          <div className="mt-6 flex items-center gap-1.5">
-            <div className="w-2 h-2 rounded-full bg-[#1D6FF2] animate-bounce"></div>
-            <div className="w-2 h-2 rounded-full bg-[#1D6FF2] animate-bounce [animation-delay:0.2s]"></div>
-            <div className="w-2 h-2 rounded-full bg-[#1D6FF2] animate-bounce [animation-delay:0.4s]"></div>
+          <img
+            src="/assets/aistudio/EAL_ITEX_LOGO_438f4501.png"
+            alt="ITEX League"
+            loading="eager"
+            decoding="sync"
+            className="w-24 h-24 object-contain select-none"
+            draggable={false}
+          />
+          <div className="mt-5 flex items-center gap-1.5" aria-label="Loading">
+            <span className="w-2 h-2 rounded-full bg-[#1D6FF2] animate-bounce"></span>
+            <span className="w-2 h-2 rounded-full bg-[#1D6FF2] animate-bounce [animation-delay:0.2s]"></span>
+            <span className="w-2 h-2 rounded-full bg-[#1D6FF2] animate-bounce [animation-delay:0.4s]"></span>
           </div>
         </div>
       )}
@@ -516,9 +594,10 @@ export default function App() {
         siteConfig={siteConfig}
       >
         {bootError && (
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4">
-            <div className="p-3.5 rounded-xl bg-red-950/60 border border-red-700 text-red-200 text-sm">
-              {bootError}
+          <div className="flex justify-center px-4 pt-3">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-950/85 border border-red-700/80 text-red-100 text-xs font-semibold shadow-sm">
+              <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+              <span>{bootError}</span>
             </div>
           </div>
         )}
