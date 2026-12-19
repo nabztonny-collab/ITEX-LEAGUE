@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Archive, Image as ImageIcon, Plus, Power, RotateCcw, Trash2, Upload, UserPlus } from 'lucide-react';
+import { Archive, Check, Image as ImageIcon, Pencil, Plus, Power, RotateCcw, Trash2, Upload, UserPlus, X } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
 import { MediaPickerModal } from '../../components/MediaPickerModal.tsx';
@@ -39,6 +39,10 @@ export function AdminTeamsTab({
   const [secondaryColor, setSecondaryColor] = useState('#F5C518');
   const [managerName, setManagerName] = useState('');
   const [managerEmail, setManagerEmail] = useState('');
+  const [assistantManagers, setAssistantManagers] = useState<string[]>([]);
+  const [assistantDraft, setAssistantDraft] = useState('');
+  const [editingAssistantIdx, setEditingAssistantIdx] = useState<number | null>(null);
+  const [editingAssistantVal, setEditingAssistantVal] = useState('');
   const [homeVenueId, setHomeVenueId] = useState('');
   const [pickerTarget, setPickerTarget] = useState<'badge' | 'photo' | null>(null);
   const [showArchivedClubs, setShowArchivedClubs] = useState(false);
@@ -67,6 +71,10 @@ export function AdminTeamsTab({
     setSecondaryColor('#F5C518');
     setManagerName('');
     setManagerEmail('');
+    setAssistantManagers([]);
+    setAssistantDraft('');
+    setEditingAssistantIdx(null);
+    setEditingAssistantVal('');
     setHomeVenueId('');
   };
 
@@ -82,8 +90,48 @@ export function AdminTeamsTab({
     setSecondaryColor(t.secondaryColor);
     setManagerName(t.managerName);
     setManagerEmail(t.managerEmail);
+    setAssistantManagers(Array.isArray(t.assistantManagers) ? t.assistantManagers : []);
+    setAssistantDraft('');
+    setEditingAssistantIdx(null);
+    setEditingAssistantVal('');
     setHomeVenueId(t.homeVenueId ? String(t.homeVenueId) : '');
     setFeedback(null);
+  };
+
+  const addAssistantManager = () => {
+    const clean = assistantDraft.trim();
+    if (!clean) return;
+    if (managerName.trim() && clean.toLowerCase() === managerName.trim().toLowerCase()) {
+      setFeedback({ type: 'err', text: `${clean} is already set as Head Coach.` });
+      return;
+    }
+    if (assistantManagers.some((a) => a.toLowerCase() === clean.toLowerCase())) {
+      setAssistantDraft('');
+      return;
+    }
+    setAssistantManagers((prev) => [...prev, clean]);
+    setAssistantDraft('');
+  };
+
+  const saveEditedAssistant = (idx: number) => {
+    const clean = editingAssistantVal.trim();
+    if (!clean) return;
+    if (managerName.trim() && clean.toLowerCase() === managerName.trim().toLowerCase()) {
+      setFeedback({ type: 'err', text: `${clean} is already set as Head Coach.` });
+      return;
+    }
+    setAssistantManagers((prev) => {
+      const next = [...prev];
+      const dupIdx = next.findIndex((a, i) => i !== idx && a.toLowerCase() === clean.toLowerCase());
+      if (dupIdx !== -1) {
+        next.splice(idx, 1);
+      } else {
+        next[idx] = clean;
+      }
+      return next;
+    });
+    setEditingAssistantIdx(null);
+    setEditingAssistantVal('');
   };
 
   const handleBadgeUpload = (file: File | undefined) => {
@@ -110,6 +158,18 @@ export function AdminTeamsTab({
     setBusy(true);
     setFeedback(null);
     try {
+      const finalAssistants = [...assistantManagers];
+      if (editingAssistantIdx !== null && editingAssistantVal.trim()) {
+        finalAssistants[editingAssistantIdx] = editingAssistantVal.trim();
+      }
+      const pendingDraft = assistantDraft.trim();
+      if (
+        pendingDraft &&
+        pendingDraft.toLowerCase() !== managerName.trim().toLowerCase() &&
+        !finalAssistants.some((a) => a.toLowerCase() === pendingDraft.toLowerCase())
+      ) {
+        finalAssistants.push(pendingDraft);
+      }
       const payload = {
         name,
         shortName,
@@ -121,6 +181,7 @@ export function AdminTeamsTab({
         secondaryColor,
         managerName,
         managerEmail,
+        assistantManagers: finalAssistants,
         homeVenueId: homeVenueId ? Number(homeVenueId) : null,
         seasonId: activeSeasonId,
       };
@@ -339,11 +400,11 @@ export function AdminTeamsTab({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-slate-300 mb-1">Manager Name</label>
+                <label className="block text-xs text-slate-300 mb-1">Head Coach / Manager</label>
                 <input
                   value={managerName}
                   onChange={(e) => setManagerName(e.target.value)}
-                  placeholder="Head Coach"
+                  placeholder="Head Coach name"
                   className="w-full min-h-[42px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
                 />
               </div>
@@ -398,6 +459,125 @@ export function AdminTeamsTab({
                   className="w-full min-h-[42px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
                 />
               </div>
+            </div>
+
+            <div className="rounded-xl bg-[#071428]/70 border border-[#172D52] p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-200">
+                  Assistant Managers / Coaches
+                </label>
+                <span className="text-[11px] text-slate-400">
+                  {assistantManagers.length} added
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  value={assistantDraft}
+                  onChange={(e) => setAssistantDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addAssistantManager();
+                    }
+                  }}
+                  placeholder="Assistant coach name"
+                  className="flex-1 min-w-0 min-h-[38px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                />
+                <button
+                  type="button"
+                  onClick={addAssistantManager}
+                  className="min-h-[38px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D6FF2] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add
+                </button>
+              </div>
+              {assistantManagers.length === 0 ? (
+                <p className="text-[11px] text-slate-400">
+                  No assistants added yet. Head Coach appears by default on match lineups.
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {assistantManagers.map((assistant, idx) => (
+                    <li
+                      key={`${assistant}-${idx}`}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#0E2242] border border-[#1B335C]"
+                    >
+                      {editingAssistantIdx === idx ? (
+                        <>
+                          <input
+                            value={editingAssistantVal}
+                            onChange={(e) => setEditingAssistantVal(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                saveEditedAssistant(idx);
+                              } else if (e.key === 'Escape') {
+                                setEditingAssistantIdx(null);
+                                setEditingAssistantVal('');
+                              }
+                            }}
+                            aria-label="Edit assistant coach name"
+                            className="flex-1 min-w-0 min-h-[30px] px-2 rounded bg-[#071428] border border-[#F5C518] text-xs text-white"
+                          />
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => saveEditedAssistant(idx)}
+                              aria-label="Save assistant coach"
+                              className="p-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAssistantIdx(null);
+                                setEditingAssistantVal('');
+                              }}
+                              aria-label="Cancel edit assistant coach"
+                              className="p-1.5 rounded bg-[#15315E] hover:bg-[#1D407A] text-slate-200"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-xs text-slate-100 truncate">{assistant}</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAssistantIdx(idx);
+                                setEditingAssistantVal(assistant);
+                              }}
+                              aria-label={`Edit ${assistant}`}
+                              className="p-1.5 rounded bg-[#15315E] hover:bg-[#1D407A] text-slate-200"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAssistantManagers((prev) => prev.filter((_, i) => i !== idx));
+                                if (editingAssistantIdx === idx) {
+                                  setEditingAssistantIdx(null);
+                                  setEditingAssistantVal('');
+                                }
+                              }}
+                              aria-label={`Remove ${assistant}`}
+                              className="p-1.5 rounded bg-red-950/60 hover:bg-red-900 border border-red-800/60 text-red-200"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             <div>
@@ -618,8 +798,13 @@ export function AdminTeamsTab({
                         </span>
                       </div>
                       <p className="text-xs text-slate-400">
-                        Manager: {t.managerName || 'TBA'} · {t.players.filter((p) => p.isActive).length} Squad Players
+                        Head Coach: {t.managerName || 'TBA'} · {t.players.filter((p) => p.isActive).length} Squad Players
                       </p>
+                      {t.assistantManagers && t.assistantManagers.length > 0 && (
+                        <p className="text-[11px] text-slate-400/90 mt-0.5 truncate">
+                          Assistants: {t.assistantManagers.join(', ')}
+                        </p>
+                      )}
                     </div>
                   </div>
 

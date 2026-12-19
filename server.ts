@@ -119,6 +119,49 @@ function sanitizeImageInput(val: unknown): string {
   return sanitizeAssetUrl(val, false);
 }
 
+function parseAssistantManagers(raw: unknown): string[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      list = raw.split(',');
+    }
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().slice(0, 80);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+  return result;
+}
+
+function serializeAssistantManagers(raw: unknown, headCoachName?: string): string {
+  const headKey = (headCoachName || '').trim().toLowerCase();
+  const list = parseAssistantManagers(raw).filter(
+    (name) => !headKey || name.toLowerCase() !== headKey
+  );
+  return JSON.stringify(list);
+}
+
+function formatTeamRow<T extends { assistantManagers?: unknown }>(
+  team: T
+): Omit<T, 'assistantManagers'> & { assistantManagers: string[] } {
+  return {
+    ...team,
+    assistantManagers: parseAssistantManagers(team.assistantManagers),
+  };
+}
+
 function escapeXml(str: string): string {
   return str
     .replace(/&/g, '&amp;')
@@ -146,7 +189,8 @@ interface LeaderSnapStandingRow {
 function buildTopTwoLeadersSnapDataUrl(
   topTwo: LeaderSnapStandingRow[],
   reasonText: string,
-  seasonName: string
+  seasonName: string,
+  headingText = 'NEW TABLE LEADERS SNAPSHOT'
 ): string {
   const rowsSvg = topTwo
     .slice(0, 2)
@@ -155,16 +199,18 @@ function buildTopTwoLeadersSnapDataUrl(
       const bg = idx === 0 ? '#112B54' : '#0B1E3E';
       const border = idx === 0 ? '#F5C518' : '#1E3A6B';
       const accent = /^#[0-9A-Fa-f]{6}$/.test(row.primaryColor) ? row.primaryColor : '#1D6FF2';
+      const initials = (row.shortName || row.teamName || 'FC').slice(0, 3).toUpperCase();
       const gdText = `${row.goalDifference >= 0 ? '+' : ''}${row.goalDifference}`;
       const liveBadge = row.liveTag
-        ? `<rect x="330" y="${y + 15}" width="78" height="22" rx="6" fill="#065F46"/><text x="369" y="${y + 30}" text-anchor="middle" fill="#6EE7B7" font-family="sans-serif" font-size="11" font-weight="bold">LIVE ${escapeXml(row.liveTag.score)}</text>`
+        ? `<rect x="328" y="${y + 15}" width="80" height="22" rx="6" fill="#065F46"/><text x="368" y="${y + 30}" text-anchor="middle" fill="#6EE7B7" font-family="sans-serif" font-size="11" font-weight="bold">LIVE ${escapeXml(row.liveTag.score)}</text>`
         : '';
       return `
   <rect x="20" y="${y}" width="680" height="52" rx="10" fill="${bg}" stroke="${border}" stroke-width="1.5"/>
   <rect x="32" y="${y + 14}" width="26" height="24" rx="6" fill="${idx === 0 ? '#F5C518' : '#1D6FF2'}"/>
   <text x="45" y="${y + 31}" text-anchor="middle" fill="${idx === 0 ? '#071428' : '#FFFFFF'}" font-family="monospace" font-size="13" font-weight="bold">${row.position}</text>
-  <circle cx="78" cy="${y + 26}" r="10" fill="${accent}" stroke="#FFFFFF" stroke-opacity="0.4" stroke-width="1.5"/>
-  <text x="98" y="${y + 31}" fill="#FFFFFF" font-family="sans-serif" font-size="15" font-weight="bold">${escapeXml(row.teamName.slice(0, 24))}</text>
+  <circle cx="82" cy="${y + 26}" r="13" fill="${accent}" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="1.5"/>
+  <text x="82" y="${y + 30}" text-anchor="middle" fill="#FFFFFF" font-family="sans-serif" font-size="8" font-weight="bold">${escapeXml(initials)}</text>
+  <text x="104" y="${y + 31}" fill="#FFFFFF" font-family="sans-serif" font-size="15" font-weight="bold">${escapeXml(row.teamName.slice(0, 22))}</text>
   ${liveBadge}
   <text x="448" y="${y + 31}" text-anchor="middle" fill="#CBD5E1" font-family="monospace" font-size="13">${row.played}</text>
   <text x="492" y="${y + 31}" text-anchor="middle" fill="#CBD5E1" font-family="monospace" font-size="13">${row.won}</text>
@@ -175,11 +221,11 @@ function buildTopTwoLeadersSnapDataUrl(
     })
     .join('');
 
-  const trimmedReason = reasonText.length > 92 ? `${reasonText.slice(0, 89)}...` : reasonText;
+  const trimmedReason = reasonText.length > 96 ? `${reasonText.slice(0, 93)}...` : reasonText;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 246" width="720" height="246">
   <rect width="720" height="246" rx="16" fill="#071428"/>
   <rect x="0" y="0" width="720" height="44" rx="16" fill="#0D2B6B"/>
-  <text x="22" y="27" fill="#F5C518" font-family="sans-serif" font-size="14" font-weight="bold">NEW TABLE LEADERS SNAPSHOT · ${escapeXml(seasonName.toUpperCase())}</text>
+  <text x="22" y="27" fill="#F5C518" font-family="sans-serif" font-size="14" font-weight="bold">${escapeXml(headingText)} · ${escapeXml(seasonName.toUpperCase())}</text>
   <text x="448" y="61" text-anchor="middle" fill="#94A3B8" font-family="sans-serif" font-size="11" font-weight="bold">P</text>
   <text x="492" y="61" text-anchor="middle" fill="#94A3B8" font-family="sans-serif" font-size="11" font-weight="bold">W</text>
   <text x="536" y="61" text-anchor="middle" fill="#94A3B8" font-family="sans-serif" font-size="11" font-weight="bold">D</text>
@@ -213,54 +259,126 @@ async function checkAndNotifyTableLeaderChange(
   const { seasonId, fx, beforeStandings, afterStandings, homeTeamName, awayTeamName, hg, ag, userId, isLiveMatch } =
     params;
   if ((fx.stage || 'matchday') !== 'matchday') return null;
+  if (beforeStandings.length === 0 || afterStandings.length === 0) return null;
+
   const beforeLeader = beforeStandings[0];
   const afterLeader = afterStandings[0];
-  if (!beforeLeader || !afterLeader || afterLeader.teamId === beforeLeader.teamId) return null;
+  const leaderChanged = beforeLeader.teamId !== afterLeader.teamId;
+
+  // Detect any standing position movements across the table
+  const beforePosMap = new Map(beforeStandings.map((r) => [r.teamId, r.position]));
+  const movers: Array<{ teamName: string; from: number; to: number; points: number; gd: number }> = [];
+  for (const row of afterStandings) {
+    const prevPos = beforePosMap.get(row.teamId);
+    if (prevPos !== undefined && prevPos !== row.position) {
+      movers.push({
+        teamName: row.teamName,
+        from: prevPos,
+        to: row.position,
+        points: row.points,
+        gd: row.goalDifference,
+      });
+    }
+  }
+
+  // While a match is still live, only fire news on a #1 leader change (avoid mid-game spam).
+  // After a match finishes (full time / confirmed), fire news on ANY table position change!
+  if (isLiveMatch) {
+    if (!leaderChanged) return null;
+  } else {
+    if (!leaderChanged && movers.length === 0) return null;
+    // Prevent duplicate post-match table-change articles for the exact same fixture & score
+    const ftSlugPrefix = `table-chg-ft-${fx.id}-${hg}-${ag}`;
+    const existingFt = await tx
+      .select({ id: newsAnnouncements.id })
+      .from(newsAnnouncements)
+      .where(eq(newsAnnouncements.slug, ftSlugPrefix))
+      .limit(1);
+    if (existingFt.length > 0) return null;
+  }
 
   const [seasonRow] = await tx.select({ name: seasons.name }).from(seasons).where(eq(seasons.id, seasonId)).limit(1);
   const seasonName = seasonRow?.name || 'ITEX League';
 
+  const formatOrd = (n: number) => {
+    const s = ['th', 'st', 'nd', 'rd'];
+    const v = n % 100;
+    return `${n}${s[(v - 20) % 10] || s[v] || s[0]}`;
+  };
+
+  let headline = '';
   let reasonText = '';
-  if (afterLeader.teamId === fx.homeTeamId) {
-    if (hg > ag) {
-      reasonText = `${afterLeader.teamName} are now on top of the table after ${isLiveMatch ? 'taking a' : 'winning against'} ${isLiveMatch ? `lead over ${awayTeamName} by` : `${awayTeamName} by`} ${hg}-${ag}. Check out to see the new table look.`;
-    } else if (hg === ag) {
-      reasonText = `${afterLeader.teamName} are now on top of the table after a ${hg}-${ag} draw against ${awayTeamName}. Check out to see the new table look.`;
+  let headingSvg = 'TOP 2 TABLE LEADERS';
+
+  if (leaderChanged) {
+    headingSvg = 'NEW TABLE LEADERS SNAPSHOT';
+    headline = `Table Leader Change: ${afterLeader.teamName} Go Top!`;
+    if (afterLeader.teamId === fx.homeTeamId) {
+      if (hg > ag) {
+        reasonText = `${afterLeader.teamName} are now on top of the table after ${isLiveMatch ? 'taking a lead over' : 'beating'} ${awayTeamName} ${hg}-${ag}.`;
+      } else if (hg === ag) {
+        reasonText = `${afterLeader.teamName} are now on top of the table after a ${hg}-${ag} draw against ${awayTeamName}.`;
+      } else {
+        reasonText = `${afterLeader.teamName} are now on top of the table following ${homeTeamName} ${hg}-${ag} ${awayTeamName}.`;
+      }
+    } else if (afterLeader.teamId === fx.awayTeamId) {
+      if (ag > hg) {
+        reasonText = `${afterLeader.teamName} are now on top of the table after ${isLiveMatch ? 'leading' : 'beating'} ${homeTeamName} ${ag}-${hg}.`;
+      } else if (ag === hg) {
+        reasonText = `${afterLeader.teamName} are now on top of the table after a ${ag}-${hg} draw against ${homeTeamName}.`;
+      } else {
+        reasonText = `${afterLeader.teamName} are now on top of the table following ${homeTeamName} ${hg}-${ag} ${awayTeamName}.`;
+      }
+    } else if (beforeLeader.teamId === fx.homeTeamId || beforeLeader.teamId === fx.awayTeamId) {
+      const beforeWasHome = beforeLeader.teamId === fx.homeTeamId;
+      const oppName = beforeWasHome ? awayTeamName : homeTeamName;
+      const beforeLost = beforeWasHome ? hg < ag : ag < hg;
+      const scoreStr = beforeWasHome ? `${hg}-${ag}` : `${ag}-${hg}`;
+      reasonText = `${afterLeader.teamName} are now on top of the table after ${beforeLeader.teamName} ${beforeLost ? 'lost' : 'dropped points'} against ${oppName} (${scoreStr}).`;
     } else {
-      reasonText = `${afterLeader.teamName} are now on top of the table following ${homeTeamName} ${hg}-${ag} ${awayTeamName}. Check out to see the new table look.`;
+      reasonText = `${afterLeader.teamName} are now on top of the table after ${homeTeamName} ${hg}-${ag} ${awayTeamName}.`;
     }
-  } else if (afterLeader.teamId === fx.awayTeamId) {
-    if (ag > hg) {
-      reasonText = `${afterLeader.teamName} are now on top of the table after ${isLiveMatch ? 'leading against' : 'winning against'} ${homeTeamName} by ${ag}-${hg}. Check out to see the new table look.`;
-    } else if (ag === hg) {
-      reasonText = `${afterLeader.teamName} are now on top of the table after a ${ag}-${hg} draw against ${homeTeamName}. Check out to see the new table look.`;
-    } else {
-      reasonText = `${afterLeader.teamName} are now on top of the table following ${homeTeamName} ${hg}-${ag} ${awayTeamName}. Check out to see the new table look.`;
-    }
-  } else if (beforeLeader.teamId === fx.homeTeamId || beforeLeader.teamId === fx.awayTeamId) {
-    const beforeWasHome = beforeLeader.teamId === fx.homeTeamId;
-    const oppName = beforeWasHome ? awayTeamName : homeTeamName;
-    const beforeLost = beforeWasHome ? hg < ag : ag < hg;
-    const scoreStr = beforeWasHome ? `${hg}-${ag}` : `${ag}-${hg}`;
-    reasonText = `${afterLeader.teamName} are now on top of the table after ${beforeLeader.teamName} ${beforeLost ? 'lost' : 'dropped points'} against ${oppName} by ${scoreStr}. Check out to see the new table look.`;
   } else {
-    reasonText = `${afterLeader.teamName} are now on top of the table after ${homeTeamName} ${hg}-${ag} ${awayTeamName}. Check out to see the new table look.`;
+    headingSvg = 'TOP 2 TABLE LEADERS SNAPSHOT';
+    const biggestRiser = [...movers].sort((a, b) => a.to - b.to)[0];
+    headline = biggestRiser
+      ? `Table Update: ${biggestRiser.teamName} Move to ${formatOrd(biggestRiser.to)}`
+      : `Table Changes After ${homeTeamName} ${hg}-${ag} ${awayTeamName}`;
+    reasonText = `League standings shifted after ${homeTeamName} ${hg}-${ag} ${awayTeamName}. Check out the updated Top 2 leaders below.`;
   }
 
   const topTwo = afterStandings.slice(0, 2);
-  const snapUrl = buildTopTwoLeadersSnapDataUrl(topTwo, reasonText, seasonName);
+  const snapUrl = buildTopTwoLeadersSnapDataUrl(topTwo, reasonText, seasonName, headingSvg);
   const second = topTwo[1];
-  const contentText = `${reasonText}\n\nCurrent Top 2 Table Leaders (${seasonName}):\n1. ${afterLeader.teamName} — ${afterLeader.points} pts (GD ${afterLeader.goalDifference >= 0 ? '+' : ''}${afterLeader.goalDifference})${
-    second
-      ? `\n2. ${second.teamName} — ${second.points} pts (GD ${second.goalDifference >= 0 ? '+' : ''}${second.goalDifference})`
-      : ''
-  }`;
+
+  const movementLines = movers
+    .sort((a, b) => a.to - b.to)
+    .map((m) => {
+      const dir = m.to < m.from ? '▲' : '▼';
+      return `${dir} ${m.teamName}: ${formatOrd(m.from)} → ${formatOrd(m.to)} (${m.points} pts, GD ${m.gd >= 0 ? '+' : ''}${m.gd})`;
+    });
+
+  const contentParts = [
+    reasonText,
+    ...(movementLines.length > 0 ? ['', 'Standings Movements:', ...movementLines] : []),
+    '',
+    `Top 2 Table Leaders Snapshot (${seasonName}):`,
+    `1. ${afterLeader.teamName} — ${afterLeader.points} pts (P ${afterLeader.played}, GD ${afterLeader.goalDifference >= 0 ? '+' : ''}${afterLeader.goalDifference})`,
+    ...(second
+      ? [`2. ${second.teamName} — ${second.points} pts (P ${second.played}, GD ${second.goalDifference >= 0 ? '+' : ''}${second.goalDifference})`]
+      : []),
+  ];
+  const contentText = contentParts.join('\n');
+
+  const articleSlug = isLiveMatch
+    ? `leader-chg-${seasonId}-${afterLeader.teamId}-${Date.now()}`
+    : `table-chg-ft-${fx.id}-${hg}-${ag}`;
 
   const [createdArticle] = await tx
     .insert(newsAnnouncements)
     .values({
-      title: `Table Leader Change: ${afterLeader.teamName} Go Top!`,
-      slug: `leader-chg-${seasonId}-${afterLeader.teamId}-${Date.now()}`,
+      title: headline,
+      slug: articleSlug,
       category: 'tournament_news',
       summary: reasonText,
       content: contentText,
@@ -273,9 +391,10 @@ async function checkAndNotifyTableLeaderChange(
     })
     .returning();
 
+  const notifTitle = leaderChanged ? `New Table Leader: ${afterLeader.teamName}` : headline;
   const notif = await dispatchNotification(tx, {
     type: 'table_leader',
-    title: `New Table Leader: ${afterLeader.teamName}`,
+    title: notifTitle,
     message: reasonText,
     linkUrl: `/news?article=${createdArticle.id}`,
     seasonId,
@@ -370,14 +489,28 @@ async function promoteScheduledNews() {
     .where(and(eq(newsAnnouncements.status, 'scheduled'), lte(newsAnnouncements.scheduledFor, now)));
 
   for (const item of due) {
-    await db
+    const [promoted] = await db
       .update(newsAnnouncements)
       .set({
         status: 'published',
         publishedAt: item.scheduledFor ?? now,
         updatedAt: now,
       })
-      .where(eq(newsAnnouncements.id, item.id));
+      .where(and(eq(newsAnnouncements.id, item.id), eq(newsAnnouncements.status, 'scheduled')))
+      .returning();
+
+    if (promoted) {
+      const notif = await dispatchNotification(db, {
+        type: 'announcement',
+        title: promoted.title,
+        message: promoted.summary || promoted.content.slice(0, 140),
+        linkUrl: `/news?article=${promoted.id}`,
+        seasonId: promoted.seasonId,
+        isImportant: promoted.isImportant,
+      });
+      broadcastSyncEvent('sync', { scope: 'news', action: 'published', id: promoted.id });
+      if (notif) void sendWebPushBroadcast(notif);
+    }
   }
 }
 
@@ -735,6 +868,8 @@ async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) 
             badgeUrl: home.badgeUrl,
             primaryColor: home.primaryColor,
             secondaryColor: home.secondaryColor,
+            managerName: home.managerName || '',
+            assistantManagers: parseAssistantManagers(home.assistantManagers),
             form: homeStanding?.form ?? '',
             standing: homeStanding,
           }
@@ -747,6 +882,8 @@ async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) 
             badgeUrl: away.badgeUrl,
             primaryColor: away.primaryColor,
             secondaryColor: away.secondaryColor,
+            managerName: away.managerName || '',
+            assistantManagers: parseAssistantManagers(away.assistantManagers),
             form: awayStanding?.form ?? '',
             standing: awayStanding,
           }
@@ -1589,6 +1726,18 @@ async function startServer() {
         ((parsedLineups.homeStarting?.length ?? 0) > 0 || (parsedLineups.awayStarting?.length ?? 0) > 0)
           ? {
               ...parsedLineups,
+              homeManager:
+                (typeof parsedLineups.homeManager === 'string'
+                  ? parsedLineups.homeManager.trim()
+                  : '') ||
+                enriched.homeTeam?.managerName ||
+                '',
+              awayManager:
+                (typeof parsedLineups.awayManager === 'string'
+                  ? parsedLineups.awayManager.trim()
+                  : '') ||
+                enriched.awayTeam?.managerName ||
+                '',
               homeStarting: enrichLineupList(parsedLineups.homeStarting, fx.homeTeamId ?? 0),
               homeSubs: enrichLineupList(parsedLineups.homeSubs, fx.homeTeamId ?? 0),
               awayStarting: enrichLineupList(parsedLineups.awayStarting, fx.awayTeamId ?? 0),
@@ -1770,7 +1919,7 @@ async function startServer() {
 
       res.json({
         teams: allTeams.map((t) => ({
-          ...t,
+          ...formatTeamRow(t),
           homeVenueName: t.homeVenueId ? venueMap.get(t.homeVenueId) ?? '' : '',
           squadCount: rosterMap.get(t.id) ?? 0,
           standing: standingsMap.get(t.id) ?? null,
@@ -1938,7 +2087,7 @@ async function startServer() {
         .orderBy(desc(seasons.startDate));
 
       res.json({
-        team: { ...team, homeVenue },
+        team: { ...formatTeamRow(team), homeVenue },
         squad,
         currentStanding,
         recentResults,
@@ -2964,7 +3113,7 @@ async function startServer() {
           activeSeason: activeSeason ?? null,
           seasons: allSeasons,
           venues: allVenues,
-          teams: allTeams,
+          teams: allTeams.map(formatTeamRow),
           stats: {
             registeredTeams: regCount,
             totalActiveTeams: allTeams.filter((t) => t.isActive).length,
@@ -3004,7 +3153,7 @@ async function startServer() {
 
         res.json({
           teams: visibleTeams.map((t) => ({
-            ...t,
+            ...formatTeamRow(t),
             hasHistoricalMatches: allFixtures.some(
               (f) => f.homeTeamId === t.id || f.awayTeamId === t.id
             ),
@@ -3035,6 +3184,7 @@ async function startServer() {
           secondaryColor,
           managerName,
           managerEmail,
+          assistantManagers,
           homeVenueId,
           seasonId,
         } = req.body ?? {};
@@ -3072,6 +3222,10 @@ async function startServer() {
               secondaryColor: typeof secondaryColor === 'string' && secondaryColor ? secondaryColor : '#F5C518',
               managerName: typeof managerName === 'string' ? managerName.trim() : '',
               managerEmail: typeof managerEmail === 'string' ? managerEmail.trim() : '',
+              assistantManagers: serializeAssistantManagers(
+                assistantManagers,
+                typeof managerName === 'string' ? managerName.trim() : ''
+              ),
               homeVenueId: Number(homeVenueId) > 0 ? Number(homeVenueId) : null,
               isActive: true,
               isArchived: false,
@@ -3102,7 +3256,7 @@ async function startServer() {
         });
 
         broadcastSyncEvent('sync', { scope: 'teams', action: 'created', teamId: created.id });
-        res.status(201).json({ team: created });
+        res.status(201).json({ team: formatTeamRow(created) });
       } catch (err: unknown) {
         console.error('Create team error:', err);
         const message = err instanceof Error ? err.message : 'Failed to register team.';
@@ -3172,6 +3326,20 @@ async function startServer() {
                   : existing.secondaryColor,
               managerName: typeof body.managerName === 'string' ? body.managerName.trim() : existing.managerName,
               managerEmail: typeof body.managerEmail === 'string' ? body.managerEmail.trim() : existing.managerEmail,
+              assistantManagers:
+                body.assistantManagers !== undefined
+                  ? serializeAssistantManagers(
+                      body.assistantManagers,
+                      typeof body.managerName === 'string'
+                        ? body.managerName.trim()
+                        : existing.managerName
+                    )
+                  : serializeAssistantManagers(
+                      existing.assistantManagers,
+                      typeof body.managerName === 'string'
+                        ? body.managerName.trim()
+                        : existing.managerName
+                    ),
               homeVenueId:
                 body.homeVenueId !== undefined
                   ? Number(body.homeVenueId) > 0
@@ -3199,7 +3367,7 @@ async function startServer() {
         });
 
         broadcastSyncEvent('sync', { scope: 'teams', action: 'updated', teamId });
-        res.json({ team: updated });
+        res.json({ team: formatTeamRow(updated) });
       } catch (err: unknown) {
         console.error('Update team error:', err);
         const message = err instanceof Error ? err.message : 'Failed to update team.';
@@ -5093,7 +5261,36 @@ async function startServer() {
 
           const shouldCheckLeader = (fx.stage || 'matchday') === 'matchday' && (isLiveUpdate || isConfirm);
           const beforeStandingsState = shouldCheckLeader
-            ? await getEffectiveSeasonStandingsWithLive(tx, fx.seasonId)
+            ? isConfirm && fx.status !== 'full_time'
+              ? {
+                  standings: await tx
+                    .select({
+                      position: seasonStandings.position,
+                      teamId: seasonStandings.teamId,
+                      played: seasonStandings.played,
+                      won: seasonStandings.won,
+                      drawn: seasonStandings.drawn,
+                      lost: seasonStandings.lost,
+                      goalsFor: seasonStandings.goalsFor,
+                      goalsAgainst: seasonStandings.goalsAgainst,
+                      goalDifference: seasonStandings.goalDifference,
+                      points: seasonStandings.points,
+                      cleanSheets: seasonStandings.cleanSheets,
+                      winStreak: seasonStandings.winStreak,
+                      bestWinStreak: seasonStandings.bestWinStreak,
+                      form: seasonStandings.form,
+                      teamName: teams.name,
+                      shortName: teams.shortName,
+                      badgeUrl: teams.badgeUrl,
+                      primaryColor: teams.primaryColor,
+                      secondaryColor: teams.secondaryColor,
+                    })
+                    .from(seasonStandings)
+                    .innerJoin(teams, eq(seasonStandings.teamId, teams.id))
+                    .where(eq(seasonStandings.seasonId, fx.seasonId))
+                    .orderBy(asc(seasonStandings.position)),
+                }
+              : await getEffectiveSeasonStandingsWithLive(tx, fx.seasonId)
             : null;
 
           const wasAlreadyConfirmed = existingRes?.status === 'confirmed';
@@ -5745,7 +5942,36 @@ async function startServer() {
               (actionType === 'quick_event' &&
                 ['goal', 'penalty_goal', 'own_goal'].includes(String(body.eventType || ''))));
           const beforeStandingsState = mayImpactTable
-            ? await getEffectiveSeasonStandingsWithLive(tx, fx.seasonId)
+            ? actionType === 'end_match' && fx.status !== 'full_time'
+              ? {
+                  standings: await tx
+                    .select({
+                      position: seasonStandings.position,
+                      teamId: seasonStandings.teamId,
+                      played: seasonStandings.played,
+                      won: seasonStandings.won,
+                      drawn: seasonStandings.drawn,
+                      lost: seasonStandings.lost,
+                      goalsFor: seasonStandings.goalsFor,
+                      goalsAgainst: seasonStandings.goalsAgainst,
+                      goalDifference: seasonStandings.goalDifference,
+                      points: seasonStandings.points,
+                      cleanSheets: seasonStandings.cleanSheets,
+                      winStreak: seasonStandings.winStreak,
+                      bestWinStreak: seasonStandings.bestWinStreak,
+                      form: seasonStandings.form,
+                      teamName: teams.name,
+                      shortName: teams.shortName,
+                      badgeUrl: teams.badgeUrl,
+                      primaryColor: teams.primaryColor,
+                      secondaryColor: teams.secondaryColor,
+                    })
+                    .from(seasonStandings)
+                    .innerJoin(teams, eq(seasonStandings.teamId, teams.id))
+                    .where(eq(seasonStandings.seasonId, fx.seasonId))
+                    .orderBy(asc(seasonStandings.position)),
+                }
+              : await getEffectiveSeasonStandingsWithLive(tx, fx.seasonId)
             : null;
 
           if (actionType === 'kickoff') {
@@ -7229,7 +7455,7 @@ async function startServer() {
               type: 'announcement',
               title: item.title,
               message: item.summary || item.content.slice(0, 140),
-              linkUrl: '/news',
+              linkUrl: `/news?article=${item.id}`,
               seasonId: item.seasonId,
               isImportant: item.isImportant,
             });
@@ -7318,7 +7544,7 @@ async function startServer() {
               type: 'announcement',
               title: row.title,
               message: row.summary || row.content.slice(0, 140),
-              linkUrl: '/news',
+              linkUrl: `/news?article=${row.id}`,
               seasonId: row.seasonId,
               isImportant: row.isImportant,
             });

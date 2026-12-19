@@ -1319,6 +1319,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               mode="live"
               initialFixtureId={liveTargetFixtureId}
               fixtures={adminFixtures}
+              teams={adminTeams}
               playersByTeam={playersByTeam}
               seasons={adminSeasons}
               selectedSeasonId={selectedSeasonId}
@@ -1332,6 +1333,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
             <AdminResultsTab
               mode="results"
               fixtures={adminFixtures}
+              teams={adminTeams}
               playersByTeam={playersByTeam}
               seasons={adminSeasons}
               selectedSeasonId={selectedSeasonId}

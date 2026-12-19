@@ -71,6 +71,8 @@ export interface TeamSummary {
   badgeUrl: string;
   primaryColor: string;
   secondaryColor: string;
+  managerName?: string;
+  assistantManagers?: string[];
   form?: string;
   standing?: {
     position: number;
@@ -320,6 +322,7 @@ export interface TeamDetail {
   secondaryColor: string;
   managerName: string;
   managerEmail: string;
+  assistantManagers?: string[];
   homeVenueId: number | null;
   homeVenueName?: string;
   homeVenue?: Venue | null;

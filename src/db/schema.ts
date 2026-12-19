@@ -42,6 +42,7 @@ export const teams = pgTable(
     secondaryColor: text('secondary_color').notNull().default('#F5C518'),
     managerName: text('manager_name').notNull().default(''),
     managerEmail: text('manager_email').notNull().default(''),
+    assistantManagers: text('assistant_managers').notNull().default('[]'),
     homeVenueId: integer('home_venue_id').references(() => venues.id, { onDelete: 'set null' }),
     isActive: boolean('is_active').notNull().default(true),
     isArchived: boolean('is_archived').notNull().default(false),

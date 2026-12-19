@@ -12,6 +12,7 @@ import type {
   MatchStats,
   PlayerItem,
   Season,
+  TeamDetail,
 } from '../../types/league.ts';
 import { formatDateShort, statusLabel } from '../../utils/format.ts';
 import { formatLiveClockBadge, getDisplayLiveMinute, useLiveClockTick } from '../../utils/liveClock.ts';
@@ -71,6 +72,7 @@ interface AdminResultsTabProps {
   mode?: 'live' | 'results';
   initialFixtureId?: number | null;
   fixtures: AdminFixtureWithDetails[];
+  teams?: TeamDetail[];
   playersByTeam: Map<number, PlayerItem[]>;
   seasons: Season[];
   selectedSeasonId: number | null;
@@ -140,6 +142,7 @@ export function AdminResultsTab({
   mode = 'results',
   initialFixtureId = null,
   fixtures,
+  teams = [],
   playersByTeam,
   seasons,
   selectedSeasonId,
@@ -199,6 +202,8 @@ export function AdminResultsTab({
   const [awayFormation, setAwayFormation] = useState('4-2-3-1');
   const [homeManager, setHomeManager] = useState('');
   const [awayManager, setAwayManager] = useState('');
+  const [homeManagerCustom, setHomeManagerCustom] = useState(false);
+  const [awayManagerCustom, setAwayManagerCustom] = useState(false);
   const [homeStarting, setHomeStarting] = useState<MatchLineupPlayer[]>([]);
   const [homeSubs, setHomeSubs] = useState<MatchLineupPlayer[]>([]);
   const [awayStarting, setAwayStarting] = useState<MatchLineupPlayer[]>([]);
@@ -329,8 +334,54 @@ export function AdminResultsTab({
     );
     setHomeFormation(parsedLineups.homeFormation || '4-3-3');
     setAwayFormation(parsedLineups.awayFormation || '4-2-3-1');
-    setHomeManager(parsedLineups.homeManager || '');
-    setAwayManager(parsedLineups.awayManager || '');
+    const resolveCoachList = (
+      teamId: number | null | undefined,
+      summary?: { managerName?: string; assistantManagers?: string[] } | null
+    ) => {
+      const matchedTeam = teamId ? teams.find((t) => t.id === teamId) : undefined;
+      const headCoach = (matchedTeam?.managerName || summary?.managerName || '').trim();
+      const headKey = headCoach.toLowerCase();
+      const rawAssistants = Array.isArray(matchedTeam?.assistantManagers)
+        ? matchedTeam.assistantManagers
+        : Array.isArray(summary?.assistantManagers)
+          ? summary.assistantManagers
+          : [];
+      const seen = new Set<string>();
+      const assistants: string[] = [];
+      for (const item of rawAssistants) {
+        const clean = (item || '').trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if ((headKey && key === headKey) || seen.has(key)) continue;
+        seen.add(key);
+        assistants.push(clean);
+      }
+      return { headCoach, assistants };
+    };
+    const initHomeCoaches = resolveCoachList(selectedFixture.homeTeamId, selectedFixture.homeTeam);
+    const initAwayCoaches = resolveCoachList(selectedFixture.awayTeamId, selectedFixture.awayTeam);
+    const savedHomeMgr = (parsedLineups.homeManager || '').trim();
+    const savedAwayMgr = (parsedLineups.awayManager || '').trim();
+    if (!savedHomeMgr || (initHomeCoaches.headCoach && savedHomeMgr.toLowerCase() === initHomeCoaches.headCoach.toLowerCase())) {
+      setHomeManager('');
+      setHomeManagerCustom(false);
+    } else {
+      const matchedHomeAsst = initHomeCoaches.assistants.find(
+        (a) => a.toLowerCase() === savedHomeMgr.toLowerCase()
+      );
+      setHomeManager(matchedHomeAsst ?? savedHomeMgr);
+      setHomeManagerCustom(!matchedHomeAsst);
+    }
+    if (!savedAwayMgr || (initAwayCoaches.headCoach && savedAwayMgr.toLowerCase() === initAwayCoaches.headCoach.toLowerCase())) {
+      setAwayManager('');
+      setAwayManagerCustom(false);
+    } else {
+      const matchedAwayAsst = initAwayCoaches.assistants.find(
+        (a) => a.toLowerCase() === savedAwayMgr.toLowerCase()
+      );
+      setAwayManager(matchedAwayAsst ?? savedAwayMgr);
+      setAwayManagerCustom(!matchedAwayAsst);
+    }
     setHomeStarting(Array.isArray(parsedLineups.homeStarting) ? parsedLineups.homeStarting : []);
     setHomeSubs(Array.isArray(parsedLineups.homeSubs) ? parsedLineups.homeSubs : []);
     setAwayStarting(Array.isArray(parsedLineups.awayStarting) ? parsedLineups.awayStarting : []);
@@ -394,6 +445,42 @@ export function AdminResultsTab({
   const homePlayers = selectedFixture?.homeTeamId ? playersByTeam.get(selectedFixture.homeTeamId) ?? [] : [];
   const awayPlayers = selectedFixture?.awayTeamId ? playersByTeam.get(selectedFixture.awayTeamId) ?? [] : [];
   const combinedPlayers = [...homePlayers, ...awayPlayers];
+
+  const buildCoachOptions = (
+    teamId: number | null | undefined,
+    summary?: { managerName?: string; assistantManagers?: string[] } | null
+  ) => {
+    const matchedTeam = teamId ? teams.find((t) => t.id === teamId) : undefined;
+    const headCoach = (matchedTeam?.managerName || summary?.managerName || '').trim();
+    const headKey = headCoach.toLowerCase();
+    const rawAssistants = Array.isArray(matchedTeam?.assistantManagers)
+      ? matchedTeam.assistantManagers
+      : Array.isArray(summary?.assistantManagers)
+        ? summary.assistantManagers
+        : [];
+    const seen = new Set<string>();
+    const assistants: string[] = [];
+    for (const item of rawAssistants) {
+      const clean = (item || '').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if ((headKey && key === headKey) || seen.has(key)) continue;
+      seen.add(key);
+      assistants.push(clean);
+    }
+    return { headCoach, assistants };
+  };
+
+  const homeCoaches = useMemo(
+    () => buildCoachOptions(selectedFixture?.homeTeamId, selectedFixture?.homeTeam),
+    [selectedFixture?.homeTeamId, selectedFixture?.homeTeam, teams]
+  );
+  const awayCoaches = useMemo(
+    () => buildCoachOptions(selectedFixture?.awayTeamId, selectedFixture?.awayTeam),
+    [selectedFixture?.awayTeamId, selectedFixture?.awayTeam, teams]
+  );
+  const effectiveHomeManager = homeManager.trim() || homeCoaches.headCoach;
+  const effectiveAwayManager = awayManager.trim() || awayCoaches.headCoach;
 
   const redCardsCount = useMemo(() => {
     if (!selectedFixture) return { home: 0, away: 0 };
@@ -2592,13 +2679,54 @@ export function AdminResultsTab({
                           isValidFormation(homeFormation) ? 'border-[#1E3A6B]' : 'border-red-500'
                         }`}
                       />
+                      <select
+                        value={
+                          homeManagerCustom
+                            ? '__custom__'
+                            : homeManager &&
+                                homeCoaches.assistants.some((a) => a === homeManager)
+                              ? homeManager
+                              : ''
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === '__custom__') {
+                            setHomeManagerCustom(true);
+                            if (!homeManager) setHomeManager(homeCoaches.headCoach || '');
+                          } else {
+                            setHomeManagerCustom(false);
+                            setHomeManager(val);
+                          }
+                        }}
+                        aria-label="Home team coach"
+                        className="min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                      >
+                        <option value="">
+                          {homeCoaches.headCoach
+                            ? `${homeCoaches.headCoach} (Head Coach)`
+                            : 'Head Coach (TBA)'}
+                        </option>
+                        {homeCoaches.assistants.map((assistant) => (
+                          <option key={assistant} value={assistant}>
+                            {assistant} (Assistant)
+                          </option>
+                        ))}
+                        <option value="__custom__">Custom...</option>
+                      </select>
+                    </div>
+                    {homeManagerCustom && (
                       <input
                         value={homeManager}
                         onChange={(e) => setHomeManager(e.target.value)}
-                        placeholder="Coach name"
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                        placeholder="Enter custom coach name"
+                        aria-label="Home custom coach name"
+                        className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#F5C518]/60 text-xs text-white"
                       />
-                    </div>
+                    )}
+                    <p className="text-[11px] text-slate-400">
+                      On pitch: <span className="text-slate-200 font-semibold">{effectiveHomeManager || 'TBA'}</span>
+                      {!homeManagerCustom && !homeManager && homeCoaches.headCoach ? ' (default Head Coach)' : ''}
+                    </p>
                     {/* Home Kit & Figure Colors */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-[#071428]/70 border border-[#172D52] rounded-lg p-2">
                       <label className="flex items-center justify-between gap-1.5 text-[10px] text-slate-300">
@@ -2785,13 +2913,54 @@ export function AdminResultsTab({
                           isValidFormation(awayFormation) ? 'border-[#1E3A6B]' : 'border-red-500'
                         }`}
                       />
+                      <select
+                        value={
+                          awayManagerCustom
+                            ? '__custom__'
+                            : awayManager &&
+                                awayCoaches.assistants.some((a) => a === awayManager)
+                              ? awayManager
+                              : ''
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === '__custom__') {
+                            setAwayManagerCustom(true);
+                            if (!awayManager) setAwayManager(awayCoaches.headCoach || '');
+                          } else {
+                            setAwayManagerCustom(false);
+                            setAwayManager(val);
+                          }
+                        }}
+                        aria-label="Away team coach"
+                        className="min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                      >
+                        <option value="">
+                          {awayCoaches.headCoach
+                            ? `${awayCoaches.headCoach} (Head Coach)`
+                            : 'Head Coach (TBA)'}
+                        </option>
+                        {awayCoaches.assistants.map((assistant) => (
+                          <option key={assistant} value={assistant}>
+                            {assistant} (Assistant)
+                          </option>
+                        ))}
+                        <option value="__custom__">Custom...</option>
+                      </select>
+                    </div>
+                    {awayManagerCustom && (
                       <input
                         value={awayManager}
                         onChange={(e) => setAwayManager(e.target.value)}
-                        placeholder="Coach name"
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                        placeholder="Enter custom coach name"
+                        aria-label="Away custom coach name"
+                        className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#F5C518]/60 text-xs text-white"
                       />
-                    </div>
+                    )}
+                    <p className="text-[11px] text-slate-400">
+                      On pitch: <span className="text-slate-200 font-semibold">{effectiveAwayManager || 'TBA'}</span>
+                      {!awayManagerCustom && !awayManager && awayCoaches.headCoach ? ' (default Head Coach)' : ''}
+                    </p>
                     {/* Away Kit & Figure Colors */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-[#071428]/70 border border-[#172D52] rounded-lg p-2">
                       <label className="flex items-center justify-between gap-1.5 text-[10px] text-slate-300">
@@ -2953,8 +3122,8 @@ export function AdminResultsTab({
                       publishedAt: lineupsPublishedAt || undefined,
                       homeFormation,
                       awayFormation,
-                      homeManager,
-                      awayManager,
+                      homeManager: effectiveHomeManager,
+                      awayManager: effectiveAwayManager,
                       homeKitColor,
                       homeNumberColor,
                       homeGkKitColor,

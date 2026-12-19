@@ -123,7 +123,13 @@ export function TeamProfilePage({
               {team.motto || 'ITEX League Member Club'}
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
-              <span>Manager: {team.managerName || 'TBA'}</span>
+              <span>Head Coach: {team.managerName || 'TBA'}</span>
+              {team.assistantManagers && team.assistantManagers.length > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>Assistants: {team.assistantManagers.join(', ')}</span>
+                </>
+              )}
               {team.homeVenue && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -191,7 +197,10 @@ export function TeamProfilePage({
             </h2>
             <div className="divide-y divide-slate-200 dark:divide-[#172D52] text-sm">
               {[
-                { label: 'Manager', value: team.managerName || 'TBA' },
+                { label: 'Head Coach', value: team.managerName || 'TBA' },
+                ...(team.assistantManagers && team.assistantManagers.length > 0
+                  ? [{ label: 'Assistant Coaches', value: team.assistantManagers.join(', ') }]
+                  : []),
                 { label: 'Matches Played', value: currentStanding?.played ?? 0 },
                 { label: 'Wins', value: currentStanding?.won ?? 0 },
                 { label: 'Draws', value: currentStanding?.drawn ?? 0 },

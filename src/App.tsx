@@ -72,6 +72,15 @@ export default function App() {
       return 0;
     }
   });
+  const [newsMeta, setNewsMeta] = useState<Array<{ id: number; publishedAt: string | null; createdAt: string }>>([]);
+  const [lastSeenNewsId, setLastSeenNewsId] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('itex_last_seen_news_id') || '0');
+      return Number.isFinite(saved) ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
   const [pushBannerVisible, setPushBannerVisible] = useState<boolean>(() => {
     try {
       if (typeof window === 'undefined') return false;
@@ -98,6 +107,18 @@ export default function App() {
       const next = Math.max(prev, maxId);
       try {
         window.localStorage.setItem('itex_last_seen_notif_id', String(next));
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  }, []);
+
+  const persistSeenNewsId = useCallback((maxId: number) => {
+    setLastSeenNewsId((prev) => {
+      const next = Math.max(prev, maxId);
+      try {
+        window.localStorage.setItem('itex_last_seen_news_id', String(next));
       } catch {
         // ignore storage restrictions
       }
@@ -217,7 +238,28 @@ export default function App() {
 
   useEffect(() => {
     void fetchBootstrap();
+    const controller = new AbortController();
+    void safeFetchJson<{ news?: NewsItem[] }>('/api/public/news', { signal: controller.signal }).then((res) => {
+      if (controller.signal.aborted || !res?.news) return;
+      setNewsMeta(
+        res.news.map((n) => ({
+          id: n.id,
+          publishedAt: n.publishedAt ?? null,
+          createdAt: n.createdAt,
+        }))
+      );
+    });
+    return () => {
+      controller.abort();
+    };
   }, [fetchBootstrap, syncVersion]);
+
+  // Automatically mark all published news as read when viewing the News page
+  useEffect(() => {
+    if (path === '/news' && newsMeta.length > 0) {
+      persistSeenNewsId(Math.max(...newsMeta.map((n) => n.id)));
+    }
+  }, [path, newsMeta, persistSeenNewsId]);
 
   // Silently keep existing push subscriptions & Android background polling active across restarts
   useEffect(() => {
@@ -366,6 +408,17 @@ export default function App() {
   }
 
   const unreadCount = notifOpen ? 0 : notifications.filter((n) => n.id > lastSeenNotifId).length;
+  const unreadNewsCount = (() => {
+    if (path === '/news' || newsMeta.length === 0) return 0;
+    if (lastSeenNewsId > 0) {
+      return newsMeta.filter((n) => n.id > lastSeenNewsId).length;
+    }
+    const cutoff = Date.now() - 48 * 60 * 60 * 1000;
+    return newsMeta.filter((n) => {
+      const ts = Date.parse(n.publishedAt || n.createdAt || '');
+      return Number.isFinite(ts) && ts >= cutoff;
+    }).length;
+  })();
   const openNotifications = () => {
     setNotifOpen(true);
     if (notifications.length > 0) {
@@ -433,7 +486,6 @@ export default function App() {
       {homeLoading && (
         <div className="fixed inset-0 z-[9999] bg-white flex flex-col items-center justify-center transition-opacity duration-500">
           <div className="relative flex items-center justify-center">
-            <div className="absolute w-28 h-28 bg-[#1D6FF2]/10 rounded-full animate-ping"></div>
             <img
               src="/assets/aistudio/EAL_ITEX_LOGO_438f4501.png"
               alt="ITEX League"
@@ -458,6 +510,7 @@ export default function App() {
         selectedSeasonId={selectedSeasonId}
         onSelectSeason={(id) => setSelectedSeasonId(id)}
         unreadCount={unreadCount}
+        unreadNewsCount={unreadNewsCount}
         liveCount={liveMatchCount}
         onOpenNotifications={openNotifications}
         siteConfig={siteConfig}

@@ -33,6 +33,7 @@ interface PublicShellProps {
   selectedSeasonId: number | null;
   onSelectSeason: (id: number) => void;
   unreadCount: number;
+  unreadNewsCount?: number;
   liveCount?: number;
   onOpenNotifications: () => void;
   siteConfig?: SiteConfigBundle;
@@ -72,6 +73,7 @@ export function PublicShell({
   selectedSeasonId,
   onSelectSeason,
   unreadCount,
+  unreadNewsCount = 0,
   liveCount = 0,
   onOpenNotifications,
   siteConfig = DEFAULT_SITE_CONFIG_BUNDLE,
@@ -165,6 +167,8 @@ export function PublicShell({
           <nav className="flex items-center gap-5 lg:gap-6 text-sm font-medium">
             {navItems.map((item) => {
               const isLiveLink = item.path === '/live';
+              const isNewsLink = item.path === '/news';
+              const hasUnreadNews = isNewsLink && unreadNewsCount > 0;
               const active = isActive(item.path);
               return (
                 <button
@@ -192,6 +196,14 @@ export function PublicShell({
                   {isLiveLink && liveCount > 0 && (
                     <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-tabular inline-flex items-center justify-center animate-pulse">
                       {liveCount > 9 ? '9+' : liveCount}
+                    </span>
+                  )}
+                  {hasUnreadNews && (
+                    <span
+                      aria-label={`${unreadNewsCount} new article${unreadNewsCount === 1 ? '' : 's'}`}
+                      className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#F5C518] text-[#071428] text-[10px] font-extrabold font-mono-tabular inline-flex items-center justify-center shadow-xs animate-pulse"
+                    >
+                      {unreadNewsCount > 9 ? '9+' : unreadNewsCount}
                     </span>
                   )}
                 </button>
@@ -445,10 +457,19 @@ export function PublicShell({
               active: isActive('/teams') || isActive('/team/') || isActive('/player/'),
               isLive: false,
             },
-            { label: content.navLabels.news || 'News', ariaLabel: 'News & Updates', path: '/news', icon: Newspaper, active: isActive('/news'), isLive: false },
+            {
+              label: content.navLabels.news || 'News',
+              ariaLabel: unreadNewsCount > 0 ? `News & Updates (${unreadNewsCount} new)` : 'News & Updates',
+              path: '/news',
+              icon: Newspaper,
+              active: isActive('/news'),
+              isLive: false,
+              isNews: true,
+            },
           ].map((tab) => {
             const Icon = tab.icon;
             const hasLive = tab.isLive && liveCount > 0;
+            const hasUnreadNews = 'isNews' in tab && Boolean(tab.isNews) && unreadNewsCount > 0;
             return (
               <button
                 key={tab.path}
@@ -463,7 +484,7 @@ export function PublicShell({
                 <span className="relative inline-flex items-center justify-center">
                   <Icon
                     className={`w-5 h-5 ${
-                      hasLive ? 'text-rose-500 animate-pulse' : ''
+                      hasLive ? 'text-rose-500 animate-pulse' : hasUnreadNews && !tab.active ? 'text-[#B45309] dark:text-[#F5C518]' : ''
                     }`}
                   />
                   {hasLive && (
@@ -471,10 +492,19 @@ export function PublicShell({
                       {liveCount > 9 ? '9+' : liveCount}
                     </span>
                   )}
+                  {hasUnreadNews && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#F5C518] text-[#071428] text-[9px] font-extrabold font-mono-tabular flex items-center justify-center animate-pulse shadow-sm">
+                      {unreadNewsCount > 9 ? '9+' : unreadNewsCount}
+                    </span>
+                  )}
                 </span>
                 <span
                   className={`text-[10px] font-medium tracking-tight truncate max-w-full px-0.5 ${
-                    hasLive && !tab.active ? 'text-rose-600 dark:text-rose-400 font-bold' : ''
+                    hasLive && !tab.active
+                      ? 'text-rose-600 dark:text-rose-400 font-bold'
+                      : hasUnreadNews && !tab.active
+                        ? 'text-[#B45309] dark:text-[#F5C518] font-bold'
+                        : ''
                   }`}
                 >
                   {tab.label}
@@ -539,6 +569,7 @@ export function PublicShell({
                 { label: `${content.navLabels.seasons || 'Seasons'} Archive`, path: '/seasons', icon: History },
               ].map((item) => {
                 const Icon = item.icon;
+                const isNewsItem = item.path === '/news' && unreadNewsCount > 0;
                 return (
                   <button
                     key={item.path}
@@ -547,7 +578,12 @@ export function PublicShell({
                     className="min-h-[52px] px-4 py-3 rounded-xl bg-slate-50 dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] hover:border-[#1D6FF2] text-left flex items-center gap-2.5"
                   >
                     <Icon className="w-5 h-5 text-[#1D6FF2] dark:text-[#F5C518] shrink-0" />
-                    <span className="text-sm font-semibold text-slate-900 dark:text-white">{item.label}</span>
+                    <span className="text-sm font-semibold text-slate-900 dark:text-white flex-1">{item.label}</span>
+                    {isNewsItem && (
+                      <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#F5C518] text-[#071428] text-[10px] font-extrabold font-mono-tabular inline-flex items-center justify-center">
+                        {unreadNewsCount > 9 ? '9+' : unreadNewsCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
