@@ -17,6 +17,7 @@ import type {
 import { formatDateShort, statusLabel } from '../../utils/format.ts';
 import { formatLiveClockBadge, getDisplayLiveMinute, useLiveClockTick } from '../../utils/liveClock.ts';
 import {
+  BOOKING_EVENT_TYPES,
   COMMON_FORMATIONS,
   MATCH_EVENT_TYPES,
   ON_PITCH_RESTRICTED_EVENT_TYPES,
@@ -37,6 +38,12 @@ import {
   resolveShortJerseyName,
   sortCommentaryNewestFirst,
 } from '../../utils/matchHelpers.ts';
+
+const SUB_OPTION_STYLE = {
+  color: '#FB923C',
+  backgroundColor: '#2B1404',
+  fontWeight: 700,
+} as const;
 
 interface AdminFixtureWithDetails extends FixtureItem {
   resultDetail: {
@@ -502,6 +509,36 @@ export function AdminResultsTab({
   );
   const effectiveHomeManager = homeManager.trim() || homeCoaches.headCoach;
   const effectiveAwayManager = awayManager.trim() || awayCoaches.headCoach;
+  const homeTeamMeta = teams.find((t) => t.id === selectedFixture?.homeTeamId);
+  const awayTeamMeta = teams.find((t) => t.id === selectedFixture?.awayTeamId);
+  const resolveMgrPhoto = (
+    chosenName: string,
+    headCoachName: string,
+    headPhotoUrl?: string | null,
+    assistantProfiles?: Array<{ name: string; photoUrl?: string; bio?: string }>
+  ) => {
+    const chosen = chosenName.trim().toLowerCase();
+    const head = headCoachName.trim().toLowerCase();
+    if (!chosen || (head && chosen === head)) {
+      return (headPhotoUrl || '').trim();
+    }
+    const asst = Array.isArray(assistantProfiles)
+      ? assistantProfiles.find((a) => a.name.trim().toLowerCase() === chosen)
+      : undefined;
+    return (asst?.photoUrl || '').trim();
+  };
+  const effectiveHomeManagerPhotoUrl = resolveMgrPhoto(
+    effectiveHomeManager,
+    homeCoaches.headCoach,
+    homeTeamMeta?.managerPhotoUrl || selectedFixture?.homeTeam?.managerPhotoUrl,
+    homeTeamMeta?.assistantManagerProfiles || selectedFixture?.homeTeam?.assistantManagerProfiles
+  );
+  const effectiveAwayManagerPhotoUrl = resolveMgrPhoto(
+    effectiveAwayManager,
+    awayCoaches.headCoach,
+    awayTeamMeta?.managerPhotoUrl || selectedFixture?.awayTeam?.managerPhotoUrl,
+    awayTeamMeta?.assistantManagerProfiles || selectedFixture?.awayTeam?.assistantManagerProfiles
+  );
 
   const redCardsCount = useMemo(() => {
     if (!selectedFixture) return { home: 0, away: 0 };
@@ -645,6 +682,8 @@ export function AdminResultsTab({
         awayFormation: awayFormation.trim(),
         homeManager,
         awayManager,
+        homeManagerPhotoUrl: effectiveHomeManagerPhotoUrl,
+        awayManagerPhotoUrl: effectiveAwayManagerPhotoUrl,
         homeKitColor,
         homeNumberColor,
         homeGkKitColor,
@@ -759,6 +798,8 @@ export function AdminResultsTab({
         awayFormation: awayFormation.trim(),
         homeManager,
         awayManager,
+        homeManagerPhotoUrl: effectiveHomeManagerPhotoUrl,
+        awayManagerPhotoUrl: effectiveAwayManagerPhotoUrl,
         homeKitColor,
         homeNumberColor,
         homeGkKitColor,
@@ -1696,6 +1737,12 @@ export function AdminResultsTab({
                         value={quickEventType}
                         onChange={(e) => {
                           const nextEv = e.target.value;
+                          const nextIsBooking = BOOKING_EVENT_TYPES.includes(nextEv as never);
+                          const nextIsSub = nextEv === 'substitution';
+                          const currentIsBench =
+                            quickPlayerStates.hasConfirmedLineup &&
+                            (Boolean(quickPlayerId) || Boolean(quickPlayerName.trim())) &&
+                            !quickPlayerStates.isOnPitch(quickPlayerId ? Number(quickPlayerId) : null, quickPlayerName);
                           setQuickEventType(nextEv);
                           if (nextEv === 'second_yellow') {
                             setQuickDismissalReason('second_yellow');
@@ -1705,6 +1752,12 @@ export function AdminResultsTab({
                             setQuickDismissalReason('violent_conduct');
                           } else if (nextEv === 'save') {
                             autoSelectQuickGk(selectedTeamIdNum);
+                          } else if (currentIsBench && !nextIsBooking && !nextIsSub) {
+                            setQuickPlayerId('');
+                            setQuickPlayerName('');
+                          }
+                          if (nextEv !== 'goal' && nextEv !== 'substitution') {
+                            setQuickAssistName('');
                           }
                         }}
                         className={`sm:col-span-3 min-h-[38px] px-2 rounded-lg bg-[#071428] border text-xs font-semibold ${
@@ -1794,7 +1847,7 @@ export function AdminResultsTab({
                                     <option
                                       key={`q-subon-${p.playerId ?? p.fullName}`}
                                       value={p.playerId ?? ''}
-                                      style={{ color: '#FCD34D', backgroundColor: '#1B190B' }}
+                                      style={SUB_OPTION_STYLE}
                                     >
                                       #{p.shirtNumber ?? '-'} {resolveShortJerseyName(p.fullName, p.jerseyName)} · SUB BENCH
                                     </option>
@@ -1831,8 +1884,8 @@ export function AdminResultsTab({
                                     })}
                                   </optgroup>
                                 )}
-                                {benchOpts.length > 0 && (
-                                  <optgroup label="Substitutes (Bench)">
+                                {BOOKING_EVENT_TYPES.includes(quickEventType as never) && benchOpts.length > 0 && (
+                                  <optgroup label="Substitutes (Bench — Bookings Only)">
                                     {benchOpts.map((p) => {
                                       const hasYl =
                                         quickEventType === 'yellow_card' &&
@@ -1841,7 +1894,7 @@ export function AdminResultsTab({
                                         <option
                                           key={`q-bn-${p.playerId ?? p.fullName}`}
                                           value={p.playerId ?? ''}
-                                          style={{ color: '#FCD34D', backgroundColor: '#1B190B' }}
+                                          style={SUB_OPTION_STYLE}
                                         >
                                           #{p.shirtNumber ?? '-'} {resolveShortJerseyName(p.fullName, p.jerseyName)} · SUB BENCH
                                           {hasYl ? ' [BOOKED · NEXT = RED]' : ''}
@@ -1929,25 +1982,6 @@ export function AdminResultsTab({
                                     #{p.shirtNumber ?? '-'} {resolveShortJerseyName(p.fullName, p.jerseyName)} (XI)
                                   </option>
                                 ))}
-                              {benchOpts
-                                .filter((p) => String(p.playerId) !== quickPlayerId)
-                                .map((p) => (
-                                  <option
-                                    key={`qa-bn-${p.playerId ?? p.fullName}`}
-                                    value={resolveShortJerseyName(p.fullName, p.jerseyName)}
-                                    style={{ color: '#FCD34D', backgroundColor: '#1B190B' }}
-                                  >
-                                    #{p.shirtNumber ?? '-'} {resolveShortJerseyName(p.fullName, p.jerseyName)} · SUB BENCH
-                                  </option>
-                                ))}
-                              {sentOffOpts.map((p) => (
-                                <option
-                                  key={`qa-off-${p.playerId ?? p.fullName}`}
-                                  value={resolveShortJerseyName(p.fullName, p.jerseyName)}
-                                >
-                                  #{p.shirtNumber ?? '-'} {resolveShortJerseyName(p.fullName, p.jerseyName)} · SENT OFF
-                                </option>
-                              ))}
                             </select>
                           ) : isRedEvent ? (
                             <select
@@ -2352,7 +2386,21 @@ export function AdminResultsTab({
                             ),
                           });
                         } else {
-                          updateEventRow(idx, { eventType: nextEvType });
+                          const nextIsBooking = BOOKING_EVENT_TYPES.includes(nextEvType as never);
+                          const nextIsSub = nextEvType === 'substitution';
+                          const currentIsBench =
+                            rowStates.hasConfirmedLineup &&
+                            (Boolean(ev.playerId) || Boolean(ev.playerName.trim())) &&
+                            !rowStates.isOnPitch(ev.playerId ? Number(ev.playerId) : null, ev.playerName);
+                          const patch: Partial<EventDraft> = { eventType: nextEvType };
+                          if (currentIsBench && !nextIsBooking && !nextIsSub) {
+                            patch.playerId = '';
+                            patch.playerName = '';
+                          }
+                          if (nextEvType !== 'goal' && nextEvType !== 'penalty_goal' && nextEvType !== 'substitution') {
+                            patch.assistPlayerName = '';
+                          }
+                          updateEventRow(idx, patch);
                         }
                       }}
                       className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
@@ -2429,7 +2477,7 @@ export function AdminResultsTab({
                                   <option
                                     key={`ro-subon-${p.playerId ?? p.fullName}`}
                                     value={p.playerId ?? ''}
-                                    style={{ color: '#FCD34D', backgroundColor: '#1B190B' }}
+                                    style={SUB_OPTION_STYLE}
                                   >
                                     #{p.shirtNumber ?? '-'} {resolveShortJerseyName(p.fullName, p.jerseyName)} · SUB BENCH
                                   </option>
@@ -2459,8 +2507,8 @@ export function AdminResultsTab({
                                   })}
                                 </optgroup>
                               )}
-                              {rowBench.length > 0 && (
-                                <optgroup label="Substitutes (Bench)">
+                              {BOOKING_EVENT_TYPES.includes(ev.eventType as never) && rowBench.length > 0 && (
+                                <optgroup label="Substitutes (Bench — Bookings Only)">
                                   {rowBench.map((p) => {
                                     const hasYl =
                                       ev.eventType === 'yellow_card' &&
@@ -2469,7 +2517,7 @@ export function AdminResultsTab({
                                       <option
                                         key={`ro-bn-${p.playerId ?? p.fullName}`}
                                         value={p.playerId ?? ''}
-                                        style={{ color: '#FCD34D', backgroundColor: '#1B190B' }}
+                                        style={SUB_OPTION_STYLE}
                                       >
                                         #{p.shirtNumber ?? '-'} {resolveShortJerseyName(p.fullName, p.jerseyName)} · SUB BENCH
                                         {hasYl ? ' [BOOKED -> 2ND YELLOW]' : ''}
@@ -2547,18 +2595,13 @@ export function AdminResultsTab({
                             className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
                           >
                             <option value="">Assist (Optional)...</option>
-                            {rawRoster
-                              .filter((p) => String(p.id) !== ev.playerId)
+                            {rowOnPitch
+                              .filter((p) => String(p.playerId) !== ev.playerId)
                               .map((p) => {
                                 const shortNm = resolveShortJerseyName(p.fullName, p.jerseyName);
-                                const isBenchSub = rowBench.some((b) => b.playerId === p.id);
                                 return (
-                                  <option
-                                    key={`ev-as-${p.id}`}
-                                    value={shortNm}
-                                    style={isBenchSub ? { color: '#FCD34D', backgroundColor: '#1B190B' } : undefined}
-                                  >
-                                    #{p.shirtNumber ?? '-'} {shortNm}{isBenchSub ? ' · SUB' : ''}
+                                  <option key={`ev-as-${p.playerId ?? p.fullName}`} value={shortNm}>
+                                    #{p.shirtNumber ?? '-'} {shortNm} (XI)
                                   </option>
                                 );
                               })}
@@ -2929,18 +2972,18 @@ export function AdminResultsTab({
                             key={pl.id}
                             className={`px-2.5 py-2 flex flex-col gap-1.5 text-xs transition-colors ${
                               inSub
-                                ? 'bg-amber-950/35 border-l-4 border-l-amber-400'
+                                ? 'bg-orange-950/55 border-l-4 border-l-orange-400'
                                 : inXI
                                   ? 'bg-emerald-950/20 border-l-4 border-l-emerald-500'
                                   : ''
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className={`font-semibold truncate ${inSub ? 'text-amber-100' : 'text-white'}`}>
-                                <span className="font-mono-tabular text-[#F5C518] mr-1.5">#{pl.shirtNumber ?? '-'}</span>
+                              <span className={`truncate ${inSub ? 'font-bold text-orange-300' : 'font-semibold text-white'}`}>
+                                <span className={`font-mono-tabular mr-1.5 ${inSub ? 'text-orange-200' : 'text-[#F5C518]'}`}>#{pl.shirtNumber ?? '-'}</span>
                                 {pl.jerseyName ? `${pl.jerseyName} (${pl.fullName})` : pl.fullName}
                                 {inSub && (
-                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[9px] font-extrabold text-amber-300 uppercase">
+                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-orange-500/25 border border-orange-400/60 text-[9px] font-extrabold text-orange-200 uppercase">
                                     SUB
                                   </span>
                                 )}
@@ -2996,7 +3039,7 @@ export function AdminResultsTab({
                                 type="button"
                                 onClick={() => toggleSquadPlayerRole('home', pl, inSub ? 'remove' : 'sub')}
                                 className={`px-2.5 py-1 rounded text-[10px] font-bold ${
-                                  inSub ? 'bg-amber-500 text-[#071428]' : 'bg-[#071428] text-slate-300'
+                                  inSub ? 'bg-orange-500 text-[#071428]' : 'bg-[#071428] text-slate-300'
                                 }`}
                               >
                                 Sub
@@ -3163,18 +3206,18 @@ export function AdminResultsTab({
                             key={pl.id}
                             className={`px-2.5 py-2 flex flex-col gap-1.5 text-xs transition-colors ${
                               inSub
-                                ? 'bg-amber-950/35 border-l-4 border-l-amber-400'
+                                ? 'bg-orange-950/55 border-l-4 border-l-orange-400'
                                 : inXI
                                   ? 'bg-emerald-950/20 border-l-4 border-l-emerald-500'
                                   : ''
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className={`font-semibold truncate ${inSub ? 'text-amber-100' : 'text-white'}`}>
-                                <span className="font-mono-tabular text-[#F5C518] mr-1.5">#{pl.shirtNumber ?? '-'}</span>
+                              <span className={`truncate ${inSub ? 'font-bold text-orange-300' : 'font-semibold text-white'}`}>
+                                <span className={`font-mono-tabular mr-1.5 ${inSub ? 'text-orange-200' : 'text-[#F5C518]'}`}>#{pl.shirtNumber ?? '-'}</span>
                                 {pl.jerseyName ? `${pl.jerseyName} (${pl.fullName})` : pl.fullName}
                                 {inSub && (
-                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[9px] font-extrabold text-amber-300 uppercase">
+                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-orange-500/25 border border-orange-400/60 text-[9px] font-extrabold text-orange-200 uppercase">
                                     SUB
                                   </span>
                                 )}
@@ -3230,7 +3273,7 @@ export function AdminResultsTab({
                                 type="button"
                                 onClick={() => toggleSquadPlayerRole('away', pl, inSub ? 'remove' : 'sub')}
                                 className={`px-2.5 py-1 rounded text-[10px] font-bold ${
-                                  inSub ? 'bg-amber-500 text-[#071428]' : 'bg-[#071428] text-slate-300'
+                                  inSub ? 'bg-orange-500 text-[#071428]' : 'bg-[#071428] text-slate-300'
                                 }`}
                               >
                                 Sub
@@ -3258,6 +3301,8 @@ export function AdminResultsTab({
                       awayFormation,
                       homeManager: effectiveHomeManager,
                       awayManager: effectiveAwayManager,
+                      homeManagerPhotoUrl: effectiveHomeManagerPhotoUrl,
+                      awayManagerPhotoUrl: effectiveAwayManagerPhotoUrl,
                       homeKitColor,
                       homeNumberColor,
                       homeGkKitColor,

@@ -494,7 +494,7 @@ export function AnimatedHero({
           {isSlideshowMode && slideshow?.showSlideIndicators !== false && enabledSlides.length > 1 && (
             <div className="flex items-center justify-between gap-3 pt-1">
               <span className="text-[11px] font-medium text-slate-300/90 truncate">
-                {currentSlide?.category || 'Matchday Highlights'}
+                {currentSlide?.category || currentSlide?.title || 'Matchday Highlights'}
               </span>
               <div className="flex items-center gap-1" role="tablist" aria-label="Hero slideshow photographs">
                 {enabledSlides.map((slide, idx) => {

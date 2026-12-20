@@ -153,12 +153,83 @@ function serializeAssistantManagers(raw: unknown, headCoachName?: string): strin
   return JSON.stringify(list);
 }
 
-function formatTeamRow<T extends { assistantManagers?: unknown }>(
+interface AssistantManagerProfileRecord {
+  name: string;
+  photoUrl: string;
+  bio: string;
+}
+
+function parseAssistantManagerProfiles(
+  rawProfiles: unknown,
+  fallbackNames?: unknown
+): AssistantManagerProfileRecord[] {
+  let rawList: unknown[] = [];
+  if (Array.isArray(rawProfiles)) {
+    rawList = rawProfiles;
+  } else if (typeof rawProfiles === 'string' && rawProfiles.trim()) {
+    try {
+      const parsed = JSON.parse(rawProfiles);
+      if (Array.isArray(parsed)) rawList = parsed;
+    } catch {
+      rawList = [];
+    }
+  }
+
+  const seen = new Set<string>();
+  const result: AssistantManagerProfileRecord[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const cleanName = typeof obj.name === 'string' ? obj.name.trim().slice(0, 80) : '';
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({
+      name: cleanName,
+      photoUrl: sanitizeImageInput(obj.photoUrl),
+      bio: typeof obj.bio === 'string' ? obj.bio.trim().slice(0, 500) : '',
+    });
+  }
+
+  for (const name of parseAssistantManagers(fallbackNames)) {
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({ name, photoUrl: '', bio: '' });
+  }
+  return result;
+}
+
+function serializeAssistantManagerProfiles(
+  rawProfiles: unknown,
+  fallbackNames?: unknown,
+  headCoachName?: string
+): { namesJson: string; profilesJson: string } {
+  const headKey = (headCoachName || '').trim().toLowerCase();
+  const profiles = parseAssistantManagerProfiles(rawProfiles, fallbackNames).filter(
+    (p) => !headKey || p.name.toLowerCase() !== headKey
+  );
+  return {
+    namesJson: JSON.stringify(profiles.map((p) => p.name)),
+    profilesJson: JSON.stringify(profiles),
+  };
+}
+
+function formatTeamRow<T extends { assistantManagers?: unknown; assistantManagerProfiles?: unknown }>(
   team: T
-): Omit<T, 'assistantManagers'> & { assistantManagers: string[] } {
+): Omit<T, 'assistantManagers' | 'assistantManagerProfiles'> & {
+  assistantManagers: string[];
+  assistantManagerProfiles: AssistantManagerProfileRecord[];
+} {
+  const profiles = parseAssistantManagerProfiles(
+    team.assistantManagerProfiles,
+    team.assistantManagers
+  );
   return {
     ...team,
-    assistantManagers: parseAssistantManagers(team.assistantManagers),
+    assistantManagers: profiles.map((p) => p.name),
+    assistantManagerProfiles: profiles,
   };
 }
 
@@ -1253,7 +1324,15 @@ async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) 
             primaryColor: home.primaryColor,
             secondaryColor: home.secondaryColor,
             managerName: home.managerName || '',
-            assistantManagers: parseAssistantManagers(home.assistantManagers),
+            managerPhotoUrl: home.managerPhotoUrl || '',
+            assistantManagers: parseAssistantManagerProfiles(
+              home.assistantManagerProfiles,
+              home.assistantManagers
+            ).map((p) => p.name),
+            assistantManagerProfiles: parseAssistantManagerProfiles(
+              home.assistantManagerProfiles,
+              home.assistantManagers
+            ),
             form: homeStanding?.form ?? '',
             standing: homeStanding,
           }
@@ -1267,7 +1346,15 @@ async function enrichFixtures(fixtureRows: Array<typeof fixtures.$inferSelect>) 
             primaryColor: away.primaryColor,
             secondaryColor: away.secondaryColor,
             managerName: away.managerName || '',
-            assistantManagers: parseAssistantManagers(away.assistantManagers),
+            managerPhotoUrl: away.managerPhotoUrl || '',
+            assistantManagers: parseAssistantManagerProfiles(
+              away.assistantManagerProfiles,
+              away.assistantManagers
+            ).map((p) => p.name),
+            assistantManagerProfiles: parseAssistantManagerProfiles(
+              away.assistantManagerProfiles,
+              away.assistantManagers
+            ),
             form: awayStanding?.form ?? '',
             standing: awayStanding,
           }
@@ -1726,7 +1813,7 @@ async function startServer() {
           if (dc !== 0) return dc;
           return b.id - a.id;
         })
-        .slice(0, 6);
+        .slice(0, 3);
 
       // Upcoming unplayed fixtures: latest on top
       const upcomingRows = await db
@@ -1734,7 +1821,7 @@ async function startServer() {
         .from(fixtures)
         .where(and(eq(fixtures.seasonId, seasonId), eq(fixtures.status, 'scheduled')))
         .orderBy(desc(fixtures.matchDate), desc(fixtures.kickoffTime), desc(fixtures.id))
-        .limit(6);
+        .limit(3);
 
       const {
         standings: effectiveStandings,
@@ -1742,7 +1829,7 @@ async function startServer() {
         showMainLeagueTable,
       } = await getEffectiveSeasonStandingsWithLive(db, seasonId);
       const groupTables = await getCompetitionGroupTables(db, seasonId);
-      const standingsRows = effectiveStandings.slice(0, 5);
+      const standingsRows = effectiveStandings.slice(0, 3);
 
       // Compute top scorers for this season from confirmed match events
       const seasonScorersRawRows = await db
@@ -1776,7 +1863,7 @@ async function startServer() {
           teams.secondaryColor
         )
         .orderBy(desc(sql`count(*)`), asc(matchEvents.playerName))
-        .limit(5);
+        .limit(3);
 
       const homeScorerTeamIds = Array.from(new Set(seasonScorersRawRows.map((s) => s.teamId)));
       const scorerClubPlayers =
@@ -1832,7 +1919,7 @@ async function startServer() {
         .from(newsAnnouncements)
         .where(eq(newsAnnouncements.status, 'published'))
         .orderBy(desc(newsAnnouncements.publishedAt), desc(newsAnnouncements.id))
-        .limit(4);
+        .limit(1);
 
       const allSeasonFixtures = await db
         .select()
@@ -2105,23 +2192,61 @@ async function startServer() {
             }))
           : [];
 
+      const homeMgrResolved =
+        (parsedLineups && typeof parsedLineups.homeManager === 'string'
+          ? parsedLineups.homeManager.trim()
+          : '') ||
+        enriched.homeTeam?.managerName ||
+        '';
+      const awayMgrResolved =
+        (parsedLineups && typeof parsedLineups.awayManager === 'string'
+          ? parsedLineups.awayManager.trim()
+          : '') ||
+        enriched.awayTeam?.managerName ||
+        '';
+      const resolveCoachPhoto = (
+        savedPhoto: unknown,
+        selectedMgr: string,
+        teamHeadCoach?: string | null,
+        teamPhoto?: string | null,
+        assistantProfiles?: AssistantManagerProfileRecord[]
+      ) => {
+        const cleanSaved = typeof savedPhoto === 'string' ? savedPhoto.trim() : '';
+        const head = (teamHeadCoach || '').trim().toLowerCase();
+        const sel = (selectedMgr || '').trim().toLowerCase();
+        if (!sel || (head && sel === head)) {
+          return teamPhoto || cleanSaved;
+        }
+        const matchedAsst = Array.isArray(assistantProfiles)
+          ? assistantProfiles.find((a) => a.name.trim().toLowerCase() === sel)
+          : undefined;
+        if (matchedAsst?.photoUrl) {
+          return matchedAsst.photoUrl;
+        }
+        return cleanSaved;
+      };
+
       const enrichedLineups =
         parsedLineups &&
         ((parsedLineups.homeStarting?.length ?? 0) > 0 || (parsedLineups.awayStarting?.length ?? 0) > 0)
           ? {
               ...parsedLineups,
-              homeManager:
-                (typeof parsedLineups.homeManager === 'string'
-                  ? parsedLineups.homeManager.trim()
-                  : '') ||
-                enriched.homeTeam?.managerName ||
-                '',
-              awayManager:
-                (typeof parsedLineups.awayManager === 'string'
-                  ? parsedLineups.awayManager.trim()
-                  : '') ||
-                enriched.awayTeam?.managerName ||
-                '',
+              homeManager: homeMgrResolved,
+              awayManager: awayMgrResolved,
+              homeManagerPhotoUrl: resolveCoachPhoto(
+                parsedLineups.homeManagerPhotoUrl,
+                homeMgrResolved,
+                enriched.homeTeam?.managerName,
+                enriched.homeTeam?.managerPhotoUrl,
+                enriched.homeTeam?.assistantManagerProfiles
+              ),
+              awayManagerPhotoUrl: resolveCoachPhoto(
+                parsedLineups.awayManagerPhotoUrl,
+                awayMgrResolved,
+                enriched.awayTeam?.managerName,
+                enriched.awayTeam?.managerPhotoUrl,
+                enriched.awayTeam?.assistantManagerProfiles
+              ),
               homeStarting: enrichLineupList(parsedLineups.homeStarting, fx.homeTeamId ?? 0),
               homeSubs: enrichLineupList(parsedLineups.homeSubs, fx.homeTeamId ?? 0),
               awayStarting: enrichLineupList(parsedLineups.awayStarting, fx.awayTeamId ?? 0),
@@ -3572,6 +3697,7 @@ async function startServer() {
           managerName,
           managerEmail,
           assistantManagers,
+          assistantManagerProfiles,
           homeVenueId,
           seasonId,
         } = req.body ?? {};
@@ -3583,6 +3709,7 @@ async function startServer() {
 
         const cleanBadge = sanitizeImageInput(badgeUrl);
         const cleanTeamPhoto = sanitizeImageInput((req.body ?? {}).teamPhotoUrl);
+        const cleanManagerPhoto = sanitizeImageInput((req.body ?? {}).managerPhotoUrl);
         const cleanName = name.trim();
         const cleanShort =
           typeof shortName === 'string' && shortName.trim()
@@ -3593,6 +3720,11 @@ async function startServer() {
                 .slice(0, 4) || 'ITEX';
 
         const uniqueSlug = `${slugify(cleanName)}-${Date.now().toString(36).slice(-4)}`;
+        const serializedAssistants = serializeAssistantManagerProfiles(
+          assistantManagerProfiles,
+          assistantManagers,
+          typeof managerName === 'string' ? managerName.trim() : ''
+        );
 
         const created = await db.transaction(async (tx) => {
           const [team] = await tx
@@ -3609,10 +3741,9 @@ async function startServer() {
               secondaryColor: typeof secondaryColor === 'string' && secondaryColor ? secondaryColor : '#F5C518',
               managerName: typeof managerName === 'string' ? managerName.trim() : '',
               managerEmail: typeof managerEmail === 'string' ? managerEmail.trim() : '',
-              assistantManagers: serializeAssistantManagers(
-                assistantManagers,
-                typeof managerName === 'string' ? managerName.trim() : ''
-              ),
+              managerPhotoUrl: cleanManagerPhoto,
+              assistantManagers: serializedAssistants.namesJson,
+              assistantManagerProfiles: serializedAssistants.profilesJson,
               homeVenueId: Number(homeVenueId) > 0 ? Number(homeVenueId) : null,
               isActive: true,
               isArchived: false,
@@ -3680,6 +3811,8 @@ async function startServer() {
           body.badgeUrl !== undefined ? sanitizeImageInput(body.badgeUrl) : existing.badgeUrl;
         const cleanTeamPhoto =
           body.teamPhotoUrl !== undefined ? sanitizeImageInput(body.teamPhotoUrl) : existing.teamPhotoUrl;
+        const cleanManagerPhoto =
+          body.managerPhotoUrl !== undefined ? sanitizeImageInput(body.managerPhotoUrl) : existing.managerPhotoUrl;
 
         const nextArchived =
           typeof body.isArchived === 'boolean' && user.roleName !== 'TEAM_MANAGER'
@@ -3692,6 +3825,27 @@ async function startServer() {
             : typeof body.isActive === 'boolean' && user.roleName !== 'TEAM_MANAGER'
               ? body.isActive
               : existing.isActive;
+
+        const nextManagerNameForAssistants =
+          typeof body.managerName === 'string' ? body.managerName.trim() : existing.managerName;
+        const serializedAssistants =
+          body.assistantManagerProfiles !== undefined
+            ? serializeAssistantManagerProfiles(
+                body.assistantManagerProfiles,
+                undefined,
+                nextManagerNameForAssistants
+              )
+            : body.assistantManagers !== undefined
+              ? serializeAssistantManagerProfiles(
+                  existing.assistantManagerProfiles,
+                  body.assistantManagers,
+                  nextManagerNameForAssistants
+                )
+              : serializeAssistantManagerProfiles(
+                  existing.assistantManagerProfiles,
+                  existing.assistantManagers,
+                  nextManagerNameForAssistants
+                );
 
         const updated = await db.transaction(async (tx) => {
           const [row] = await tx
@@ -3711,22 +3865,11 @@ async function startServer() {
                 typeof body.secondaryColor === 'string' && body.secondaryColor
                   ? body.secondaryColor
                   : existing.secondaryColor,
-              managerName: typeof body.managerName === 'string' ? body.managerName.trim() : existing.managerName,
+              managerName: nextManagerNameForAssistants,
               managerEmail: typeof body.managerEmail === 'string' ? body.managerEmail.trim() : existing.managerEmail,
-              assistantManagers:
-                body.assistantManagers !== undefined
-                  ? serializeAssistantManagers(
-                      body.assistantManagers,
-                      typeof body.managerName === 'string'
-                        ? body.managerName.trim()
-                        : existing.managerName
-                    )
-                  : serializeAssistantManagers(
-                      existing.assistantManagers,
-                      typeof body.managerName === 'string'
-                        ? body.managerName.trim()
-                        : existing.managerName
-                    ),
+              managerPhotoUrl: cleanManagerPhoto,
+              assistantManagers: serializedAssistants.namesJson,
+              assistantManagerProfiles: serializedAssistants.profilesJson,
               homeVenueId:
                 body.homeVenueId !== undefined
                   ? Number(body.homeVenueId) > 0
@@ -5805,8 +5948,30 @@ async function startServer() {
           : [];
 
         // Validate that no player contributes events AFTER being sent off
+        // and that un-subbed bench players only participate in bookings (or substitution-on)
+        const [existingResForValidation] = await db
+          .select({ lineupsJson: matchResults.lineupsJson })
+          .from(matchResults)
+          .where(eq(matchResults.fixtureId, fId))
+          .limit(1);
+        const matchSquadRows = await db
+          .select()
+          .from(players)
+          .where(inArray(players.teamId, [fx.homeTeamId ?? 0, fx.awayTeamId ?? 0]));
+        let effectiveLineups: Record<string, unknown> | null = null;
+        if (lineups && typeof lineups === 'object') {
+          effectiveLineups = lineups as Record<string, unknown>;
+        } else if (existingResForValidation?.lineupsJson) {
+          try {
+            effectiveLineups = JSON.parse(existingResForValidation.lineupsJson) as Record<string, unknown>;
+          } catch {
+            effectiveLineups = null;
+          }
+        }
+
         const dismissedAtMinute = new Map<string, number>();
         const chronological = [...cleanEvents].sort((a, b) => a.minute - b.minute);
+        const processedPrior: typeof chronological = [];
         for (const ev of chronological) {
           const pKey = ev.playerId
             ? `${ev.teamId}:id:${ev.playerId}`
@@ -5831,9 +5996,58 @@ async function startServer() {
             });
             return;
           }
+
+          if (effectiveLineups) {
+            const teamSquad = matchSquadRows.filter((p) => p.teamId === ev.teamId);
+            const evStates = getFixturePlayerStates({
+              lineups: effectiveLineups as unknown as Parameters<typeof getFixturePlayerStates>[0]['lineups'],
+              events: processedPrior,
+              squadPlayers: teamSquad,
+              teamId: ev.teamId,
+              isHome: ev.teamId === fx.homeTeamId,
+            });
+            if (evStates.hasConfirmedLineup) {
+              if (
+                (ON_PITCH_RESTRICTED_EVENT_TYPES as string[]).includes(ev.eventType) &&
+                (ev.playerId || ev.playerName) &&
+                !evStates.isOnPitch(ev.playerId, ev.playerName)
+              ) {
+                res.status(400).json({
+                  error: `${ev.playerName || 'Selected player'} is on the substitute bench and cannot record an on-pitch ${ev.eventType.replace(/_/g, ' ')} event (${ev.minute}').`,
+                });
+                return;
+              }
+              if (
+                (ev.eventType === 'goal' || ev.eventType === 'penalty_goal') &&
+                (ev.assistPlayerId || ev.assistPlayerName) &&
+                !evStates.isOnPitch(ev.assistPlayerId, ev.assistPlayerName)
+              ) {
+                res.status(400).json({
+                  error: `${ev.assistPlayerName || 'Assisting player'} is on the substitute bench and cannot record an assist (${ev.minute}').`,
+                });
+                return;
+              }
+              if (ev.eventType === 'substitution') {
+                if ((ev.playerId || ev.playerName) && evStates.isOnPitch(ev.playerId, ev.playerName)) {
+                  res.status(400).json({
+                    error: `${ev.playerName || 'Player'} is already on the pitch (${ev.minute}').`,
+                  });
+                  return;
+                }
+                if ((ev.assistPlayerId || ev.assistPlayerName) && !evStates.isOnPitch(ev.assistPlayerId, ev.assistPlayerName)) {
+                  res.status(400).json({
+                    error: `${ev.assistPlayerName || 'Player'} is not currently on the pitch to be substituted off (${ev.minute}').`,
+                  });
+                  return;
+                }
+              }
+            }
+          }
+
           if (pKey && (ev.eventType === 'red_card' || ev.eventType === 'second_yellow')) {
             dismissedAtMinute.set(pKey, ev.minute);
           }
+          processedPrior.push(ev);
         }
 
         const derivedStats = deriveStatsFromEvents(
@@ -6939,6 +7153,13 @@ async function startServer() {
               });
               if (statesAtGoal.isSentOff(nextAssistId, matchedSquadAssist?.fullName || rawAssistName)) {
                 validationError = `${rawAssistName} had already been sent off before this goal.`;
+                return null;
+              }
+              if (
+                statesAtGoal.hasConfirmedLineup &&
+                !statesAtGoal.isOnPitch(nextAssistId, matchedSquadAssist?.fullName || rawAssistName)
+              ) {
+                validationError = `${rawAssistName} is on the substitute bench and cannot record an assist.`;
                 return null;
               }
             }

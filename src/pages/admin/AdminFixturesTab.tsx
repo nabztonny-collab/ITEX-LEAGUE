@@ -6,6 +6,7 @@ import type { FixtureItem, PlayerItem, Season, TeamDetail, Venue } from '../../t
 import { formatDateShort, statusLabel } from '../../utils/format.ts';
 import { formatLiveClockBadge, getDisplayLiveMinute, useLiveClockTick } from '../../utils/liveClock.ts';
 import {
+  BOOKING_EVENT_TYPES,
   FIXTURE_STAGES,
   MATCH_EVENT_TYPES,
   ON_PITCH_RESTRICTED_EVENT_TYPES,
@@ -22,6 +23,12 @@ import {
   stageUsesMatchdayNumber,
 } from '../../utils/matchHelpers.ts';
 import type { MatchLineups } from '../../types/league.ts';
+
+const SUB_OPTION_STYLE = {
+  color: '#FB923C',
+  backgroundColor: '#2B1404',
+  fontWeight: 700,
+} as const;
 
 const EVENT_TYPE_LABELS: Record<string, string> = {
   goal: 'Goal (+1)',
@@ -1316,6 +1323,12 @@ export function AdminFixturesTab({
                         value={liveEventType}
                         onChange={(e) => {
                           const nextEv = e.target.value;
+                          const nextIsBooking = BOOKING_EVENT_TYPES.includes(nextEv as never);
+                          const nextIsSub = nextEv === 'substitution';
+                          const currentIsBench =
+                            playerStates.hasConfirmedLineup &&
+                            (Boolean(livePlayerId) || Boolean(livePlayerName.trim())) &&
+                            !playerStates.isOnPitch(livePlayerId ? Number(livePlayerId) : null, livePlayerName);
                           setLiveEventType(nextEv);
                           if (nextEv === 'second_yellow') {
                             setLiveDismissalReason('second_yellow');
@@ -1325,6 +1338,12 @@ export function AdminFixturesTab({
                             setLiveDismissalReason('violent_conduct');
                           } else if (nextEv === 'save') {
                             autoSelectActiveGkForTeam(selectedTeamIdNum);
+                          } else if (currentIsBench && !nextIsBooking && !nextIsSub) {
+                            setLivePlayerId('');
+                            setLivePlayerName('');
+                          }
+                          if (nextEv !== 'goal' && nextEv !== 'substitution') {
+                            setLiveAssistName('');
                           }
                         }}
                         className={`sm:col-span-3 min-h-[36px] px-2 rounded-lg bg-[#071428] border text-xs font-semibold ${
@@ -1412,7 +1431,7 @@ export function AdminFixturesTab({
                                     <option
                                       key={`subon-${p.playerId ?? p.fullName}`}
                                       value={p.playerId ?? ''}
-                                      style={{ color: '#FCD34D', backgroundColor: '#1B190B' }}
+                                      style={SUB_OPTION_STYLE}
                                     >
                                       #{p.shirtNumber ?? '-'} {resolveShortJerseyName(p.fullName, p.jerseyName)} · SUB BENCH
                                     </option>
@@ -1449,8 +1468,8 @@ export function AdminFixturesTab({
                                     })}
                                   </optgroup>
                                 )}
-                                {benchOpts.length > 0 && (
-                                  <optgroup label="Substitutes (Bench)">
+                                {BOOKING_EVENT_TYPES.includes(liveEventType as never) && benchOpts.length > 0 && (
+                                  <optgroup label="Substitutes (Bench — Bookings Only)">
                                     {benchOpts.map((p) => {
                                       const hasYl =
                                         liveEventType === 'yellow_card' &&
@@ -1459,7 +1478,7 @@ export function AdminFixturesTab({
                                         <option
                                           key={`bench-${p.playerId ?? p.fullName}`}
                                           value={p.playerId ?? ''}
-                                          style={{ color: '#FCD34D', backgroundColor: '#1B190B' }}
+                                          style={SUB_OPTION_STYLE}
                                         >
                                           #{p.shirtNumber ?? '-'} {resolveShortJerseyName(p.fullName, p.jerseyName)} · SUB BENCH
                                           {hasYl ? ' [BOOKED -> 2ND YELLOW = RED]' : ''}
@@ -1533,22 +1552,6 @@ export function AdminFixturesTab({
                                     #{p.shirtNumber ?? '-'} {resolveShortJerseyName(p.fullName, p.jerseyName)} (XI)
                                   </option>
                                 ))}
-                              {benchOpts
-                                .filter((p) => String(p.playerId) !== livePlayerId)
-                                .map((p) => (
-                                  <option
-                                    key={`a-bn-${p.playerId ?? p.fullName}`}
-                                    value={p.fullName}
-                                    style={{ color: '#FCD34D', backgroundColor: '#1B190B' }}
-                                  >
-                                    #{p.shirtNumber ?? '-'} {resolveShortJerseyName(p.fullName, p.jerseyName)} · SUB BENCH
-                                  </option>
-                                ))}
-                              {sentOffOpts.map((p) => (
-                                <option key={`a-off-${p.playerId ?? p.fullName}`} value={p.fullName}>
-                                  #{p.shirtNumber ?? '-'} {resolveShortJerseyName(p.fullName, p.jerseyName)} · SENT OFF
-                                </option>
-                              ))}
                             </select>
                           ) : isRedEv ? (
                             <select

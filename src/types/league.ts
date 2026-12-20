@@ -64,6 +64,12 @@ export interface Venue {
   isActive: boolean;
 }
 
+export interface AssistantManagerProfile {
+  name: string;
+  photoUrl?: string;
+  bio?: string;
+}
+
 export interface TeamSummary {
   id: number;
   name: string;
@@ -72,7 +78,9 @@ export interface TeamSummary {
   primaryColor: string;
   secondaryColor: string;
   managerName?: string;
+  managerPhotoUrl?: string;
   assistantManagers?: string[];
+  assistantManagerProfiles?: AssistantManagerProfile[];
   form?: string;
   standing?: {
     position: number;
@@ -182,6 +190,8 @@ export interface MatchLineups {
   awayFormation: string;
   homeManager: string;
   awayManager: string;
+  homeManagerPhotoUrl?: string;
+  awayManagerPhotoUrl?: string;
   homeKitColor?: string;
   homeNumberColor?: string;
   homeGkKitColor?: string;
@@ -327,7 +337,9 @@ export interface TeamDetail {
   secondaryColor: string;
   managerName: string;
   managerEmail: string;
+  managerPhotoUrl?: string;
   assistantManagers?: string[];
+  assistantManagerProfiles?: AssistantManagerProfile[];
   homeVenueId: number | null;
   homeVenueName?: string;
   homeVenue?: Venue | null;
@@ -487,6 +499,7 @@ export interface HeroSlideshowConfig {
   transitionEffect: HeroTransitionEffect;
   transitionDurationMs: number;
   showSlideIndicators: boolean;
+  categories?: string[];
   slides: HeroSlideItem[];
 }
 

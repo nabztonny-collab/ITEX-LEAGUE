@@ -117,6 +117,7 @@ export const DEFAULT_HERO_CONFIG: HeroConfig = {
     transitionEffect: 'crossfade',
     transitionDurationMs: 1100,
     showSlideIndicators: true,
+    categories: [...HERO_SLIDE_CATEGORIES],
     slides: DEFAULT_HERO_SLIDES,
   },
   effects: {
@@ -172,7 +173,7 @@ export const DEFAULT_CONTENT_CONFIG: ContentConfig = {
   sectionTitles: {
     latestResults: 'Latest Results',
     upcomingFixtures: 'Upcoming Fixtures',
-    topStandings: 'League Standings (Top 5)',
+    topStandings: 'League Standings (Top 3)',
     topScorers: 'Top Scorers',
     featuredTeams: 'Participating Clubs',
     recentNews: 'Recent Announcements',

@@ -434,16 +434,49 @@ export function getFixturePlayerStates(params: {
   const benchIds = new Set<number>();
   const benchNames = new Set<string>();
 
+  const addNameVariants = (target: Set<string>, name?: string | null, jerseyName?: string | null) => {
+    const raw = (name || '').trim();
+    const jn = (jerseyName || '').trim();
+    if (raw) target.add(raw.toLowerCase());
+    if (jn) target.add(jn.toLowerCase());
+    if (raw || jn) {
+      const shortNm = resolveShortJerseyName(raw, jn).trim().toLowerCase();
+      if (shortNm) target.add(shortNm);
+    }
+  };
+  const matchSquad = (playerId?: number | null, playerName?: string | null) => {
+    if (playerId && playerId > 0) {
+      const byId = squadPlayers.find((p) => p.id === playerId);
+      if (byId) return byId;
+    }
+    const nm = (playerName || '').trim().toLowerCase();
+    if (!nm) return undefined;
+    return squadPlayers.find(
+      (p) =>
+        p.fullName.trim().toLowerCase() === nm ||
+        (p.jerseyName || '').trim().toLowerCase() === nm ||
+        resolveShortJerseyName(p.fullName, p.jerseyName).trim().toLowerCase() === nm
+    );
+  };
+
   if (hasConfirmedLineup) {
     for (const s of startingRaw) {
       if (s.playerId && s.playerId > 0) onPitchIds.add(s.playerId);
-      if (s.name?.trim()) onPitchNames.add(s.name.trim().toLowerCase());
-      if (s.jerseyName?.trim()) onPitchNames.add(s.jerseyName.trim().toLowerCase());
+      addNameVariants(onPitchNames, s.name, s.jerseyName);
+      const sq = matchSquad(s.playerId, s.name);
+      if (sq) {
+        onPitchIds.add(sq.id);
+        addNameVariants(onPitchNames, sq.fullName, sq.jerseyName);
+      }
     }
     for (const b of subsRaw) {
       if (b.playerId && b.playerId > 0) benchIds.add(b.playerId);
-      if (b.name?.trim()) benchNames.add(b.name.trim().toLowerCase());
-      if (b.jerseyName?.trim()) benchNames.add(b.jerseyName.trim().toLowerCase());
+      addNameVariants(benchNames, b.name, b.jerseyName);
+      const sq = matchSquad(b.playerId, b.name);
+      if (sq) {
+        benchIds.add(sq.id);
+        addNameVariants(benchNames, sq.fullName, sq.jerseyName);
+      }
     }
 
     const sortedSubs = [...teamEvents]
@@ -452,6 +485,7 @@ export function getFixturePlayerStates(params: {
 
     for (const sub of sortedSubs) {
       // Sub On: playerId / playerName
+      const inSq = matchSquad(sub.playerId, sub.playerName);
       if (sub.playerId && sub.playerId > 0) {
         benchIds.delete(sub.playerId);
         onPitchIds.add(sub.playerId);
@@ -461,7 +495,18 @@ export function getFixturePlayerStates(params: {
         benchNames.delete(subInNm);
         onPitchNames.add(subInNm);
       }
+      if (inSq) {
+        benchIds.delete(inSq.id);
+        onPitchIds.add(inSq.id);
+        const variants = new Set<string>();
+        addNameVariants(variants, inSq.fullName, inSq.jerseyName);
+        variants.forEach((v) => {
+          benchNames.delete(v);
+          onPitchNames.add(v);
+        });
+      }
       // Sub Off: assistPlayerId / assistPlayerName
+      const outSq = matchSquad(sub.assistPlayerId, sub.assistPlayerName);
       if (sub.assistPlayerId && sub.assistPlayerId > 0) {
         onPitchIds.delete(sub.assistPlayerId);
         benchIds.add(sub.assistPlayerId);
@@ -470,6 +515,16 @@ export function getFixturePlayerStates(params: {
         const subOutNm = sub.assistPlayerName.trim().toLowerCase();
         onPitchNames.delete(subOutNm);
         benchNames.add(subOutNm);
+      }
+      if (outSq) {
+        onPitchIds.delete(outSq.id);
+        benchIds.add(outSq.id);
+        const variants = new Set<string>();
+        addNameVariants(variants, outSq.fullName, outSq.jerseyName);
+        variants.forEach((v) => {
+          onPitchNames.delete(v);
+          benchNames.add(v);
+        });
       }
     }
   }

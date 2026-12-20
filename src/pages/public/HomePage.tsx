@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowRight, Calendar, ChevronRight, MapPin, Megaphone, Newspaper, ShieldAlert, Users } from 'lucide-react';
+import { ArrowRight, Calendar, ChevronRight, MapPin, Megaphone, Newspaper, ShieldAlert } from 'lucide-react';
 import { AnimatedHero } from '../../components/AnimatedHero.tsx';
 import { ClubFormModal } from '../../components/ClubFormModal.tsx';
 import { FormBadges } from '../../components/FormBadges.tsx';
@@ -293,7 +293,7 @@ export function HomePage({
               </p>
             ) : (
               <div className="space-y-3">
-                {data.latestResults.map((match) => (
+                {data.latestResults.slice(0, 3).map((match) => (
                   <div
                     key={match.id}
                     role="button"
@@ -427,7 +427,7 @@ export function HomePage({
               </p>
             ) : (
               <div className="space-y-3">
-                {data.upcomingFixtures.map((fx) => (
+                {data.upcomingFixtures.slice(0, 3).map((fx) => (
                   <div
                     key={fx.id}
                     role="button"
@@ -513,9 +513,9 @@ export function HomePage({
           )}
         </div>
 
-        {/* Right Column (5 cols): Top 5 Standings & Top Scorers */}
+        {/* Right Column (5 cols): Top 3 Standings & Top Scorers */}
         <div className="lg:col-span-5 space-y-6">
-          {/* League Standings Top 5 (or Group Stage Preview) */}
+          {/* League Standings Top 3 (or Group Stage Preview) */}
           {content.sections.showTopStandings && (
             <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl overflow-hidden shadow-xs">
               <div className="px-4 sm:px-5 py-4 flex items-center justify-between border-b border-slate-200 dark:border-[#1B335C]">
@@ -524,7 +524,7 @@ export function HomePage({
                   <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white tracking-wide">
                     {data?.showMainLeagueTable === false && data.groupTables && data.groupTables.length > 0
                       ? `${data.groupTables[0].groupName} Standings`
-                      : content.sectionTitles.topStandings || 'League Standings (Top 5)'}
+                      : (content.sectionTitles.topStandings || 'League Standings (Top 3)').replace(/Top\s+5/i, 'Top 3')}
                   </h2>
                   {data?.hasLiveTableAdjustments && (
                     <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
@@ -544,8 +544,8 @@ export function HomePage({
             {(() => {
               const displayRows =
                 data?.showMainLeagueTable === false && data.groupTables && data.groupTables.length > 0
-                  ? data.groupTables[0].standings.slice(0, 5)
-                  : data?.topStandings || [];
+                  ? data.groupTables[0].standings.slice(0, 3)
+                  : (data?.topStandings || []).slice(0, 3);
               return (
                 <div className="w-full overflow-hidden">
                   <table className="w-full table-auto border-collapse text-[11px] sm:text-sm">
@@ -659,7 +659,7 @@ export function HomePage({
                 </p>
               ) : (
                 <div className="divide-y divide-slate-200 dark:divide-[#172D52]">
-                  {data.topScorers.map((sc, idx) => (
+                  {data.topScorers.slice(0, 3).map((sc, idx) => (
                     <button
                       key={`${sc.playerName}-${sc.teamId}`}
                       type="button"
@@ -694,52 +694,6 @@ export function HomePage({
         </div>
       </div>
 
-      {/* Featured Teams */}
-      {content.sections.showFeaturedTeams && (
-        <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-4 sm:p-5 shadow-xs">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <Users className="w-5 h-5 text-[#1D6FF2] dark:text-[#F5C518]" />
-              <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-wide">
-                {content.sectionTitles.featuredTeams || 'Participating Clubs'}
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('/teams')}
-              className="text-xs sm:text-sm font-semibold text-[#1D6FF2] dark:text-[#60A5FA] hover:text-[#0A2558] dark:hover:text-white inline-flex items-center gap-1"
-            >
-              Team Directory <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            {data?.featuredTeams.map((team) => (
-              <button
-                key={team.id}
-                type="button"
-                onClick={() => onNavigate(`/team/${team.id}`)}
-                className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#1A335C] hover:border-[#1D6FF2] rounded-xl p-3.5 flex flex-col items-center text-center gap-2 transition-colors"
-              >
-                <TeamBadge
-                  name={team.name}
-                  shortName={team.shortName}
-                  badgeUrl={team.badgeUrl}
-                  primaryColor={team.primaryColor}
-                  secondaryColor={team.secondaryColor}
-                  size={48}
-                />
-                <div>
-                  <p className="text-sm font-bold text-slate-900 dark:text-white truncate max-w-[140px]">{team.name}</p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[140px]">
-                    {team.motto || 'ITEX Club'}
-                  </p>
-                </div>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-
       {/* Recent Announcements */}
       {content.sections.showRecentNews && (
         <section className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-4 sm:p-5 shadow-xs">
@@ -758,16 +712,16 @@ export function HomePage({
             All News <ArrowRight className="w-4 h-4" />
           </button>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {data?.recentNews.slice(0, 3).map((article) => (
+        <div className="grid grid-cols-1 gap-4">
+          {data?.recentNews.slice(0, 1).map((article) => (
             <button
               key={article.id}
               type="button"
               onClick={() => onNavigate(`/news?article=${article.id}`)}
-              className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#1A335C] hover:border-[#1D6FF2] rounded-xl overflow-hidden text-left flex flex-col transition-colors"
+              className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#1A335C] hover:border-[#1D6FF2] rounded-xl overflow-hidden text-left flex flex-col sm:flex-row transition-colors"
             >
               {article.imageUrl ? (
-                <div className="w-full h-40 bg-slate-100 dark:bg-[#050E1E] flex items-center justify-center overflow-hidden">
+                <div className="w-full sm:w-64 md:w-72 h-44 sm:h-40 shrink-0 bg-slate-100 dark:bg-[#050E1E] flex items-center justify-center overflow-hidden">
                   <img
                     src={article.imageUrl}
                     alt={article.title}
@@ -776,11 +730,11 @@ export function HomePage({
                   />
                 </div>
               ) : (
-                <div className="w-full h-40 bg-slate-200 dark:bg-[#102A54] flex items-center justify-center">
+                <div className="w-full sm:w-64 md:w-72 h-40 shrink-0 bg-slate-200 dark:bg-[#102A54] flex items-center justify-center">
                   <Calendar className="w-8 h-8 text-[#1D6FF2] dark:text-[#F5C518]" />
                 </div>
               )}
-              <div className="p-4 flex-1 flex flex-col justify-between gap-2">
+              <div className="p-4 flex-1 flex flex-col justify-between gap-2 min-w-0">
                 <div>
                   <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1">
                     <span className="text-[#1D6FF2] dark:text-[#F5C518] font-medium">
@@ -789,8 +743,8 @@ export function HomePage({
                     <span aria-hidden="true">·</span>
                     <span>{formatTimestamp(article.publishedAt || article.createdAt)}</span>
                   </div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-2">{article.title}</h3>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 line-clamp-2">{article.summary}</p>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white line-clamp-2">{article.title}</h3>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1 line-clamp-2">{article.summary}</p>
                 </div>
                 <span className="text-xs font-semibold text-[#1D6FF2] dark:text-[#60A5FA] inline-flex items-center gap-1">
                   Read update <ChevronRight className="w-3.5 h-3.5" />

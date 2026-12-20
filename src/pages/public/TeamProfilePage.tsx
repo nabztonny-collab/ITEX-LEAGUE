@@ -126,7 +126,24 @@ export function TeamProfilePage({
               {team.motto || 'ITEX League Member Club'}
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
-              <span>Head Coach: {team.managerName || 'TBA'}</span>
+              <span className="inline-flex items-center gap-1.5">
+                {team.managerPhotoUrl && (
+                  <img
+                    src={team.managerPhotoUrl}
+                    alt={team.managerName || 'Head Coach'}
+                    onClick={() =>
+                      setZoomPhoto({
+                        src: team.managerPhotoUrl!,
+                        alt: `${team.managerName || 'Head Coach'} (${team.name})`,
+                      })
+                    }
+                    title="Tap to zoom"
+                    className="w-6 h-6 rounded-full object-cover border border-[#1D6FF2]/40 dark:border-[#F5C518]/60 cursor-zoom-in shrink-0"
+                    referrerPolicy="no-referrer"
+                  />
+                )}
+                <span>Head Coach: {team.managerName || 'TBA'}</span>
+              </span>
               {team.assistantManagers && team.assistantManagers.length > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -267,6 +284,92 @@ export function TeamProfilePage({
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                 {team.description || 'Official registered club competing in the ITEX League.'}
               </p>
+            </div>
+
+            <div className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5 space-y-3">
+              <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white tracking-wide">
+                Coaching Staff
+              </h2>
+              <div className="space-y-3">
+                <div className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] rounded-xl p-3 flex items-start gap-3">
+                  {team.managerPhotoUrl ? (
+                    <img
+                      src={team.managerPhotoUrl}
+                      alt={team.managerName || 'Head Coach'}
+                      onClick={() =>
+                        setZoomPhoto({
+                          src: team.managerPhotoUrl!,
+                          alt: `${team.managerName || 'Head Coach'} (${team.name})`,
+                        })
+                      }
+                      title="Tap to zoom"
+                      className="w-12 h-12 rounded-full object-cover border-2 border-[#1D6FF2]/40 dark:border-[#F5C518]/60 cursor-zoom-in shrink-0"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-full bg-slate-200 dark:bg-[#13294E] border border-slate-300 dark:border-[#1E3A6B] flex items-center justify-center text-xs font-extrabold text-slate-600 dark:text-slate-300 shrink-0">
+                      HC
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                      {team.managerName || 'TBA'}
+                    </p>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-[#1D6FF2] dark:text-[#F5C518]">
+                      Head Coach
+                    </p>
+                  </div>
+                </div>
+
+                {(team.assistantManagerProfiles && team.assistantManagerProfiles.length > 0
+                  ? team.assistantManagerProfiles
+                  : (team.assistantManagers || []).map((name) => ({ name, photoUrl: '', bio: '' }))
+                ).map((asst, idx) => (
+                  <div
+                    key={`${asst.name}-${idx}`}
+                    className="bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#18315A] rounded-xl p-3 flex items-start gap-3"
+                  >
+                    {asst.photoUrl ? (
+                      <img
+                        src={asst.photoUrl}
+                        alt={asst.name}
+                        onClick={() =>
+                          setZoomPhoto({
+                            src: asst.photoUrl!,
+                            alt: `${asst.name} — Assistant Coach (${team.name})`,
+                          })
+                        }
+                        title="Tap to zoom"
+                        className="w-12 h-12 rounded-full object-cover border-2 border-[#1D6FF2]/40 dark:border-[#F5C518]/60 cursor-zoom-in shrink-0"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-full bg-slate-200 dark:bg-[#13294E] border border-slate-300 dark:border-[#1E3A6B] flex items-center justify-center text-xs font-extrabold text-slate-600 dark:text-slate-300 shrink-0">
+                        {asst.name
+                          .trim()
+                          .split(/\s+/)
+                          .filter(Boolean)
+                          .slice(0, 2)
+                          .map((w) => w[0]?.toUpperCase() || '')
+                          .join('') || 'AC'}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {asst.name}
+                      </p>
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        Assistant Coach
+                      </p>
+                      {asst.bio && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed whitespace-pre-line">
+                          {asst.bio}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
 
             <div className="bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-2xl p-5">

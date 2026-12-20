@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -10,6 +11,7 @@ import {
   History,
   Image as ImageIcon,
   Images,
+  Pencil,
   Plus,
   RotateCcw,
   Save,
@@ -17,6 +19,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { optimizeHeroPhotoForUpload, uploadMediaWithProgress } from '../../lib/mediaUpload.ts';
@@ -88,6 +91,9 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
   } | null>(null);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [newCaptionDraft, setNewCaptionDraft] = useState('');
+  const [editingCaptionIdx, setEditingCaptionIdx] = useState<number | null>(null);
+  const [editingCaptionVal, setEditingCaptionVal] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
@@ -98,6 +104,9 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
         slideshow: {
           ...DEFAULT_HERO_CONFIG.slideshow,
           ...(entry.draft.slideshow || {}),
+          categories: Array.isArray(entry.draft.slideshow?.categories)
+            ? entry.draft.slideshow.categories
+            : [...HERO_SLIDE_CATEGORIES],
           slides: ensureUniqueSlides(entry.draft.slideshow?.slides ?? DEFAULT_HERO_SLIDES),
         },
       });
@@ -106,6 +115,9 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
 
   const slideshow = form.slideshow ?? DEFAULT_HERO_CONFIG.slideshow;
   const slides = ensureUniqueSlides(slideshow.slides ?? []);
+  const slideCategories = Array.isArray(slideshow.categories)
+    ? slideshow.categories
+    : [...HERO_SLIDE_CATEGORIES];
   const enabledCount = slides.filter((s) => s.enabled).length;
 
   const updateSlideshow = (patch: Partial<HeroConfig['slideshow']>) => {
@@ -117,6 +129,53 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
         ...(patch.slides ? { slides: ensureUniqueSlides(patch.slides) } : {}),
       },
     }));
+  };
+
+  const addCaptionPreset = () => {
+    const clean = newCaptionDraft.trim().slice(0, 80);
+    if (!clean) return;
+    if (slideCategories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      setNewCaptionDraft('');
+      return;
+    }
+    updateSlideshow({ categories: [...slideCategories, clean] });
+    setNewCaptionDraft('');
+  };
+
+  const saveEditedCaptionPreset = (idx: number) => {
+    const oldVal = slideCategories[idx];
+    const clean = editingCaptionVal.trim().slice(0, 80);
+    if (!clean || !oldVal) return;
+    const nextCats = [...slideCategories];
+    const dupIdx = nextCats.findIndex((c, i) => i !== idx && c.toLowerCase() === clean.toLowerCase());
+    if (dupIdx !== -1) {
+      nextCats.splice(idx, 1);
+    } else {
+      nextCats[idx] = clean;
+    }
+    const nextSlides = slides.map((s) =>
+      s.category.trim().toLowerCase() === oldVal.trim().toLowerCase()
+        ? { ...s, category: clean }
+        : s
+    );
+    updateSlideshow({ categories: nextCats, slides: nextSlides });
+    setEditingCaptionIdx(null);
+    setEditingCaptionVal('');
+  };
+
+  const removeCaptionPreset = (idx: number) => {
+    const nextCats = slideCategories.filter((_, i) => i !== idx);
+    updateSlideshow({ categories: nextCats });
+    if (editingCaptionIdx === idx) {
+      setEditingCaptionIdx(null);
+      setEditingCaptionVal('');
+    }
+  };
+
+  const resetCaptionPresets = () => {
+    updateSlideshow({ categories: [...HERO_SLIDE_CATEGORIES] });
+    setEditingCaptionIdx(null);
+    setEditingCaptionVal('');
   };
 
   const runAction = async (mode: 'draft' | 'publish' | 'cancel' | 'restore') => {
@@ -201,7 +260,7 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
           id: `slide-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
           imageUrl: asset.url,
           title: cleanTitle.slice(0, 100),
-          category: 'Competitive football matches',
+          category: slideCategories[0] || 'Matchday Highlights',
           enabled: true,
         });
       } catch (err: unknown) {
@@ -549,22 +608,15 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
                         className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs font-semibold text-white"
                       />
 
-                      <select
-                        value={
-                          HERO_SLIDE_CATEGORIES.includes(slide.category as (typeof HERO_SLIDE_CATEGORIES)[number])
-                            ? slide.category
-                            : 'Competitive football matches'
-                        }
+                      <input
+                        type="text"
+                        list="hero-slide-caption-presets"
+                        value={slide.category}
                         onChange={(e) => updateSingleSlide(slide.id, { category: e.target.value })}
-                        aria-label={`Slide ${index + 1} category`}
+                        placeholder="Shown caption label (type custom or pick from list)"
+                        aria-label={`Slide ${index + 1} caption`}
                         className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-slate-200"
-                      >
-                        {HERO_SLIDE_CATEGORIES.map((cat) => (
-                          <option key={cat} value={cat}>
-                            {cat}
-                          </option>
-                        ))}
-                      </select>
+                      />
                     </div>
                   </div>
 
@@ -644,6 +696,142 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
             })}
           </div>
         )}
+
+        <datalist id="hero-slide-caption-presets">
+            {slideCategories.map((cat) => (
+              <option key={cat} value={cat} />
+            ))}
+          </datalist>
+
+          {/* Manage Slideshow Captions / Labels List */}
+          <div className="rounded-xl bg-[#071428]/70 border border-[#172D52] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-bold text-[#F5C518]">
+                  Slideshow Caption Labels List ({slideCategories.length})
+                </h4>
+                <p className="text-[11px] text-slate-400">
+                  Edit, rename, add, or remove labels here. Renaming a label updates any slide using it.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={resetCaptionPresets}
+                className="min-h-[30px] px-2.5 rounded-lg bg-[#0E2242] hover:bg-[#15315E] border border-[#1B335C] text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Reset Defaults
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                maxLength={80}
+                value={newCaptionDraft}
+                onChange={(e) => setNewCaptionDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addCaptionPreset();
+                  }
+                }}
+                placeholder="Add new caption label (e.g. Derby Day Atmosphere)"
+                className="flex-1 min-w-0 min-h-[36px] px-3 rounded-lg bg-[#091833] border border-[#1E3A6B] text-xs text-white"
+              />
+              <button
+                type="button"
+                onClick={addCaptionPreset}
+                className="min-h-[36px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D6FF2] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add
+              </button>
+            </div>
+
+            {slideCategories.length === 0 ? (
+              <p className="text-[11px] text-slate-400">
+                No preset labels yet. Add one above or type custom captions directly on each slide.
+              </p>
+            ) : (
+              <ul className="space-y-1.5">
+                {slideCategories.map((cat, idx) => (
+                  <li
+                    key={`${cat}-${idx}`}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#0E2242] border border-[#1B335C]"
+                  >
+                    {editingCaptionIdx === idx ? (
+                      <>
+                        <input
+                          type="text"
+                          maxLength={80}
+                          value={editingCaptionVal}
+                          onChange={(e) => setEditingCaptionVal(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              saveEditedCaptionPreset(idx);
+                            } else if (e.key === 'Escape') {
+                              setEditingCaptionIdx(null);
+                              setEditingCaptionVal('');
+                            }
+                          }}
+                          aria-label="Edit caption label"
+                          className="flex-1 min-w-0 min-h-[30px] px-2 rounded bg-[#071428] border border-[#F5C518] text-xs text-white"
+                        />
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => saveEditedCaptionPreset(idx)}
+                            aria-label="Save caption label"
+                            className="p-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCaptionIdx(null);
+                              setEditingCaptionVal('');
+                            }}
+                            aria-label="Cancel edit caption label"
+                            className="p-1.5 rounded bg-[#15315E] hover:bg-[#1D407A] text-slate-200"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-xs text-slate-100 truncate">{cat}</span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCaptionIdx(idx);
+                              setEditingCaptionVal(cat);
+                            }}
+                            aria-label={`Edit caption ${cat}`}
+                            className="p-1.5 rounded bg-[#15315E] hover:bg-[#1D407A] text-slate-200"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeCaptionPreset(idx)}
+                            aria-label={`Delete caption ${cat}`}
+                            className="p-1.5 rounded bg-red-950/60 hover:bg-red-900 border border-red-800/60 text-red-200"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
       </div>
 
       {/* Controls Grid: Slideshow Timing & Mode + Fallback & Readability */}
@@ -975,7 +1163,7 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
               id: `slide-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
               imageUrl: asset.url,
               title: asset.title || 'ITEX League Highlight',
-              category: 'Competitive football matches',
+              category: slideCategories[0] || 'Matchday Highlights',
               enabled: true,
             };
             setForm((prev) => {

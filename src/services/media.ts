@@ -91,7 +91,7 @@ export async function computeMediaUsageMap(onlyPublishedConfigs = false): Promis
   };
 
   const [allTeams, allPlayers, allNews, allConfigs] = await Promise.all([
-    db.select({ id: teams.id, name: teams.name, badgeUrl: teams.badgeUrl, teamPhotoUrl: teams.teamPhotoUrl }).from(teams),
+    db.select({ id: teams.id, name: teams.name, badgeUrl: teams.badgeUrl, teamPhotoUrl: teams.teamPhotoUrl, managerPhotoUrl: teams.managerPhotoUrl, assistantManagerProfiles: teams.assistantManagerProfiles }).from(teams),
     db.select({ id: players.id, fullName: players.fullName, photoUrl: players.photoUrl }).from(players),
     db.select({ id: newsAnnouncements.id, title: newsAnnouncements.title, status: newsAnnouncements.status, imageUrl: newsAnnouncements.imageUrl }).from(newsAnnouncements),
     db.select().from(siteConfigs),
@@ -103,6 +103,25 @@ export async function computeMediaUsageMap(onlyPublishedConfigs = false): Promis
     }
     for (const id of extractMediaIdsFromString(t.teamPhotoUrl)) {
       addRef(id, `Team Photo: ${t.name}`);
+    }
+    for (const id of extractMediaIdsFromString(t.managerPhotoUrl)) {
+      addRef(id, `Manager Photo: ${t.name}`);
+    }
+    if (t.assistantManagerProfiles) {
+      try {
+        const list = JSON.parse(t.assistantManagerProfiles);
+        if (Array.isArray(list)) {
+          for (const a of list) {
+            if (a && typeof a.photoUrl === 'string') {
+              for (const id of extractMediaIdsFromString(a.photoUrl)) {
+                addRef(id, `Assistant Coach Photo: ${t.name} (${String(a.name || 'Assistant')})`);
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore malformed JSON
+      }
     }
   }
 

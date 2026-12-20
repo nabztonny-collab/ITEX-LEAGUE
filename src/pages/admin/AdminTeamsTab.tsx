@@ -3,7 +3,7 @@ import { Archive, Check, Image as ImageIcon, Pencil, Plus, Power, RotateCcw, Tra
 import { authFetch } from '../../lib/firebase.ts';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
 import { MediaPickerModal } from '../../components/MediaPickerModal.tsx';
-import type { PlayerItem, RoleName, Season, TeamDetail, Venue } from '../../types/league.ts';
+import type { AssistantManagerProfile, PlayerItem, RoleName, Season, TeamDetail, Venue } from '../../types/league.ts';
 
 interface AdminTeam extends TeamDetail {
   hasHistoricalMatches: boolean;
@@ -39,12 +39,17 @@ export function AdminTeamsTab({
   const [secondaryColor, setSecondaryColor] = useState('#F5C518');
   const [managerName, setManagerName] = useState('');
   const [managerEmail, setManagerEmail] = useState('');
-  const [assistantManagers, setAssistantManagers] = useState<string[]>([]);
+  const [managerPhotoUrl, setManagerPhotoUrl] = useState('');
+  const [assistantProfiles, setAssistantProfiles] = useState<AssistantManagerProfile[]>([]);
   const [assistantDraft, setAssistantDraft] = useState('');
+  const [assistantDraftPhoto, setAssistantDraftPhoto] = useState('');
+  const [assistantDraftBio, setAssistantDraftBio] = useState('');
   const [editingAssistantIdx, setEditingAssistantIdx] = useState<number | null>(null);
   const [editingAssistantVal, setEditingAssistantVal] = useState('');
+  const [editingAssistantPhoto, setEditingAssistantPhoto] = useState('');
+  const [editingAssistantBio, setEditingAssistantBio] = useState('');
   const [homeVenueId, setHomeVenueId] = useState('');
-  const [pickerTarget, setPickerTarget] = useState<'badge' | 'photo' | null>(null);
+  const [pickerTarget, setPickerTarget] = useState<'badge' | 'photo' | 'manager' | 'assistant_draft' | 'assistant_edit' | null>(null);
   const [showArchivedClubs, setShowArchivedClubs] = useState(false);
 
   // Player form
@@ -71,10 +76,15 @@ export function AdminTeamsTab({
     setSecondaryColor('#F5C518');
     setManagerName('');
     setManagerEmail('');
-    setAssistantManagers([]);
+    setManagerPhotoUrl('');
+    setAssistantProfiles([]);
     setAssistantDraft('');
+    setAssistantDraftPhoto('');
+    setAssistantDraftBio('');
     setEditingAssistantIdx(null);
     setEditingAssistantVal('');
+    setEditingAssistantPhoto('');
+    setEditingAssistantBio('');
     setHomeVenueId('');
   };
 
@@ -90,10 +100,25 @@ export function AdminTeamsTab({
     setSecondaryColor(t.secondaryColor);
     setManagerName(t.managerName);
     setManagerEmail(t.managerEmail);
-    setAssistantManagers(Array.isArray(t.assistantManagers) ? t.assistantManagers : []);
+    setManagerPhotoUrl(t.managerPhotoUrl || '');
+    const initProfiles: AssistantManagerProfile[] =
+      Array.isArray(t.assistantManagerProfiles) && t.assistantManagerProfiles.length > 0
+        ? t.assistantManagerProfiles.map((p) => ({
+            name: p.name || '',
+            photoUrl: p.photoUrl || '',
+            bio: p.bio || '',
+          }))
+        : Array.isArray(t.assistantManagers)
+          ? t.assistantManagers.map((n) => ({ name: n, photoUrl: '', bio: '' }))
+          : [];
+    setAssistantProfiles(initProfiles);
     setAssistantDraft('');
+    setAssistantDraftPhoto('');
+    setAssistantDraftBio('');
     setEditingAssistantIdx(null);
     setEditingAssistantVal('');
+    setEditingAssistantPhoto('');
+    setEditingAssistantBio('');
     setHomeVenueId(t.homeVenueId ? String(t.homeVenueId) : '');
     setFeedback(null);
   };
@@ -105,12 +130,23 @@ export function AdminTeamsTab({
       setFeedback({ type: 'err', text: `${clean} is already set as Head Coach.` });
       return;
     }
-    if (assistantManagers.some((a) => a.toLowerCase() === clean.toLowerCase())) {
+    if (assistantProfiles.some((a) => a.name.toLowerCase() === clean.toLowerCase())) {
       setAssistantDraft('');
+      setAssistantDraftPhoto('');
+      setAssistantDraftBio('');
       return;
     }
-    setAssistantManagers((prev) => [...prev, clean]);
+    setAssistantProfiles((prev) => [
+      ...prev,
+      {
+        name: clean,
+        photoUrl: assistantDraftPhoto.trim(),
+        bio: assistantDraftBio.trim(),
+      },
+    ]);
     setAssistantDraft('');
+    setAssistantDraftPhoto('');
+    setAssistantDraftBio('');
   };
 
   const saveEditedAssistant = (idx: number) => {
@@ -120,18 +156,47 @@ export function AdminTeamsTab({
       setFeedback({ type: 'err', text: `${clean} is already set as Head Coach.` });
       return;
     }
-    setAssistantManagers((prev) => {
+    setAssistantProfiles((prev) => {
       const next = [...prev];
-      const dupIdx = next.findIndex((a, i) => i !== idx && a.toLowerCase() === clean.toLowerCase());
+      const dupIdx = next.findIndex((a, i) => i !== idx && a.name.toLowerCase() === clean.toLowerCase());
       if (dupIdx !== -1) {
         next.splice(idx, 1);
       } else {
-        next[idx] = clean;
+        next[idx] = {
+          name: clean,
+          photoUrl: editingAssistantPhoto.trim(),
+          bio: editingAssistantBio.trim(),
+        };
       }
       return next;
     });
     setEditingAssistantIdx(null);
     setEditingAssistantVal('');
+    setEditingAssistantPhoto('');
+    setEditingAssistantBio('');
+  };
+
+  const handleAssistantPhotoUpload = (
+    file: File | undefined,
+    target: 'draft' | 'edit'
+  ) => {
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setFeedback({ type: 'err', text: 'Please upload a PNG, JPEG, or WEBP assistant coach photo.' });
+      return;
+    }
+    if (file.size > 600_000) {
+      setFeedback({ type: 'err', text: 'Assistant coach profile picture must be under 600KB.' });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        if (target === 'draft') setAssistantDraftPhoto(reader.result);
+        else setEditingAssistantPhoto(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleBadgeUpload = (file: File | undefined) => {
@@ -153,22 +218,49 @@ export function AdminTeamsTab({
     reader.readAsDataURL(file);
   };
 
+  const handleManagerPhotoUpload = (file: File | undefined) => {
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setFeedback({ type: 'err', text: 'Please upload a PNG, JPEG, or WEBP manager photo.' });
+      return;
+    }
+    if (file.size > 600_000) {
+      setFeedback({ type: 'err', text: 'Manager profile picture must be under 600KB.' });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setManagerPhotoUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleTeamSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setFeedback(null);
     try {
-      const finalAssistants = [...assistantManagers];
+      const finalProfiles = assistantProfiles.map((p) => ({ ...p }));
       if (editingAssistantIdx !== null && editingAssistantVal.trim()) {
-        finalAssistants[editingAssistantIdx] = editingAssistantVal.trim();
+        finalProfiles[editingAssistantIdx] = {
+          name: editingAssistantVal.trim(),
+          photoUrl: editingAssistantPhoto.trim(),
+          bio: editingAssistantBio.trim(),
+        };
       }
       const pendingDraft = assistantDraft.trim();
       if (
         pendingDraft &&
         pendingDraft.toLowerCase() !== managerName.trim().toLowerCase() &&
-        !finalAssistants.some((a) => a.toLowerCase() === pendingDraft.toLowerCase())
+        !finalProfiles.some((a) => a.name.toLowerCase() === pendingDraft.toLowerCase())
       ) {
-        finalAssistants.push(pendingDraft);
+        finalProfiles.push({
+          name: pendingDraft,
+          photoUrl: assistantDraftPhoto.trim(),
+          bio: assistantDraftBio.trim(),
+        });
       }
       const payload = {
         name,
@@ -181,7 +273,9 @@ export function AdminTeamsTab({
         secondaryColor,
         managerName,
         managerEmail,
-        assistantManagers: finalAssistants,
+        managerPhotoUrl,
+        assistantManagers: finalProfiles.map((a) => a.name),
+        assistantManagerProfiles: finalProfiles,
         homeVenueId: homeVenueId ? Number(homeVenueId) : null,
         seasonId: activeSeasonId,
       };
@@ -444,6 +538,7 @@ export function AdminTeamsTab({
                       onClick={() => {
                         setManagerName('');
                         setManagerEmail('');
+                        setManagerPhotoUrl('');
                       }}
                       className="text-[11px] text-amber-300 hover:text-amber-200 underline"
                     >
@@ -461,98 +556,306 @@ export function AdminTeamsTab({
               </div>
             </div>
 
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                Manager / Head Coach Profile Picture
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                {managerPhotoUrl ? (
+                  <img
+                    src={managerPhotoUrl}
+                    alt={managerName || 'Head Coach'}
+                    className="w-11 h-11 rounded-full object-cover border-2 border-[#F5C518]/60 shrink-0"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <div className="w-11 h-11 rounded-full bg-[#071428] border border-[#1E3A6B] flex items-center justify-center text-[10px] font-bold text-slate-400 shrink-0">
+                    HC
+                  </div>
+                )}
+                <input
+                  value={managerPhotoUrl.startsWith('data:') ? 'Uploaded Manager Photo' : managerPhotoUrl}
+                  onChange={(e) => setManagerPhotoUrl(e.target.value)}
+                  placeholder="https://... or choose asset"
+                  className="flex-1 min-w-[120px] min-h-[42px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setPickerTarget('manager')}
+                  className="min-h-[42px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D6FF2] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                >
+                  <ImageIcon className="w-4 h-4" />
+                  Library
+                </button>
+                <label className="min-h-[42px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D407A] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0">
+                  <Upload className="w-4 h-4" />
+                  File
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => handleManagerPhotoUpload(e.target.files?.[0])}
+                    className="hidden"
+                  />
+                </label>
+                {managerPhotoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setManagerPhotoUrl('')}
+                    aria-label="Remove manager photo"
+                    className="min-h-[42px] px-2.5 rounded-lg bg-red-950/60 hover:bg-red-900 border border-red-800/60 text-red-200 text-xs font-semibold shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1">
+                Shown beside the coach name on the ground lineup and club profile.
+              </p>
+            </div>
+
             <div className="rounded-xl bg-[#071428]/70 border border-[#172D52] p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-semibold text-slate-200">
                   Assistant Managers / Coaches
                 </label>
                 <span className="text-[11px] text-slate-400">
-                  {assistantManagers.length} added
+                  {assistantProfiles.length} added
                 </span>
               </div>
-              <div className="flex items-center gap-2">
-                <input
-                  value={assistantDraft}
-                  onChange={(e) => setAssistantDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      addAssistantManager();
-                    }
-                  }}
-                  placeholder="Assistant coach name"
-                  className="flex-1 min-w-0 min-h-[38px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+
+              <div className="rounded-lg bg-[#0B1C38] border border-[#172D52] p-2.5 space-y-2">
+                <div className="flex items-center gap-2">
+                  {assistantDraftPhoto ? (
+                    <img
+                      src={assistantDraftPhoto}
+                      alt={assistantDraft || 'Assistant coach'}
+                      className="w-9 h-9 rounded-full object-cover border border-[#F5C518]/60 shrink-0"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <div className="w-9 h-9 rounded-full bg-[#071428] border border-[#1E3A6B] flex items-center justify-center text-[10px] font-bold text-slate-400 shrink-0">
+                      AC
+                    </div>
+                  )}
+                  <input
+                    value={assistantDraft}
+                    onChange={(e) => setAssistantDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addAssistantManager();
+                      }
+                    }}
+                    placeholder="Assistant coach name"
+                    className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={addAssistantManager}
+                    className="min-h-[36px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D6FF2] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    value={assistantDraftPhoto.startsWith('data:') ? 'Uploaded Assistant Photo' : assistantDraftPhoto}
+                    onChange={(e) => setAssistantDraftPhoto(e.target.value)}
+                    placeholder="Assistant photo URL (optional)"
+                    className="flex-1 min-w-[120px] min-h-[32px] px-2.5 rounded bg-[#071428] border border-[#1E3A6B] text-[11px] text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPickerTarget('assistant_draft')}
+                    className="min-h-[32px] px-2.5 rounded bg-[#15315E] hover:bg-[#1D6FF2] text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    Library
+                  </button>
+                  <label className="min-h-[32px] px-2.5 rounded bg-[#15315E] hover:bg-[#1D407A] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0">
+                    <Upload className="w-3.5 h-3.5" />
+                    File
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(e) => handleAssistantPhotoUpload(e.target.files?.[0], 'draft')}
+                      className="hidden"
+                    />
+                  </label>
+                  {assistantDraftPhoto && (
+                    <button
+                      type="button"
+                      onClick={() => setAssistantDraftPhoto('')}
+                      aria-label="Remove draft assistant photo"
+                      className="min-h-[32px] px-2 rounded bg-red-950/60 hover:bg-red-900 border border-red-800/60 text-red-200 text-[11px] shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={assistantDraftBio}
+                  onChange={(e) => setAssistantDraftBio(e.target.value)}
+                  placeholder="Short bio (coaching role, experience, licenses...)"
+                  className="w-full p-2 rounded bg-[#071428] border border-[#1E3A6B] text-[11px] text-white"
                 />
-                <button
-                  type="button"
-                  onClick={addAssistantManager}
-                  className="min-h-[38px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D6FF2] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Add
-                </button>
               </div>
-              {assistantManagers.length === 0 ? (
+
+              {assistantProfiles.length === 0 ? (
                 <p className="text-[11px] text-slate-400">
                   No assistants added yet. Head Coach appears by default on match lineups.
                 </p>
               ) : (
-                <ul className="space-y-1.5">
-                  {assistantManagers.map((assistant, idx) => (
+                <ul className="space-y-2">
+                  {assistantProfiles.map((assistant, idx) => (
                     <li
-                      key={`${assistant}-${idx}`}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#0E2242] border border-[#1B335C]"
+                      key={`${assistant.name}-${idx}`}
+                      className="px-2.5 py-2 rounded-lg bg-[#0E2242] border border-[#1B335C]"
                     >
                       {editingAssistantIdx === idx ? (
-                        <>
-                          <input
-                            value={editingAssistantVal}
-                            onChange={(e) => setEditingAssistantVal(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                saveEditedAssistant(idx);
-                              } else if (e.key === 'Escape') {
-                                setEditingAssistantIdx(null);
-                                setEditingAssistantVal('');
-                              }
-                            }}
-                            aria-label="Edit assistant coach name"
-                            className="flex-1 min-w-0 min-h-[30px] px-2 rounded bg-[#071428] border border-[#F5C518] text-xs text-white"
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-2">
+                            {editingAssistantPhoto ? (
+                              <img
+                                src={editingAssistantPhoto}
+                                alt={editingAssistantVal || 'Assistant coach'}
+                                className="w-9 h-9 rounded-full object-cover border border-[#F5C518]/60 shrink-0"
+                                referrerPolicy="no-referrer"
+                              />
+                            ) : (
+                              <div className="w-9 h-9 rounded-full bg-[#071428] border border-[#1E3A6B] flex items-center justify-center text-[10px] font-bold text-slate-400 shrink-0">
+                                AC
+                              </div>
+                            )}
+                            <input
+                              value={editingAssistantVal}
+                              onChange={(e) => setEditingAssistantVal(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  saveEditedAssistant(idx);
+                                } else if (e.key === 'Escape') {
+                                  setEditingAssistantIdx(null);
+                                  setEditingAssistantVal('');
+                                  setEditingAssistantPhoto('');
+                                  setEditingAssistantBio('');
+                                }
+                              }}
+                              aria-label="Edit assistant coach name"
+                              className="flex-1 min-w-0 min-h-[32px] px-2 rounded bg-[#071428] border border-[#F5C518] text-xs text-white"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              value={editingAssistantPhoto.startsWith('data:') ? 'Uploaded Assistant Photo' : editingAssistantPhoto}
+                              onChange={(e) => setEditingAssistantPhoto(e.target.value)}
+                              placeholder="Assistant photo URL (optional)"
+                              className="flex-1 min-w-[120px] min-h-[30px] px-2 rounded bg-[#071428] border border-[#1E3A6B] text-[11px] text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setPickerTarget('assistant_edit')}
+                              className="min-h-[30px] px-2 rounded bg-[#15315E] hover:bg-[#1D6FF2] text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0"
+                            >
+                              <ImageIcon className="w-3 h-3" />
+                              Library
+                            </button>
+                            <label className="min-h-[30px] px-2 rounded bg-[#15315E] hover:bg-[#1D407A] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0">
+                              <Upload className="w-3 h-3" />
+                              File
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                onChange={(e) => handleAssistantPhotoUpload(e.target.files?.[0], 'edit')}
+                                className="hidden"
+                              />
+                            </label>
+                            {editingAssistantPhoto && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingAssistantPhoto('')}
+                                aria-label="Remove assistant photo"
+                                className="min-h-[30px] px-1.5 rounded bg-red-950/60 hover:bg-red-900 border border-red-800/60 text-red-200 shrink-0"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                          <textarea
+                            rows={2}
+                            maxLength={500}
+                            value={editingAssistantBio}
+                            onChange={(e) => setEditingAssistantBio(e.target.value)}
+                            placeholder="Assistant coach bio..."
+                            className="w-full p-2 rounded bg-[#071428] border border-[#1E3A6B] text-[11px] text-white"
                           />
-                          <div className="flex items-center gap-1 shrink-0">
+                          <div className="flex items-center justify-end gap-1.5">
                             <button
                               type="button"
                               onClick={() => saveEditedAssistant(idx)}
                               aria-label="Save assistant coach"
-                              className="p-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white"
+                              className="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-semibold inline-flex items-center gap-1"
                             >
                               <Check className="w-3.5 h-3.5" />
+                              Save
                             </button>
                             <button
                               type="button"
                               onClick={() => {
                                 setEditingAssistantIdx(null);
                                 setEditingAssistantVal('');
+                                setEditingAssistantPhoto('');
+                                setEditingAssistantBio('');
                               }}
                               aria-label="Cancel edit assistant coach"
-                              className="p-1.5 rounded bg-[#15315E] hover:bg-[#1D407A] text-slate-200"
+                              className="px-2.5 py-1 rounded bg-[#15315E] hover:bg-[#1D407A] text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1"
                             >
                               <X className="w-3.5 h-3.5" />
+                              Cancel
                             </button>
                           </div>
-                        </>
+                        </div>
                       ) : (
-                        <>
-                          <span className="text-xs text-slate-100 truncate">{assistant}</span>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            {assistant.photoUrl ? (
+                              <img
+                                src={assistant.photoUrl}
+                                alt={assistant.name}
+                                className="w-9 h-9 rounded-full object-cover border border-[#F5C518]/50 shrink-0"
+                                referrerPolicy="no-referrer"
+                              />
+                            ) : (
+                              <div className="w-9 h-9 rounded-full bg-[#071428] border border-[#1E3A6B] flex items-center justify-center text-[10px] font-bold text-slate-400 shrink-0">
+                                AC
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-slate-100 truncate">
+                                {assistant.name}
+                              </p>
+                              {assistant.bio ? (
+                                <p className="text-[11px] text-slate-300/90 mt-0.5 line-clamp-2">
+                                  {assistant.bio}
+                                </p>
+                              ) : (
+                                <p className="text-[10px] text-slate-500 mt-0.5">No bio added</p>
+                              )}
+                            </div>
+                          </div>
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
                               onClick={() => {
                                 setEditingAssistantIdx(idx);
-                                setEditingAssistantVal(assistant);
+                                setEditingAssistantVal(assistant.name);
+                                setEditingAssistantPhoto(assistant.photoUrl || '');
+                                setEditingAssistantBio(assistant.bio || '');
                               }}
-                              aria-label={`Edit ${assistant}`}
+                              aria-label={`Edit ${assistant.name}`}
                               className="p-1.5 rounded bg-[#15315E] hover:bg-[#1D407A] text-slate-200"
                             >
                               <Pencil className="w-3.5 h-3.5" />
@@ -560,19 +863,21 @@ export function AdminTeamsTab({
                             <button
                               type="button"
                               onClick={() => {
-                                setAssistantManagers((prev) => prev.filter((_, i) => i !== idx));
+                                setAssistantProfiles((prev) => prev.filter((_, i) => i !== idx));
                                 if (editingAssistantIdx === idx) {
                                   setEditingAssistantIdx(null);
                                   setEditingAssistantVal('');
+                                  setEditingAssistantPhoto('');
+                                  setEditingAssistantBio('');
                                 }
                               }}
-                              aria-label={`Remove ${assistant}`}
+                              aria-label={`Remove ${assistant.name}`}
                               className="p-1.5 rounded bg-red-950/60 hover:bg-red-900 border border-red-800/60 text-red-200"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                        </>
+                        </div>
                       )}
                     </li>
                   ))}
@@ -797,13 +1102,42 @@ export function AdminTeamsTab({
                           {t.isArchived ? 'Archived' : t.isActive ? 'Active' : 'Deactivated'}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-400">
-                        Head Coach: {t.managerName || 'TBA'} · {t.players.filter((p) => p.isActive).length} Squad Players
-                      </p>
+                      <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5">
+                        {t.managerPhotoUrl && (
+                          <img
+                            src={t.managerPhotoUrl}
+                            alt={t.managerName || 'Head Coach'}
+                            className="w-5 h-5 rounded-full object-cover border border-[#F5C518]/50 shrink-0"
+                            referrerPolicy="no-referrer"
+                          />
+                        )}
+                        <span className="truncate">
+                          Head Coach: {t.managerName || 'TBA'} · {t.players.filter((p) => p.isActive).length} Squad Players
+                        </span>
+                      </div>
                       {t.assistantManagers && t.assistantManagers.length > 0 && (
-                        <p className="text-[11px] text-slate-400/90 mt-0.5 truncate">
-                          Assistants: {t.assistantManagers.join(', ')}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          {(t.assistantManagerProfiles && t.assistantManagerProfiles.length > 0
+                            ? t.assistantManagerProfiles
+                            : t.assistantManagers.map((n) => ({ name: n, photoUrl: '', bio: '' }))
+                          ).map((asst, i) => (
+                            <span
+                              key={`${asst.name}-${i}`}
+                              title={asst.bio || asst.name}
+                              className="inline-flex items-center gap-1 text-[11px] text-slate-300 bg-[#071428] border border-[#1E3A6B] rounded-full px-1.5 py-0.5"
+                            >
+                              {asst.photoUrl && (
+                                <img
+                                  src={asst.photoUrl}
+                                  alt={asst.name}
+                                  className="w-4 h-4 rounded-full object-cover shrink-0"
+                                  referrerPolicy="no-referrer"
+                                />
+                              )}
+                              <span className="truncate max-w-[140px]">{asst.name}</span>
+                            </span>
+                          ))}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -948,14 +1282,25 @@ export function AdminTeamsTab({
 
       <MediaPickerModal
         open={Boolean(pickerTarget)}
-        title={pickerTarget === 'badge' ? 'Select or Upload Team Badge' : 'Select or Upload Club Photograph'}
+        title={
+          pickerTarget === 'badge'
+            ? 'Select or Upload Team Badge'
+            : pickerTarget === 'manager'
+              ? 'Select or Upload Manager Profile Picture'
+              : pickerTarget === 'assistant_draft' || pickerTarget === 'assistant_edit'
+                ? 'Select or Upload Assistant Coach Picture'
+                : 'Select or Upload Club Photograph'
+        }
         defaultCategory={pickerTarget === 'badge' ? 'team_badges' : 'team_photos'}
         allowedMediaTypes={['image']}
-        cropAspectRatio={pickerTarget === 'badge' ? 1 : 16 / 9}
+        cropAspectRatio={pickerTarget === 'photo' ? 16 / 9 : 1}
         onClose={() => setPickerTarget(null)}
         onSelect={(asset) => {
           if (pickerTarget === 'badge') setBadgeUrl(asset.url);
           if (pickerTarget === 'photo') setTeamPhotoUrl(asset.url);
+          if (pickerTarget === 'manager') setManagerPhotoUrl(asset.url);
+          if (pickerTarget === 'assistant_draft') setAssistantDraftPhoto(asset.url);
+          if (pickerTarget === 'assistant_edit') setEditingAssistantPhoto(asset.url);
         }}
       />
     </div>

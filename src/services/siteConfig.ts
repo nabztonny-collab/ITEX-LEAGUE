@@ -189,11 +189,28 @@ export function sanitizeHeroConfig(input: unknown): HeroConfig {
         imageUrl: safeImageUrl,
         ...(safeMobileUrl ? { mobileImageUrl: safeMobileUrl } : {}),
         title: typeof item.title === 'string' ? item.title.trim().slice(0, 120) : 'ITEX League Highlight',
-        category: typeof item.category === 'string' && item.category.trim() ? item.category.trim().slice(0, 60) : 'Competitive football matches',
+        category: typeof item.category === 'string' ? item.category.trim().slice(0, 80) : 'Matchday Highlights',
         enabled: item.enabled !== undefined ? Boolean(item.enabled) : true,
       });
     }
     slides = cleaned;
+  }
+
+  let categories: string[] = [...(DEFAULT_HERO_CONFIG.slideshow.categories ?? [])];
+  if (Array.isArray(rawSlideshow.categories)) {
+    const seenCats = new Set<string>();
+    const cleanedCats: string[] = [];
+    for (const c of rawSlideshow.categories) {
+      if (typeof c !== 'string') continue;
+      const clean = c.trim().slice(0, 80);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seenCats.has(key)) continue;
+      seenCats.add(key);
+      cleanedCats.push(clean);
+      if (cleanedCats.length >= 40) break;
+    }
+    categories = cleanedCats;
   }
 
   return {
@@ -215,6 +232,7 @@ export function sanitizeHeroConfig(input: unknown): HeroConfig {
         rawSlideshow.showSlideIndicators !== undefined
           ? Boolean(rawSlideshow.showSlideIndicators)
           : DEFAULT_HERO_CONFIG.slideshow.showSlideIndicators,
+      categories,
       slides,
     },
     effects: {

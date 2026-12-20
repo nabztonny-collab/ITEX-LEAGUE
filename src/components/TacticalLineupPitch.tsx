@@ -14,6 +14,7 @@ import {
   SecondYellowCardIcon,
   YellowCardIcon,
 } from './MatchEventIcons.tsx';
+import { ImageLightboxModal } from './ImageLightboxModal.tsx';
 import { TeamBadge } from './TeamBadge.tsx';
 import {
   formatEventMinuteCore,
@@ -266,6 +267,59 @@ export function TacticalLineupPitch({
     position: string;
     tags: string[];
   } | null>(null);
+  const [zoomCoach, setZoomCoach] = useState<{ src: string; alt: string } | null>(null);
+
+  const resolveCoachDetails = (
+    explicitPhoto: string | undefined,
+    selectedName: string,
+    teamHeadCoach: string | undefined,
+    teamPhoto: string | undefined,
+    assistantProfiles: Array<{ name: string; photoUrl?: string; bio?: string }> | undefined
+  ) => {
+    const sel = selectedName.trim().toLowerCase();
+    const head = (teamHeadCoach || '').trim().toLowerCase();
+    const isHead = !sel || (Boolean(head) && sel === head);
+    const asst =
+      !isHead && Array.isArray(assistantProfiles)
+        ? assistantProfiles.find((a) => a.name.trim().toLowerCase() === sel)
+        : undefined;
+    const cleanExplicit = (explicitPhoto || '').trim();
+    const photo = isHead
+      ? (teamPhoto || '').trim() || cleanExplicit
+      : (asst?.photoUrl || '').trim() || cleanExplicit;
+    const role = isHead ? 'Head Coach' : asst ? 'Assistant Coach' : 'Coach';
+    const bio = asst?.bio?.trim() || '';
+    return { photo, role, bio };
+  };
+
+  const getCoachInitials = (name: string) => {
+    const parts = name
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (parts.length === 0) return 'HC';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  };
+
+  const homeCoachName = (lineups.homeManager || match.homeTeam?.managerName || '').trim();
+  const awayCoachName = (lineups.awayManager || match.awayTeam?.managerName || '').trim();
+  const homeCoach = resolveCoachDetails(
+    lineups.homeManagerPhotoUrl,
+    homeCoachName,
+    match.homeTeam?.managerName,
+    match.homeTeam?.managerPhotoUrl,
+    match.homeTeam?.assistantManagerProfiles
+  );
+  const awayCoach = resolveCoachDetails(
+    lineups.awayManagerPhotoUrl,
+    awayCoachName,
+    match.awayTeam?.managerName,
+    match.awayTeam?.managerPhotoUrl,
+    match.awayTeam?.assistantManagerProfiles
+  );
+  const homeCoachPhoto = homeCoach.photo;
+  const awayCoachPhoto = awayCoach.photo;
 
   const homeStarting = lineups.homeStarting || [];
   const awayStarting = lineups.awayStarting || [];
@@ -803,9 +857,31 @@ export function TacticalLineupPitch({
             {match.homeTeam?.name}
           </span>
         </div>
-        <span className="font-mono-tabular text-xs sm:text-sm font-extrabold text-[#F5C518] bg-[#071428]/70 px-2.5 py-0.5 rounded">
-          {lineups.homeFormation || '4-3-3'}
-        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          {homeCoachPhoto && (
+            <button
+              type="button"
+              onClick={() =>
+                setZoomCoach({
+                  src: homeCoachPhoto,
+                  alt: `${homeCoachName || 'Head Coach'} (${match.homeTeam?.name ?? 'Home'})`,
+                })
+              }
+              title={`Coach: ${homeCoachName || 'Head Coach'} (tap to zoom)`}
+              className="rounded-full overflow-hidden border border-[#F5C518]/75 shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
+            >
+              <img
+                src={homeCoachPhoto}
+                alt={homeCoachName || 'Home coach'}
+                className="w-7 h-7 object-cover block"
+                referrerPolicy="no-referrer"
+              />
+            </button>
+          )}
+          <span className="font-mono-tabular text-xs sm:text-sm font-extrabold text-[#F5C518] bg-[#071428]/70 px-2.5 py-0.5 rounded">
+            {lineups.homeFormation || '4-3-3'}
+          </span>
+        </div>
       </div>
 
       {/* Procedurally Generated Stadium Pitch Container */}
@@ -938,9 +1014,31 @@ export function TacticalLineupPitch({
             {match.awayTeam?.name}
           </span>
         </div>
-        <span className="font-mono-tabular text-xs sm:text-sm font-extrabold text-[#F5C518] bg-[#071428]/70 px-2.5 py-0.5 rounded">
-          {lineups.awayFormation || '4-2-3-1'}
-        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          {awayCoachPhoto && (
+            <button
+              type="button"
+              onClick={() =>
+                setZoomCoach({
+                  src: awayCoachPhoto,
+                  alt: `${awayCoachName || 'Head Coach'} (${match.awayTeam?.name ?? 'Away'})`,
+                })
+              }
+              title={`Coach: ${awayCoachName || 'Head Coach'} (tap to zoom)`}
+              className="rounded-full overflow-hidden border border-[#F5C518]/75 shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-[#F5C518]"
+            >
+              <img
+                src={awayCoachPhoto}
+                alt={awayCoachName || 'Away coach'}
+                className="w-7 h-7 object-cover block"
+                referrerPolicy="no-referrer"
+              />
+            </button>
+          )}
+          <span className="font-mono-tabular text-xs sm:text-sm font-extrabold text-[#F5C518] bg-[#071428]/70 px-2.5 py-0.5 rounded">
+            {lineups.awayFormation || '4-2-3-1'}
+          </span>
+        </div>
       </div>
 
       {/* Interactive Player Inspection Bar (shown only when a player is tapped) */}
@@ -1005,14 +1103,94 @@ export function TacticalLineupPitch({
           Coaches:
         </div>
         <div className="grid grid-cols-2 divide-x divide-slate-200 dark:divide-[#172D52] text-xs sm:text-sm">
-          <div className="py-3 px-4 font-semibold text-slate-900 dark:text-white truncate">
-            {lineups.homeManager || 'TBA'}
+          <div className="py-3 px-3 sm:px-4 flex items-center gap-2.5 min-w-0">
+            {homeCoachPhoto ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setZoomCoach({
+                    src: homeCoachPhoto,
+                    alt: `${homeCoachName || 'Head Coach'} (${match.homeTeam?.name ?? 'Home'})`,
+                  })
+                }
+                title="Tap to zoom"
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-full overflow-hidden border-2 border-[#1D6FF2]/40 dark:border-[#F5C518]/60 shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-[#1D6FF2]"
+              >
+                <img
+                  src={homeCoachPhoto}
+                  alt={homeCoachName || 'Home coach'}
+                  className="w-full h-full object-cover"
+                  referrerPolicy="no-referrer"
+                />
+              </button>
+            ) : (
+              <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-slate-200 dark:bg-[#13294E] border border-slate-300 dark:border-[#1E3A6B] flex items-center justify-center text-[11px] font-extrabold text-slate-600 dark:text-slate-300 shrink-0">
+                {getCoachInitials(homeCoachName)}
+              </span>
+            )}
+            <div className="min-w-0">
+              <p className="font-semibold text-slate-900 dark:text-white truncate">
+                {homeCoachName || 'TBA'}
+              </p>
+              <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wide">
+                {homeCoach.role}
+              </p>
+              {homeCoach.bio && (
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 line-clamp-2">
+                  {homeCoach.bio}
+                </p>
+              )}
+            </div>
           </div>
-          <div className="py-3 px-4 font-semibold text-slate-900 dark:text-white truncate">
-            {lineups.awayManager || 'TBA'}
+          <div className="py-3 px-3 sm:px-4 flex items-center gap-2.5 min-w-0">
+            {awayCoachPhoto ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setZoomCoach({
+                    src: awayCoachPhoto,
+                    alt: `${awayCoachName || 'Head Coach'} (${match.awayTeam?.name ?? 'Away'})`,
+                  })
+                }
+                title="Tap to zoom"
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-full overflow-hidden border-2 border-[#1D6FF2]/40 dark:border-[#F5C518]/60 shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-[#1D6FF2]"
+              >
+                <img
+                  src={awayCoachPhoto}
+                  alt={awayCoachName || 'Away coach'}
+                  className="w-full h-full object-cover"
+                  referrerPolicy="no-referrer"
+                />
+              </button>
+            ) : (
+              <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-slate-200 dark:bg-[#13294E] border border-slate-300 dark:border-[#1E3A6B] flex items-center justify-center text-[11px] font-extrabold text-slate-600 dark:text-slate-300 shrink-0">
+                {getCoachInitials(awayCoachName)}
+              </span>
+            )}
+            <div className="min-w-0">
+              <p className="font-semibold text-slate-900 dark:text-white truncate">
+                {awayCoachName || 'TBA'}
+              </p>
+              <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wide">
+                {awayCoach.role}
+              </p>
+              {awayCoach.bio && (
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 line-clamp-2">
+                  {awayCoach.bio}
+                </p>
+              )}
+            </div>
           </div>
         </div>
       </div>
+
+      <ImageLightboxModal
+        open={Boolean(zoomCoach)}
+        src={zoomCoach?.src || ''}
+        alt={zoomCoach?.alt || ''}
+        caption={zoomCoach?.alt}
+        onClose={() => setZoomCoach(null)}
+      />
     </div>
   );
 }
