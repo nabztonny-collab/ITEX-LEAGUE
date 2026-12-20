@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Check,
   CheckCircle2,
+  ChevronDown,
   Eye,
   EyeOff,
   Film,
@@ -94,7 +95,27 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
   const [newCaptionDraft, setNewCaptionDraft] = useState('');
   const [editingCaptionIdx, setEditingCaptionIdx] = useState<number | null>(null);
   const [editingCaptionVal, setEditingCaptionVal] = useState('');
+  const [openCaptionSlideId, setOpenCaptionSlideId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!openCaptionSlideId) return;
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest('[data-caption-combo]')) {
+        setOpenCaptionSlideId(null);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenCaptionSlideId(null);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [openCaptionSlideId]);
 
   useEffect(() => {
     if (entry?.draft) {
@@ -118,6 +139,19 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
   const slideCategories = Array.isArray(slideshow.categories)
     ? slideshow.categories
     : [...HERO_SLIDE_CATEGORIES];
+  const allSystemCaptions = (() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const raw of [...slideCategories, ...slides.map((s) => s.category)]) {
+      const clean = (raw || '').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push(clean);
+    }
+    return list;
+  })();
   const enabledCount = slides.filter((s) => s.enabled).length;
 
   const updateSlideshow = (patch: Partial<HeroConfig['slideshow']>) => {
@@ -561,7 +595,9 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
                     setDraggedIndex(null);
                     setDragOverIndex(null);
                   }}
-                  className={`rounded-xl border p-3 bg-[#091833] transition-colors space-y-3 ${
+                  className={`relative rounded-xl border p-3 bg-[#091833] transition-colors space-y-3 ${
+                    openCaptionSlideId === slide.id ? 'z-30' : 'z-0'
+                  } ${
                     isDropTarget
                       ? 'border-[#F5C518] ring-2 ring-[#F5C518]/40'
                       : slide.enabled
@@ -608,15 +644,88 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
                         className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs font-semibold text-white"
                       />
 
-                      <input
-                        type="text"
-                        list="hero-slide-caption-presets"
-                        value={slide.category}
-                        onChange={(e) => updateSingleSlide(slide.id, { category: e.target.value })}
-                        placeholder="Shown caption label (type custom or pick from list)"
-                        aria-label={`Slide ${index + 1} caption`}
-                        className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-slate-200"
-                      />
+                      <div className="relative" data-caption-combo>
+                        <input
+                          type="text"
+                          value={slide.category}
+                          onChange={(e) => updateSingleSlide(slide.id, { category: e.target.value })}
+                          placeholder="Type custom caption or click arrow to pick..."
+                          aria-label={`Slide ${index + 1} caption`}
+                          className="w-full min-h-[36px] pl-2.5 pr-9 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-slate-200 focus:outline-none focus:border-[#F5C518]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenCaptionSlideId((prev) => (prev === slide.id ? null : slide.id))
+                          }
+                          aria-label={`Show all captions for slide ${index + 1}`}
+                          aria-expanded={openCaptionSlideId === slide.id}
+                          title="Show all captions"
+                          className="absolute right-0 top-0 bottom-0 w-9 flex items-center justify-center rounded-r-lg text-slate-300 hover:text-[#F5C518] hover:bg-[#102850]/70 transition-colors"
+                        >
+                          <ChevronDown
+                            className={`w-4 h-4 transition-transform ${
+                              openCaptionSlideId === slide.id ? 'rotate-180 text-[#F5C518]' : ''
+                            }`}
+                          />
+                        </button>
+
+                        {openCaptionSlideId === slide.id && (
+                          <div
+                            role="listbox"
+                            aria-label="Available captions"
+                            className="absolute left-0 right-0 top-[calc(100%+4px)] z-40 max-h-56 overflow-y-auto rounded-lg bg-[#071428] border border-[#24467D] shadow-2xl py-1"
+                          >
+                            {slide.category.trim() &&
+                              !slideCategories.some(
+                                (c) => c.toLowerCase() === slide.category.trim().toLowerCase()
+                              ) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const clean = slide.category.trim().slice(0, 80);
+                                    updateSlideshow({ categories: [...slideCategories, clean] });
+                                    setOpenCaptionSlideId(null);
+                                  }}
+                                  className="w-full px-3 py-2 text-left text-xs text-[#F5C518] hover:bg-[#102A54] border-b border-[#172D52] flex items-center gap-1.5 font-semibold"
+                                >
+                                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="truncate">Save &ldquo;{slide.category.trim()}&rdquo; to list</span>
+                                </button>
+                              )}
+                            {allSystemCaptions.length === 0 ? (
+                              <p className="px-3 py-2 text-xs text-slate-400">
+                                No captions saved yet. Type one or add labels below.
+                              </p>
+                            ) : (
+                              allSystemCaptions.map((cat) => {
+                                const isSelected =
+                                  slide.category.trim().toLowerCase() === cat.toLowerCase();
+                                return (
+                                  <button
+                                    key={cat}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isSelected}
+                                    onClick={() => {
+                                      updateSingleSlide(slide.id, { category: cat });
+                                      setOpenCaptionSlideId(null);
+                                    }}
+                                    className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                                      isSelected
+                                        ? 'bg-[#15315E] text-[#F5C518] font-semibold'
+                                        : 'text-slate-200 hover:bg-[#102A54] hover:text-white'
+                                    }`}
+                                  >
+                                    <span className="truncate">{cat}</span>
+                                    {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -696,12 +805,6 @@ export function AdminHeroTab({ entry, branding, content, onRefresh }: AdminHeroT
             })}
           </div>
         )}
-
-        <datalist id="hero-slide-caption-presets">
-            {slideCategories.map((cat) => (
-              <option key={cat} value={cat} />
-            ))}
-          </datalist>
 
           {/* Manage Slideshow Captions / Labels List */}
           <div className="rounded-xl bg-[#071428]/70 border border-[#172D52] p-3.5 space-y-3">
