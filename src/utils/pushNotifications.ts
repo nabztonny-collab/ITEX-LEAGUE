@@ -5,6 +5,7 @@ declare global {
       isNotificationsAllowed: () => boolean;
       isNotificationsEnabledPref?: () => boolean;
       setNotificationsEnabled?: (enabled: boolean) => void;
+      setSecureScreen?: (enabled: boolean) => void;
       seedLatestNotificationId?: (id: number) => void;
       requestNotificationPermission: () => void;
       showNotification: (title: string, body: string, linkPath: string, notifId: number) => void;

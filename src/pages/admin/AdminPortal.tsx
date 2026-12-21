@@ -20,6 +20,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Star,
   UserCheck,
   Users,
 } from 'lucide-react';
@@ -62,6 +63,7 @@ import { AdminHeroTab } from './AdminHeroTab.tsx';
 import { AdminContentTab } from './AdminContentTab.tsx';
 import { AdminMediaTab } from './AdminMediaTab.tsx';
 import { AdminAccountsTab } from './AdminAccountsTab.tsx';
+import { AdminReviewsTab } from './AdminReviewsTab.tsx';
 import { formatStageLabel } from '../../utils/matchHelpers.ts';
 
 type AdminTab =
@@ -77,6 +79,7 @@ type AdminTab =
   | 'hero'
   | 'content'
   | 'media'
+  | 'reviews'
   | 'accounts';
 
 interface AdminOverviewData {
@@ -186,6 +189,10 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
   });
   const [adminUsers, setAdminUsers] = useState<AuthUserProfile[]>([]);
   const [adminLogs, setAdminLogs] = useState<AdminOverviewData['recentLogs']>([]);
+  const [reviewSummary, setReviewSummary] = useState<{
+    totalReviews: number;
+    averageRating: number;
+  }>({ totalReviews: 0, averageRating: 0 });
   const [loadingData, setLoadingData] = useState(false);
   const initialLoadedRef = useRef(false);
 
@@ -285,7 +292,15 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               .then((d) => setAdminFixtures(d.fixtures || [])),
             authFetch('/api/admin/logs')
               .then((r) => (r.ok ? r.json() : { logs: [] }))
-              .then((d) => setAdminLogs(d.logs || []))
+              .then((d) => setAdminLogs(d.logs || [])),
+            authFetch('/api/admin/app-reviews')
+              .then((r) => (r.ok ? r.json() : { summary: { totalReviews: 0, averageRating: 0 } }))
+              .then((d) =>
+                setReviewSummary({
+                  totalReviews: Number(d?.summary?.totalReviews || 0),
+                  averageRating: Number(d?.summary?.averageRating || 0),
+                })
+              )
           );
         }
 
@@ -943,6 +958,13 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
       roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR', 'TEAM_MANAGER'],
     },
     {
+      key: 'reviews',
+      label: 'App Reviews',
+      group: 'System',
+      icon: Star,
+      roles: ['SUPER_ADMIN', 'LEAGUE_ADMIN'],
+    },
+    {
       key: 'accounts',
       label: 'Accounts & Logs',
       group: 'System',
@@ -987,6 +1009,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
                   {items.map((item) => {
                     const Icon = item.icon;
                     const liveCount = item.key === 'live' ? (overview?.stats.liveMatches ?? 0) : 0;
+                    const reviewCount = item.key === 'reviews' ? reviewSummary.totalReviews : 0;
                     return (
                       <button
                         key={item.key}
@@ -1001,7 +1024,11 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
                         <span className="flex items-center gap-2.5 min-w-0">
                           <Icon
                             className={`w-4 h-4 shrink-0 ${
-                              item.key === 'live' && liveCount > 0 ? 'text-emerald-400 animate-pulse' : ''
+                              item.key === 'live' && liveCount > 0
+                                ? 'text-emerald-400 animate-pulse'
+                                : item.key === 'reviews'
+                                  ? 'text-[#F5C518]'
+                                  : ''
                             }`}
                           />
                           <span className="truncate">{item.label}</span>
@@ -1009,6 +1036,11 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
                         {liveCount > 0 && (
                           <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-[#071428] text-[10px] font-black font-mono-tabular">
                             {liveCount}
+                          </span>
+                        )}
+                        {reviewCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-[#F5C518] text-[#071428] text-[10px] font-black font-mono-tabular">
+                            {reviewCount}
                           </span>
                         )}
                       </button>
@@ -1090,6 +1122,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
         <div className="md:hidden flex items-center gap-1.5 px-4 py-2.5 bg-[#050E1E] border-b border-[#162C50] overflow-x-auto">
           {navItems.map((item) => {
             const liveCount = item.key === 'live' ? (overview?.stats.liveMatches ?? 0) : 0;
+            const reviewCount = item.key === 'reviews' ? reviewSummary.totalReviews : 0;
             return (
               <button
                 key={item.key}
@@ -1105,6 +1138,11 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
                 {liveCount > 0 && (
                   <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-[#071428] text-[10px] font-black font-mono-tabular">
                     {liveCount}
+                  </span>
+                )}
+                {reviewCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-[#F5C518] text-[#071428] text-[10px] font-black font-mono-tabular">
+                    {reviewCount}
                   </span>
                 )}
               </button>
@@ -1255,6 +1293,28 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
                       </p>
                     </button>
                   )}
+                  {navItems.some((i) => i.key === 'reviews') && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('reviews')}
+                      className="text-left p-4 rounded-xl bg-[#091833] border border-[#F5C518]/50 hover:border-[#F5C518] transition-colors space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-2 text-[#F5C518] font-bold text-sm">
+                          <Star className="w-4 h-4 fill-[#F5C518]" />
+                          App Reviews &amp; Ratings
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-[#F5C518] text-[#071428] text-[10px] font-black font-mono-tabular">
+                          {reviewSummary.totalReviews}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {reviewSummary.totalReviews > 0
+                          ? `${reviewSummary.averageRating.toFixed(1)} / 5 average from ${reviewSummary.totalReviews} review${reviewSummary.totalReviews === 1 ? '' : 's'}. Tap to inspect feedback.`
+                          : 'View user star ratings and improvement suggestions submitted in the app.'}
+                      </p>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1395,6 +1455,8 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               onRefresh={handleSilentRefresh}
             />
           )}
+
+          {tab === 'reviews' && <AdminReviewsTab syncVersion={syncVersion} />}
 
           {tab === 'accounts' && (
             <AdminAccountsTab

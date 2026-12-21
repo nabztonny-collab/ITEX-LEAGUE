@@ -713,8 +713,9 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
       {/* Flashscore-Inspired ITEX Match Header & Scoreboard */}
       <section className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-[#1B335C] bg-[#0A1A36]">
         <img
-          src="/src/assets/images/itex_match_backdrop_1797172072901.jpg"
+          src="/assets/hero/itex_match_backdrop_1797172072901.jpg"
           alt="Stadium matchday backdrop"
+          decoding="async"
           referrerPolicy="no-referrer"
           className="w-full h-64 sm:h-72 object-cover"
         />

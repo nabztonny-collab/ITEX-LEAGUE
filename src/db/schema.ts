@@ -516,6 +516,25 @@ export const chatSessions = pgTable(
   ]
 );
 
+export const chatPasswordResets = pgTable(
+  'chat_password_resets',
+  {
+    id: serial('id').primaryKey(),
+    participantId: integer('participant_id')
+      .references(() => chatParticipants.id, { onDelete: 'cascade' })
+      .notNull(),
+    codeHash: text('code_hash').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    expiresAt: timestamp('expires_at').notNull(),
+    usedAt: timestamp('used_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('chat_password_resets_participant_idx').on(table.participantId),
+    index('chat_password_resets_created_idx').on(table.createdAt),
+  ]
+);
+
 export const matchChatMessages = pgTable(
   'match_chat_messages',
   {
@@ -528,11 +547,28 @@ export const matchChatMessages = pgTable(
       .notNull(),
     displayName: text('display_name').notNull(),
     avatarColor: text('avatar_color').notNull().default('#1D6FF2'),
+    replyToMessageId: integer('reply_to_message_id'),
     message: text('message').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [index('match_chat_messages_fixture_idx').on(table.fixtureId, table.id)]
 );
 
-
-
+export const appReviews = pgTable(
+  'app_reviews',
+  {
+    id: serial('id').primaryKey(),
+    deviceIdHash: text('device_id_hash').notNull().default(''),
+    rating: integer('rating').notNull(),
+    performanceAreas: text('performance_areas').notNull().default('[]'),
+    feedback: text('feedback').notNull().default(''),
+    reviewerName: text('reviewer_name').notNull().default(''),
+    activeUsageHours: integer('active_usage_hours').notNull().default(0),
+    appPlatform: text('app_platform').notNull().default('web'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('app_reviews_created_idx').on(table.createdAt),
+    index('app_reviews_device_idx').on(table.deviceIdHash),
+  ]
+);

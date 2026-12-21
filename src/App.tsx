@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { PublicShell } from './components/PublicShell.tsx';
 import { NotificationDrawer } from './components/NotificationDrawer.tsx';
+import { AppReviewModal } from './components/AppReviewModal.tsx';
 import { HomePage } from './pages/public/HomePage.tsx';
 import { FixturesPage } from './pages/public/FixturesPage.tsx';
 import { ResultsPage } from './pages/public/ResultsPage.tsx';
@@ -31,6 +32,7 @@ import {
 } from './utils/pushNotifications.ts';
 import { safeFetchJson } from './utils/safeFetch.ts';
 import { getOrCreateDeviceId } from './utils/deviceId.ts';
+import { startActiveUsageTracking } from './utils/appUsageTracker.ts';
 import type {
   FixtureItem,
   NewsItem,
@@ -66,7 +68,40 @@ export default function App() {
   const [selectedSeasonId, setSelectedSeasonId] = useState<number | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [vapidPublicKey, setVapidPublicKey] = useState('');
-  const [siteConfig, setSiteConfig] = useState<SiteConfigBundle>(DEFAULT_SITE_CONFIG_BUNDLE);
+  const [siteConfig, setSiteConfig] = useState<SiteConfigBundle>(() => {
+    try {
+      const raw = window.localStorage.getItem('itex_cached_site_config');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<SiteConfigBundle>;
+        if (parsed && parsed.branding && parsed.hero && parsed.content) {
+          return {
+            branding: { ...DEFAULT_SITE_CONFIG_BUNDLE.branding, ...parsed.branding },
+            hero: {
+              ...DEFAULT_SITE_CONFIG_BUNDLE.hero,
+              ...parsed.hero,
+              effects: { ...DEFAULT_SITE_CONFIG_BUNDLE.hero.effects, ...(parsed.hero.effects || {}) },
+              slideshow: parsed.hero.slideshow
+                ? { ...DEFAULT_SITE_CONFIG_BUNDLE.hero.slideshow, ...parsed.hero.slideshow }
+                : DEFAULT_SITE_CONFIG_BUNDLE.hero.slideshow,
+            },
+            content: {
+              ...DEFAULT_SITE_CONFIG_BUNDLE.content,
+              ...parsed.content,
+              navLabels: { ...DEFAULT_SITE_CONFIG_BUNDLE.content.navLabels, ...(parsed.content.navLabels || {}) },
+              sectionTitles: {
+                ...DEFAULT_SITE_CONFIG_BUNDLE.content.sectionTitles,
+                ...(parsed.content.sectionTitles || {}),
+              },
+              sections: { ...DEFAULT_SITE_CONFIG_BUNDLE.content.sections, ...(parsed.content.sections || {}) },
+            },
+          };
+        }
+      }
+    } catch {
+      // ignore invalid cache
+    }
+    return DEFAULT_SITE_CONFIG_BUNDLE;
+  });
   const [notifOpen, setNotifOpen] = useState(false);
   const [lastSeenNotifId, setLastSeenNotifId] = useState<number>(() => {
     try {
@@ -119,6 +154,9 @@ export default function App() {
   const [homeData, setHomeData] = useState<HomeDataPayload | null>(null);
   const [homeLoading, setHomeLoading] = useState(true);
   const [bootError, setBootError] = useState('');
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewManualOpen, setReviewManualOpen] = useState(false);
+  const [autoReviewPending, setAutoReviewPending] = useState(false);
 
   const persistSeenNotifId = useCallback((maxId: number) => {
     setLastSeenNotifId((prev) => {
@@ -153,7 +191,18 @@ export default function App() {
   useEffect(() => {
     getOrCreateDeviceId();
     void registerAppServiceWorker();
+    return startActiveUsageTracking(() => {
+      setAutoReviewPending(true);
+    });
   }, []);
+
+  useEffect(() => {
+    if (!autoReviewPending) return;
+    if (path === '/admin' || notifOpen || reviewOpen) return;
+    setReviewManualOpen(false);
+    setReviewOpen(true);
+    setAutoReviewPending(false);
+  }, [autoReviewPending, path, notifOpen, reviewOpen]);
 
   const navigate = useCallback((nextPath: string) => {
     const clean = nextPath.startsWith('/') ? nextPath : `/${nextPath}`;
@@ -280,6 +329,11 @@ export default function App() {
     setVapidPublicKey(data.vapidPublicKey || '');
     if (data.siteConfig) {
       setSiteConfig(data.siteConfig);
+      try {
+        window.localStorage.setItem('itex_cached_site_config', JSON.stringify(data.siteConfig));
+      } catch {
+        // ignore storage quota
+      }
       warmSwMediaCache([
         data.siteConfig.branding?.logoUrl,
         data.siteConfig.branding?.logoLightUrl,
@@ -459,6 +513,11 @@ export default function App() {
         setHomeData(res);
         if (res?.siteConfig) {
           setSiteConfig(res.siteConfig);
+          try {
+            window.localStorage.setItem('itex_cached_site_config', JSON.stringify(res.siteConfig));
+          } catch {
+            // ignore storage quota
+          }
         }
         // Warm offline cache for club badges and top scorer photos so they render instantaneously offline
         warmSwMediaCache([
@@ -587,6 +646,10 @@ export default function App() {
         unreadNewsCount={unreadNewsCount}
         liveCount={liveMatchCount}
         onOpenNotifications={openNotifications}
+        onOpenReview={() => {
+          setReviewManualOpen(true);
+          setReviewOpen(true);
+        }}
         siteConfig={siteConfig}
       >
         {bootError && (
@@ -733,6 +796,16 @@ export default function App() {
         onNavigate={navigate}
         onPushStatusChange={(enabled) => {
           if (enabled) setPushBannerVisible(false);
+        }}
+      />
+
+      <AppReviewModal
+        open={reviewOpen}
+        manualOpen={reviewManualOpen}
+        branding={siteConfig.branding}
+        onClose={() => {
+          setReviewOpen(false);
+          setReviewManualOpen(false);
         }}
       />
     </ThemeProvider>

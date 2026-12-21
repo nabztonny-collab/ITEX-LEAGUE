@@ -13,6 +13,7 @@ import {
   Newspaper,
   Radio,
   Smartphone,
+  Star,
   Sun,
   Users,
   X,
@@ -36,6 +37,7 @@ interface PublicShellProps {
   unreadNewsCount?: number;
   liveCount?: number;
   onOpenNotifications: () => void;
+  onOpenReview?: () => void;
   siteConfig?: SiteConfigBundle;
   children: ReactNode;
 }
@@ -76,6 +78,7 @@ export function PublicShell({
   unreadNewsCount = 0,
   liveCount = 0,
   onOpenNotifications,
+  onOpenReview,
   siteConfig = DEFAULT_SITE_CONFIG_BUNDLE,
   children,
 }: PublicShellProps) {
@@ -380,6 +383,16 @@ export function PublicShell({
             <button type="button" onClick={() => navTo('/news')} className="hover:text-slate-900 dark:hover:text-white">
               {content.navLabels.news || 'News'} &amp; Announcements
             </button>
+            {onOpenReview && (
+              <button
+                type="button"
+                onClick={onOpenReview}
+                className="inline-flex items-center gap-1.5 font-semibold text-[#1D6FF2] dark:text-[#F5C518] hover:underline"
+              >
+                <Star className="w-3.5 h-3.5 fill-current" />
+                <span>Rate &amp; Review App</span>
+              </button>
+            )}
           </div>
         </div>
         <div className="border-t border-slate-200 dark:border-[#122645] px-4 sm:px-6 py-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-left max-w-7xl mx-auto">
@@ -587,6 +600,19 @@ export function PublicShell({
                   </button>
                 );
               })}
+              {onOpenReview && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onOpenReview();
+                  }}
+                  className="min-h-[52px] px-4 py-3 rounded-xl bg-amber-50 dark:bg-[#13294E] border border-amber-300/70 dark:border-[#F5C518]/40 hover:border-[#F5C518] text-left flex items-center gap-2.5"
+                >
+                  <Star className="w-5 h-5 text-amber-500 dark:text-[#F5C518] fill-current shrink-0" />
+                  <span className="text-sm font-semibold text-slate-900 dark:text-white flex-1">Rate App</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -25,7 +25,27 @@ const PARTICLE_SEEDS = [
   { left: '89%', top: '34%', size: 4, delay: '2.6s' },
 ];
 
-const BUILTIN_FALLBACK_IMAGE = '/src/assets/images/itex_stadium_hero_1797172074292.jpg';
+const BUILTIN_FALLBACK_IMAGE = '/assets/hero/itex_stadium_hero_1797172074292.jpg';
+
+function toFastHeroUrl(rawUrl: string | undefined, targetWidth: 720 | 960): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return BUILTIN_FALLBACK_IMAGE;
+  // Transparently map legacy /src/assets/images/<file>.jpg paths to our progressive compressed /assets/hero/<file>.jpg assets
+  if (trimmed.startsWith('/src/assets/images/')) {
+    const fileName = trimmed.slice('/src/assets/images/'.length);
+    if (fileName && !fileName.includes('..') && !fileName.includes('/')) {
+      return `/assets/hero/${fileName}`;
+    }
+  }
+  // Request server-side resized progressive JPEG variant for uploaded media assets
+  if (trimmed.startsWith('/api/public/media/')) {
+    const sep = trimmed.includes('?') ? '&' : '?';
+    if (!/[?&]w=/.test(trimmed)) {
+      return `${trimmed}${sep}opt=hero&w=${targetWidth}`;
+    }
+  }
+  return trimmed;
+}
 
 export function AnimatedHero({
   branding,
@@ -43,6 +63,7 @@ export function AnimatedHero({
   const [isSaveData, setIsSaveData] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
   const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+  const [loadedUrls, setLoadedUrls] = useState<Record<string, boolean>>({});
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [prevIndex, setPrevIndex] = useState<number | null>(null);
@@ -102,9 +123,11 @@ export function AnimatedHero({
     });
   }, [hero.backgroundType, slideshow?.slides]);
 
-  const forceStaticFallback = isSaveData || (hero.useStaticOnMobile && isMobileViewport);
+  // Only respect explicit OS reduced-motion or admin's mobile-static toggle; never kill slideshow/animation on slow connections.
+  const forceStaticFallback = Boolean(hero.useStaticOnMobile && isMobileViewport);
   const isSlideshowMode =
     hero.backgroundType === 'slideshow' && enabledSlides.length > 0 && !forceStaticFallback;
+  const targetHeroWidth: 720 | 960 = isMobileViewport || isSaveData ? 720 : 960;
 
   const safeActiveIndex = enabledSlides.length > 0 ? activeIndex % enabledSlides.length : 0;
   const safePrevIndex =
@@ -169,28 +192,62 @@ export function AnimatedHero({
 
   const resolveSlideSrc = (slide: HeroSlideItem | undefined): string => {
     if (!slide) {
-      return hero.staticFallbackUrl || hero.activeImageUrl || BUILTIN_FALLBACK_IMAGE;
+      return toFastHeroUrl(hero.staticFallbackUrl || hero.activeImageUrl, targetHeroWidth);
     }
-    const candidate = isMobileViewport && slide.mobileImageUrl ? slide.mobileImageUrl : slide.imageUrl;
+    const rawCandidate =
+      isMobileViewport && slide.mobileImageUrl ? slide.mobileImageUrl : slide.imageUrl;
+    const candidate = toFastHeroUrl(rawCandidate, targetHeroWidth);
     if (failedUrls[candidate]) {
-      return hero.staticFallbackUrl || BUILTIN_FALLBACK_IMAGE;
+      return toFastHeroUrl(hero.staticFallbackUrl || BUILTIN_FALLBACK_IMAGE, targetHeroWidth);
     }
     return candidate;
   };
 
-  // Preload ONLY the next upcoming slide to prevent blank frames while keeping mobile bandwidth lean
+  // Warm the Service Worker media cache in the background with all optimized slideshow URLs
   useEffect(() => {
-    if (!isSlideshowMode || enabledSlides.length <= 1 || reducedMotion) return;
-    const nextIdx = (safeActiveIndex + 1) % enabledSlides.length;
-    const nextSlide = enabledSlides[nextIdx];
-    const nextSrc =
-      isMobileViewport && nextSlide?.mobileImageUrl ? nextSlide.mobileImageUrl : nextSlide?.imageUrl;
-    if (!nextSrc || failedUrls[nextSrc]) return;
+    if (!isSlideshowMode || enabledSlides.length === 0) return;
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const urls = Array.from(
+      new Set([
+        BUILTIN_FALLBACK_IMAGE,
+        ...enabledSlides.map((s) =>
+          toFastHeroUrl(isMobileViewport && s.mobileImageUrl ? s.mobileImageUrl : s.imageUrl, targetHeroWidth)
+        ),
+      ])
+    ).filter((u) => u.startsWith('/assets/hero/') || u.startsWith('/api/public/media/'));
+    if (urls.length === 0) return;
+    navigator.serviceWorker.ready
+      .then((reg) => {
+        reg.active?.postMessage({ type: 'WARM_MEDIA_CACHE', urls });
+      })
+      .catch(() => {});
+  }, [enabledSlides, isMobileViewport, isSlideshowMode, targetHeroWidth]);
 
-    const preloadImg = new Image();
-    preloadImg.referrerPolicy = 'no-referrer';
-    preloadImg.src = nextSrc;
-  }, [isSlideshowMode, enabledSlides, safeActiveIndex, isMobileViewport, reducedMotion, failedUrls]);
+  // Preload the next upcoming slide and record loaded URLs so slow connections never flash blank frames
+  useEffect(() => {
+    if (!isSlideshowMode || enabledSlides.length === 0) return;
+    const indicesToPreload =
+      enabledSlides.length > 1
+        ? [safeActiveIndex, (safeActiveIndex + 1) % enabledSlides.length]
+        : [safeActiveIndex];
+
+    for (const idx of indicesToPreload) {
+      const slide = enabledSlides[idx];
+      const src = resolveSlideSrc(slide);
+      if (!src || loadedUrls[src] || failedUrls[src]) continue;
+      const preloadImg = new Image();
+      preloadImg.referrerPolicy = 'no-referrer';
+      preloadImg.decoding = 'async';
+      preloadImg.onload = () => {
+        setLoadedUrls((prev) => (prev[src] ? prev : { ...prev, [src]: true }));
+      };
+      preloadImg.onerror = () => {
+        setFailedUrls((prev) => (prev[src] ? prev : { ...prev, [src]: true }));
+      };
+      preloadImg.src = src;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSlideshowMode, enabledSlides, safeActiveIndex, isMobileViewport, targetHeroWidth]);
 
   const speedFactor = Math.max(0.4, Math.min(2.2, 0.4 + (hero.animationSpeed / 100) * 1.6));
   const zoomDuration = `${Math.round(22 / speedFactor)}s`;
@@ -199,18 +256,21 @@ export function AnimatedHero({
   const particleDuration = `${Math.round(8 / speedFactor)}s`;
   const intensity = Math.max(0, Math.min(1, hero.animationIntensity / 100));
 
-  const fallbackImg =
+  const fallbackImg = toFastHeroUrl(
     (forceStaticFallback && hero.mobileBackgroundUrl) ||
-    hero.staticFallbackUrl ||
-    enabledSlides[0]?.imageUrl ||
-    hero.activeImageUrl ||
-    BUILTIN_FALLBACK_IMAGE;
+      hero.staticFallbackUrl ||
+      enabledSlides[0]?.imageUrl ||
+      hero.activeImageUrl ||
+      BUILTIN_FALLBACK_IMAGE,
+    targetHeroWidth
+  );
 
   const shouldRenderVideo =
     hero.backgroundType === 'video' &&
     Boolean(hero.activeVideoUrl) &&
     !videoFailed &&
     !forceStaticFallback &&
+    !isSaveData &&
     !reducedMotion;
 
   const animationsAllowed = !reducedMotion && intensity > 0;
@@ -249,28 +309,33 @@ export function AnimatedHero({
     >
       {/* Background Visual Layer */}
       <div
-        style={{ filter: `brightness(${hero.brightness}%)` }}
+        style={{
+          filter: `brightness(${hero.brightness}%)`,
+          background:
+            'radial-gradient(circle at 75% 28%, rgba(29,111,242,0.34), rgba(6,17,36,0.96) 62%, #050E1E 100%)',
+        }}
         className="absolute inset-0 overflow-hidden bg-[#061124]"
       >
         {isSlideshowMode ? (
           <>
-            {currentSlide && (
-              <img
-                key={`bg-${currentSlide.id}-${safeActiveIndex}`}
-                src={resolveSlideSrc(currentSlide)}
-                alt=""
-                aria-hidden="true"
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 z-0 w-full h-full object-cover scale-110 blur-xl opacity-45"
-              />
-            )}
+            {/* Always keep the instant-loading fallback stadium backdrop underneath while slides download */}
+            <img
+              src={BUILTIN_FALLBACK_IMAGE}
+              alt=""
+              aria-hidden="true"
+              loading="eager"
+              decoding="async"
+              fetchPriority="high"
+              className="absolute inset-0 z-0 w-full h-full object-cover opacity-100"
+            />
             {previousSlide && (
               <img
                 key={`prev-${previousSlide.id}-${safePrevIndex}`}
                 src={resolveSlideSrc(previousSlide)}
                 alt={previousSlide.title || 'ITEX League football action'}
                 referrerPolicy="no-referrer"
-                className="absolute inset-0 z-[1] w-full h-full object-contain"
+                decoding="async"
+                className="absolute inset-0 z-[1] w-full h-full object-cover will-change-transform"
               />
             )}
             {currentSlide && (
@@ -279,16 +344,27 @@ export function AnimatedHero({
                 src={resolveSlideSrc(currentSlide)}
                 alt={currentSlide.title || 'ITEX League football photography'}
                 referrerPolicy="no-referrer"
+                loading="eager"
+                decoding="async"
+                fetchPriority={safeActiveIndex === 0 ? 'high' : 'auto'}
+                onLoad={() => {
+                  const loadedSrc = resolveSlideSrc(currentSlide);
+                  if (loadedSrc && !loadedUrls[loadedSrc]) {
+                    setLoadedUrls((prev) => ({ ...prev, [loadedSrc]: true }));
+                  }
+                }}
                 onError={() => {
-                  const badUrl =
-                    isMobileViewport && currentSlide.mobileImageUrl
-                      ? currentSlide.mobileImageUrl
-                      : currentSlide.imageUrl;
+                  const badUrl = resolveSlideSrc(currentSlide);
                   if (badUrl && !failedUrls[badUrl]) {
                     setFailedUrls((prev) => ({ ...prev, [badUrl]: true }));
                   }
                 }}
-                className={`absolute inset-0 z-[2] w-full h-full object-contain ${incomingTransitionClass}`}
+                className={`absolute inset-0 z-[2] w-full h-full object-cover will-change-transform ${
+                  loadedUrls[resolveSlideSrc(currentSlide)] ||
+                  resolveSlideSrc(currentSlide) === BUILTIN_FALLBACK_IMAGE
+                    ? 'opacity-100'
+                    : 'opacity-0'
+                } transition-opacity duration-500 ${incomingTransitionClass}`}
               />
             )}
           </>
@@ -313,10 +389,17 @@ export function AnimatedHero({
           </video>
         ) : (
           <img
-            src={forceStaticFallback ? fallbackImg : hero.activeImageUrl || fallbackImg}
+            src={
+              forceStaticFallback
+                ? fallbackImg
+                : toFastHeroUrl(hero.activeImageUrl || fallbackImg, targetHeroWidth)
+            }
             alt="ITEX League football stadium arena"
             referrerPolicy="no-referrer"
-            className={`w-full h-full object-cover ${
+            loading="eager"
+            decoding="async"
+            fetchPriority="high"
+            className={`w-full h-full object-cover will-change-transform ${
               animationsAllowed && hero.effects.cinematicZoom ? 'animate-itex-zoom' : ''
             }`}
           />

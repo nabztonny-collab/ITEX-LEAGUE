@@ -71,18 +71,22 @@ export function ImageLightboxModal({
       if (e.key === 'Escape') {
         onClose();
       } else if (e.key === '+' || e.key === '=') {
-        setZoom((z) => {
-          const next = Math.min(MAX_ZOOM, Number((z + ZOOM_STEP).toFixed(2)));
-          setPan((p) => clampPan(p.x, p.y, next));
-          return next;
-        });
+        const nextZoom = Math.min(MAX_ZOOM, Number((zoomRef.current + ZOOM_STEP).toFixed(2)));
+        const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
+        zoomRef.current = nextZoom;
+        panRef.current = nextPan;
+        setZoom(nextZoom);
+        setPan(nextPan);
       } else if (e.key === '-') {
-        setZoom((z) => {
-          const next = Math.max(MIN_ZOOM, Number((z - ZOOM_STEP).toFixed(2)));
-          setPan((p) => clampPan(p.x, p.y, next));
-          return next;
-        });
+        const nextZoom = Math.max(MIN_ZOOM, Number((zoomRef.current - ZOOM_STEP).toFixed(2)));
+        const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
+        zoomRef.current = nextZoom;
+        panRef.current = nextPan;
+        setZoom(nextZoom);
+        setPan(nextPan);
       } else if (e.key === '0') {
+        zoomRef.current = 1;
+        panRef.current = { x: 0, y: 0 };
         setZoom(1);
         setPan({ x: 0, y: 0 });
       }
@@ -102,19 +106,15 @@ export function ImageLightboxModal({
 
     const onNativeWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (e.deltaY < 0) {
-        setZoom((z) => {
-          const next = Math.min(MAX_ZOOM, Number((z + ZOOM_STEP).toFixed(2)));
-          setPan((p) => clampPan(p.x, p.y, next));
-          return next;
-        });
-      } else {
-        setZoom((z) => {
-          const next = Math.max(MIN_ZOOM, Number((z - ZOOM_STEP).toFixed(2)));
-          setPan((p) => clampPan(p.x, p.y, next));
-          return next;
-        });
-      }
+      const nextZoom =
+        e.deltaY < 0
+          ? Math.min(MAX_ZOOM, Number((zoomRef.current + ZOOM_STEP).toFixed(2)))
+          : Math.max(MIN_ZOOM, Number((zoomRef.current - ZOOM_STEP).toFixed(2)));
+      const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
+      zoomRef.current = nextZoom;
+      panRef.current = nextPan;
+      setZoom(nextZoom);
+      setPan(nextPan);
     };
 
     const onTouchStart = (e: TouchEvent) => {
@@ -224,19 +224,25 @@ export function ImageLightboxModal({
 
   if (!open || !src) return null;
 
-  const zoomIn = () =>
-    setZoom((z) => {
-      const next = Math.min(MAX_ZOOM, Number((z + ZOOM_STEP).toFixed(2)));
-      setPan((p) => clampPan(p.x, p.y, next));
-      return next;
-    });
-  const zoomOut = () =>
-    setZoom((z) => {
-      const next = Math.max(MIN_ZOOM, Number((z - ZOOM_STEP).toFixed(2)));
-      setPan((p) => clampPan(p.x, p.y, next));
-      return next;
-    });
+  const zoomIn = () => {
+    const nextZoom = Math.min(MAX_ZOOM, Number((zoomRef.current + ZOOM_STEP).toFixed(2)));
+    const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
+    zoomRef.current = nextZoom;
+    panRef.current = nextPan;
+    setZoom(nextZoom);
+    setPan(nextPan);
+  };
+  const zoomOut = () => {
+    const nextZoom = Math.max(MIN_ZOOM, Number((zoomRef.current - ZOOM_STEP).toFixed(2)));
+    const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
+    zoomRef.current = nextZoom;
+    panRef.current = nextPan;
+    setZoom(nextZoom);
+    setPan(nextPan);
+  };
   const resetZoom = () => {
+    zoomRef.current = 1;
+    panRef.current = { x: 0, y: 0 };
     setZoom(1);
     setPan({ x: 0, y: 0 });
   };
@@ -314,12 +320,13 @@ export function ImageLightboxModal({
           onClick={(e) => {
             e.stopPropagation();
             if (interacting || suppressClickRef.current) return;
-            setZoom((z) => {
-              const next = z < 2 ? 2 : z < 3 ? 3 : 1;
-              if (next === 1) setPan({ x: 0, y: 0 });
-              else setPan((p) => clampPan(p.x, p.y, next));
-              return next;
-            });
+            const currentZoom = zoomRef.current;
+            const nextZoom = currentZoom < 2 ? 2 : currentZoom < 3 ? 3 : 1;
+            const nextPan = nextZoom === 1 ? { x: 0, y: 0 } : clampPan(panRef.current.x, panRef.current.y, nextZoom);
+            zoomRef.current = nextZoom;
+            panRef.current = nextPan;
+            setZoom(nextZoom);
+            setPan(nextPan);
           }}
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,

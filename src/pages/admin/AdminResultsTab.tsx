@@ -907,7 +907,26 @@ export function AdminResultsTab({
                         : actionType === 'set_penalties'
                           ? `Penalty shootout score saved: ${body.penaltiesHomeScore ?? 0}-${body.penaltiesAwayScore ?? 0}.`
                 : actionType === 'end_match'
-                  ? 'Full-time whistle! Match ended, standings recalculated, and final result published.'
+                  ? (() => {
+                      const fxSeason = seasons.find((s) => s.id === selectedFixture.seasonId);
+                      const isFriendly =
+                        selectedFixture.stage === 'friendly' || fxSeason?.competitionType === 'friendly';
+                      const isKo =
+                        !isFriendly &&
+                        (isKnockoutStage(selectedFixture.stage) || fxSeason?.competitionType === 'knockout');
+                      const isGroup =
+                        !isFriendly &&
+                        !isKo &&
+                        (selectedFixture.stage === 'group_stage' ||
+                          fxSeason?.competitionType === 'cup_groups_knockout');
+                      return isFriendly
+                        ? 'Full-time whistle! Friendly match ended and final result published.'
+                        : isKo
+                          ? 'Full-time whistle! Knockout tie ended and final result published.'
+                          : isGroup
+                            ? 'Full-time whistle! Match ended, group standings updated, and final result published.'
+                            : 'Full-time whistle! Match ended, standings recalculated, and final result published.';
+                    })()
                   : actionType === 'pause'
                     ? `Live clock paused at ${body.nextMinute}'.`
                     : actionType === 'resume'
@@ -1458,7 +1477,20 @@ export function AdminResultsTab({
                     {selectedFixture.homeTeam?.shortName} {homeGoals} - {awayGoals}{' '}
                     {selectedFixture.awayTeam?.shortName}
                   </span>{' '}
-                  will be published and standings recalculated.
+                  will be published
+                  {(() => {
+                    const fxSeason = seasons.find((s) => s.id === selectedFixture.seasonId);
+                    const isFriendly =
+                      selectedFixture.stage === 'friendly' || fxSeason?.competitionType === 'friendly';
+                    const isKo =
+                      !isFriendly &&
+                      (isKnockoutStage(selectedFixture.stage) || fxSeason?.competitionType === 'knockout');
+                    return isFriendly
+                      ? ' as a friendly result.'
+                      : isKo
+                        ? ' as a knockout tie result.'
+                        : ' and standings recalculated.';
+                  })()}
                 </div>
                 <div className="flex items-center gap-2">
                   <button

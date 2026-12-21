@@ -1,10 +1,18 @@
 const APP_ICON = '/assets/aistudio/EAL_ITEX_LOGO_438f4501.png';
-const MEDIA_CACHE = 'itex-media-v1';
+const MEDIA_CACHE = 'itex-media-v2';
 const DB_NAME = 'itex-sw-state';
 const STORE_NAME = 'kv';
 
 const PRECACHE_ICONS = [
   APP_ICON,
+  '/assets/hero/itex_stadium_hero_1797172074292.jpg',
+  '/assets/hero/itex_match_backdrop_1797172072901.jpg',
+  '/assets/hero/hero_players_action_1797176148895.jpg',
+  '/assets/hero/hero_goal_celebration_1797176148023.jpg',
+  '/assets/hero/hero_supporters_crowd_1797176148138.jpg',
+  '/assets/hero/hero_goalkeeper_save_1797176148510.jpg',
+  '/assets/hero/hero_football_pitch_1797176148618.jpg',
+  '/assets/hero/itex_trophy_news_1797172074585.jpg',
   '/assets/aistudio/own_goal_1b29ab7f.png',
   '/assets/aistudio/balll_b9edd0b1.png',
   '/assets/aistudio/BALL_4eb6bca5.png',
@@ -100,7 +108,8 @@ function isCacheableMediaRequest(request) {
     if (url.origin !== self.location.origin) return false;
     return (
       url.pathname.startsWith('/api/public/media/') ||
-      url.pathname.startsWith('/assets/aistudio/')
+      url.pathname.startsWith('/assets/aistudio/') ||
+      url.pathname.startsWith('/assets/hero/')
     );
   } catch {
     return false;
@@ -286,7 +295,12 @@ self.addEventListener('message', (event) => {
         data.urls
           .filter((u) => typeof u === 'string' && u.trim())
           .map((u) => u.trim())
-          .filter((u) => u.startsWith('/api/public/media/') || u.startsWith('/assets/aistudio/'))
+          .filter(
+            (u) =>
+              u.startsWith('/api/public/media/') ||
+              u.startsWith('/assets/aistudio/') ||
+              u.startsWith('/assets/hero/')
+          )
       )
     ).slice(0, 160);
     event.waitUntil(

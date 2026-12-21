@@ -66,10 +66,23 @@ export function HomePage({
   const { theme } = useTheme();
   const isDark = theme === 'dark';
 
+  const season = data?.season;
+  const activeCfg = data?.siteConfig || siteConfig;
+  const { branding, hero, content } = activeCfg;
+
   if (loading && !data) {
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-        <div className="h-64 rounded-2xl bg-slate-200 dark:bg-[#0E2242] animate-pulse" />
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-6">
+        <AnimatedHero
+          branding={branding}
+          hero={hero}
+          content={content}
+          season={season}
+          seasons={seasons}
+          selectedSeasonId={selectedSeasonId}
+          onSelectSeason={onSelectSeason}
+          onNavigate={onNavigate}
+        />
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="h-52 rounded-2xl bg-slate-200 dark:bg-[#0E2242] animate-pulse" />
           <div className="h-52 rounded-2xl bg-slate-200 dark:bg-[#0E2242] animate-pulse" />
@@ -78,10 +91,6 @@ export function HomePage({
       </div>
     );
   }
-
-  const season = data?.season;
-  const activeCfg = data?.siteConfig || siteConfig;
-  const { branding, hero, content } = activeCfg;
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-6">

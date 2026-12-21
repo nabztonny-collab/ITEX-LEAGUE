@@ -364,7 +364,23 @@ export function AdminFixturesTab({
         type: 'ok',
         text:
           actionType === 'end_match'
-            ? `Full-time whistle for ${fx.homeTeam?.shortName} vs ${fx.awayTeam?.shortName}! Result confirmed and standings updated.`
+            ? (() => {
+                const fxSeason = seasons.find((s) => s.id === fx.seasonId);
+                const isFriendly = fx.stage === 'friendly' || fxSeason?.competitionType === 'friendly';
+                const isKo = !isFriendly && (isKnockoutStage(fx.stage) || fxSeason?.competitionType === 'knockout');
+                const isGroup =
+                  !isFriendly &&
+                  !isKo &&
+                  (fx.stage === 'group_stage' || fxSeason?.competitionType === 'cup_groups_knockout');
+                const suffix = isFriendly
+                  ? 'Friendly result recorded.'
+                  : isKo
+                    ? 'Knockout tie result confirmed.'
+                    : isGroup
+                      ? 'Result confirmed and group standings updated.'
+                      : 'Result confirmed and standings updated.';
+                return `Full-time whistle for ${fx.homeTeam?.shortName} vs ${fx.awayTeam?.shortName}! ${suffix}`;
+              })()
             : actionType === 'halftime'
               ? `1st half ended for ${fx.homeTeam?.shortName} vs ${fx.awayTeam?.shortName} (Half Time).`
               : actionType === 'second_half'

@@ -796,7 +796,7 @@ export async function ensureInitialData() {
             summary: 'Six premier regional clubs begin their quest for the 2026 ITEX League trophy across four floodlit venues.',
             content:
               'The 2026 ITEX League season is officially underway with six competitive sides battling over double round-robin matchdays. Supporters can follow every fixture, live scoreboard update, league table shift, and official match report directly on the platform. Note: Initial demonstration records are loaded so tournament organizers can verify workflows immediately.',
-            imageUrl: '/src/assets/images/itex_stadium_hero_1797172074292.jpg',
+            imageUrl: '/assets/hero/itex_stadium_hero_1797172074292.jpg',
             seasonId: season2026.id,
             status: 'published',
             isImportant: true,
@@ -809,7 +809,7 @@ export async function ensureInitialData() {
             summary: 'Dream FC vs Rangers FC kicks off at 16:00 EAT at Mbarara Arena followed by MUST FC vs ITEX United.',
             content:
               'The ITEX League Competition Committee has confirmed kick-off slots for Matchweek 6. Dream FC hosts Rangers FC at Mbarara Arena (16:00 EAT), while defending champions MUST FC welcome ITEX United at MUST Stadium (18:00 EAT). Gates open two hours prior to kick-off.',
-            imageUrl: '/src/assets/images/itex_training_news_1797172073701.jpg',
+            imageUrl: '/assets/hero/itex_training_news_1797172073701.jpg',
             seasonId: season2026.id,
             status: 'published',
             isImportant: false,
@@ -822,7 +822,7 @@ export async function ensureInitialData() {
             summary: 'Ivan Ssemakula leads the Golden Boot standings with 5 goals ahead of Brian Okello and Daniel Muganzi.',
             content:
               'After five high-intensity rounds of action, NABZ FC forward Ivan Ssemakula sits atop the Golden Boot race, closely pursued by MUST FC striker Brian Okello and Rangers FC talisman Daniel Muganzi. Every confirmed goal event updates player leaderboards in real time.',
-            imageUrl: '/src/assets/images/itex_match_backdrop_1797172072901.jpg',
+            imageUrl: '/assets/hero/itex_match_backdrop_1797172072901.jpg',
             seasonId: season2026.id,
             status: 'published',
             isImportant: false,

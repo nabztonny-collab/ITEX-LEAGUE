@@ -17,6 +17,7 @@ import {
   MessageSquare,
   Minus,
   Plus,
+  Reply,
   RotateCcw,
   Send,
   ShieldAlert,
@@ -38,6 +39,7 @@ interface MatchChatPanelProps {
 let memoryChatToken = '';
 let cachedChatParticipant: ChatParticipant | null = null;
 let cachedAuthChecked = false;
+const LAST_CHAT_EMAIL_KEY = 'itex_chat_last_email';
 
 // In-memory decoded image cache keyed by avatar URL (avoids repeated authenticated fetches).
 const avatarImageCache = new Map<string, HTMLImageElement>();
@@ -408,22 +410,26 @@ function ProtectedAvatarViewerModal({
         return;
       }
       if (e.key === '+' || e.key === '=') {
-        setZoom((z) => {
-          const next = Math.min(MAX_VIEW_ZOOM, Number((z + VIEW_ZOOM_STEP).toFixed(2)));
-          setPan((p) => clampPan(p.x, p.y, next));
-          return next;
-        });
+        const nextZoom = Math.min(MAX_VIEW_ZOOM, Number((zoomRef.current + VIEW_ZOOM_STEP).toFixed(2)));
+        const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
+        zoomRef.current = nextZoom;
+        panRef.current = nextPan;
+        setZoom(nextZoom);
+        setPan(nextPan);
         return;
       }
       if (e.key === '-') {
-        setZoom((z) => {
-          const next = Math.max(MIN_VIEW_ZOOM, Number((z - VIEW_ZOOM_STEP).toFixed(2)));
-          setPan((p) => clampPan(p.x, p.y, next));
-          return next;
-        });
+        const nextZoom = Math.max(MIN_VIEW_ZOOM, Number((zoomRef.current - VIEW_ZOOM_STEP).toFixed(2)));
+        const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
+        zoomRef.current = nextZoom;
+        panRef.current = nextPan;
+        setZoom(nextZoom);
+        setPan(nextPan);
         return;
       }
       if (e.key === '0') {
+        zoomRef.current = 1;
+        panRef.current = { x: 0, y: 0 };
         setZoom(1);
         setPan({ x: 0, y: 0 });
         return;
@@ -436,7 +442,7 @@ function ProtectedAvatarViewerModal({
       if (isScreenshotKey || isMacCapture || isSaveOrPrint || isWinSnip) {
         e.preventDefault();
         e.stopPropagation();
-        triggerShield('Screenshots and downloads are disabled for profile photos.', 3200);
+        triggerShield("Can't take screenshots while on this page.", 3500);
         if (isScreenshotKey && navigator.clipboard?.writeText) {
           void navigator.clipboard.writeText('').catch(() => {});
         }
@@ -444,21 +450,28 @@ function ProtectedAvatarViewerModal({
     };
 
     const onBlur = () => {
-      triggerShield('Photo hidden while window is unfocused.', 0);
+      triggerShield("Can't take screenshots while on this page.", 0);
     };
     const onFocus = () => {
       setShieldReason('');
     };
     const onVisibilityChange = () => {
       if (document.hidden) {
-        triggerShield('Photo hidden while app is in background.', 0);
+        triggerShield("Can't take screenshots while on this page.", 0);
       } else {
         setShieldReason('');
       }
     };
     const onBeforePrint = () => {
-      triggerShield('Printing and saving profile photos is disabled.', 0);
+      triggerShield("Can't take screenshots while on this page.", 0);
     };
+
+    // Enable OS-level FLAG_SECURE screenshot blocking when running inside the native Android wrapper (WhatsApp-style).
+    try {
+      window.ItexAndroid?.setSecureScreen?.(true);
+    } catch {
+      // ignore if native bridge is absent
+    }
 
     const onResize = () => setViewportTick((v) => v + 1);
     const viewportEl = viewportRef.current;
@@ -475,19 +488,15 @@ function ProtectedAvatarViewerModal({
 
     const onNativeWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (e.deltaY < 0) {
-        setZoom((z) => {
-          const next = Math.min(MAX_VIEW_ZOOM, Number((z + VIEW_ZOOM_STEP).toFixed(2)));
-          setPan((p) => clampPan(p.x, p.y, next));
-          return next;
-        });
-      } else {
-        setZoom((z) => {
-          const next = Math.max(MIN_VIEW_ZOOM, Number((z - VIEW_ZOOM_STEP).toFixed(2)));
-          setPan((p) => clampPan(p.x, p.y, next));
-          return next;
-        });
-      }
+      const nextZoom =
+        e.deltaY < 0
+          ? Math.min(MAX_VIEW_ZOOM, Number((zoomRef.current + VIEW_ZOOM_STEP).toFixed(2)))
+          : Math.max(MIN_VIEW_ZOOM, Number((zoomRef.current - VIEW_ZOOM_STEP).toFixed(2)));
+      const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
+      zoomRef.current = nextZoom;
+      panRef.current = nextPan;
+      setZoom(nextZoom);
+      setPan(nextPan);
     };
 
     const onTouchStart = (e: TouchEvent) => {
@@ -576,6 +585,11 @@ function ProtectedAvatarViewerModal({
       viewportEl?.removeEventListener('touchmove', onTouchMove);
       viewportEl?.removeEventListener('touchend', onTouchEnd);
       viewportEl?.removeEventListener('touchcancel', onTouchEnd);
+      try {
+        window.ItexAndroid?.setSecureScreen?.(false);
+      } catch {
+        // ignore if native bridge is absent
+      }
     };
   }, [clampPan, open, onClose, triggerShield]);
 
@@ -618,22 +632,6 @@ function ProtectedAvatarViewerModal({
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(image, drawX, drawY, drawW, drawH);
-
-      // Subtle translucent repeating watermark directly on canvas pixels
-      ctx.save();
-      ctx.globalAlpha = 0.14;
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold 14px sans-serif';
-      ctx.translate(viewW / 2, viewH / 2);
-      ctx.rotate((-24 * Math.PI) / 180);
-      const stepX = 210;
-      const stepY = 120;
-      for (let y = -viewH; y <= viewH; y += stepY) {
-        for (let x = -viewW; x <= viewW; x += stepX) {
-          ctx.fillText('ITEX LEAGUE · PROTECTED', x, y);
-        }
-      }
-      ctx.restore();
     } catch {
       // ignore transient canvas draw error
     }
@@ -641,19 +639,25 @@ function ProtectedAvatarViewerModal({
 
   if (!open) return null;
 
-  const zoomIn = () =>
-    setZoom((z) => {
-      const next = Math.min(MAX_VIEW_ZOOM, Number((z + VIEW_ZOOM_STEP).toFixed(2)));
-      setPan((p) => clampPan(p.x, p.y, next));
-      return next;
-    });
-  const zoomOut = () =>
-    setZoom((z) => {
-      const next = Math.max(MIN_VIEW_ZOOM, Number((z - VIEW_ZOOM_STEP).toFixed(2)));
-      setPan((p) => clampPan(p.x, p.y, next));
-      return next;
-    });
+  const zoomIn = () => {
+    const nextZoom = Math.min(MAX_VIEW_ZOOM, Number((zoomRef.current + VIEW_ZOOM_STEP).toFixed(2)));
+    const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
+    zoomRef.current = nextZoom;
+    panRef.current = nextPan;
+    setZoom(nextZoom);
+    setPan(nextPan);
+  };
+  const zoomOut = () => {
+    const nextZoom = Math.max(MIN_VIEW_ZOOM, Number((zoomRef.current - VIEW_ZOOM_STEP).toFixed(2)));
+    const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
+    zoomRef.current = nextZoom;
+    panRef.current = nextPan;
+    setZoom(nextZoom);
+    setPan(nextPan);
+  };
   const resetView = () => {
+    zoomRef.current = 1;
+    panRef.current = { x: 0, y: 0 };
     setZoom(1);
     setPan({ x: 0, y: 0 });
   };
@@ -809,15 +813,15 @@ function ProtectedAvatarViewerModal({
 
         {shieldReason && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black text-white px-6 text-center">
-            <ShieldAlert className="w-9 h-9 text-[#F5C518]" />
-            <p className="text-sm font-bold">{shieldReason}</p>
-            <p className="text-xs text-white/60">Tap the photo area or return focus to continue viewing.</p>
+            <ShieldAlert className="w-10 h-10 text-[#F5C518]" />
+            <p className="text-sm sm:text-base font-bold">{shieldReason}</p>
+            <p className="text-xs text-white/60">Return to this view to see the photo again.</p>
           </div>
         )}
       </div>
 
       <p className="pt-2 text-[11px] text-white/60 text-center">
-        Protected view · Downloads and screenshots blocked · Pinch with two fingers, double-tap, or use +/− to zoom
+        Screenshot protection active · Pinch with two fingers, double-tap, or use +/− to zoom
       </p>
     </div>
   );
@@ -832,16 +836,32 @@ export function MatchChatPanel({
 }: MatchChatPanelProps) {
   const [participant, setParticipant] = useState<ChatParticipant | null>(() => cachedChatParticipant);
   const [authChecked, setAuthChecked] = useState<boolean>(() => cachedAuthChecked);
-  const [email, setEmail] = useState('');
+  const [authMode, setAuthMode] = useState<'login' | 'signup' | 'forgot'>('login');
+  const [email, setEmail] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(LAST_CHAT_EMAIL_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [recoveryStep, setRecoveryStep] = useState<'request' | 'verify'>('request');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState('');
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [pendingAvatarDataUrl, setPendingAvatarDataUrl] = useState('');
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [unregisteredEmailPopup, setUnregisteredEmailPopup] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<MatchChatMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -853,11 +873,80 @@ export function MatchChatPanel({
   const [inspectedAvatar, setInspectedAvatar] = useState<{ name: string; avatarUrl: string } | null>(
     null
   );
+  const [replyTarget, setReplyTarget] = useState<MatchChatMessage | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    message: MatchChatMessage;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<number | null>(null);
+  const [swipeState, setSwipeState] = useState<{ id: number; dx: number } | null>(null);
 
   const registerFileInputRef = useRef<HTMLInputElement | null>(null);
   const profileFileInputRef = useRef<HTMLInputElement | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const messageInputRef = useRef<HTMLInputElement | null>(null);
+  const messageNodesRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const swipeStartRef = useRef<{
+    id: number;
+    startX: number;
+    startY: number;
+    locked: 'horizontal' | 'vertical' | null;
+  } | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
   const shouldStickToBottomRef = useRef(true);
+
+  const startReply = useCallback((msg: MatchChatMessage) => {
+    if (!canPost) return;
+    setReplyTarget(msg);
+    setContextMenu(null);
+    window.setTimeout(() => {
+      messageInputRef.current?.focus();
+    }, 20);
+  }, [canPost]);
+
+  const jumpToMessage = useCallback((targetId: number) => {
+    const node = messageNodesRef.current.get(targetId);
+    if (!node) return;
+    node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(targetId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMsgId(null);
+      highlightTimerRef.current = null;
+    }, 1500);
+  }, []);
+
+  useEffect(() => {
+    if (!contextMenu && !replyTarget) return;
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (contextMenu) setContextMenu(null);
+        else if (replyTarget) setReplyTarget(null);
+      }
+    };
+    const onGlobalClick = () => {
+      if (contextMenu) setContextMenu(null);
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    window.addEventListener('click', onGlobalClick);
+    window.addEventListener('scroll', onGlobalClick, true);
+    return () => {
+      window.removeEventListener('keydown', onGlobalKey);
+      window.removeEventListener('click', onGlobalClick);
+      window.removeEventListener('scroll', onGlobalClick, true);
+    };
+  }, [contextMenu, replyTarget]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   const updateCount = useCallback(
     (next: number) => {
@@ -1008,9 +1097,25 @@ export function MatchChatPanel({
       try {
         const payload = JSON.parse(ev.data) as { fixtureId?: number; messageId?: number };
         if (payload.fixtureId !== fixtureId || !payload.messageId) return;
+        const deletedId = payload.messageId;
+        setReplyTarget((prev) => (prev && prev.id === deletedId ? null : prev));
         setMessages((prev) => {
-          if (!prev.some((m) => m.id === payload.messageId)) return prev;
-          const next = prev.filter((m) => m.id !== payload.messageId);
+          const filtered = prev.filter((m) => m.id !== deletedId);
+          const next = filtered.map((m) =>
+            m.replyToMessageId === deletedId && m.replyTo
+              ? {
+                  ...m,
+                  replyTo: {
+                    id: deletedId,
+                    participantId: 0,
+                    displayName: '',
+                    avatarColor: '#64748B',
+                    message: '',
+                    deleted: true,
+                  },
+                }
+              : m
+          );
           updateCount(next.length);
           return next;
         });
@@ -1109,29 +1214,102 @@ export function MatchChatPanel({
     }
   };
 
-  const handleAccessSubmit = async (e: FormEvent) => {
+  const switchAuthMode = (nextMode: 'login' | 'signup' | 'forgot') => {
+    setAuthMode(nextMode);
+    setAuthError('');
+    setRecoveryNotice('');
+    setConfirmPassword('');
+    setShowPassword(false);
+    setShowConfirmPassword(false);
+    if (nextMode === 'forgot') {
+      setRecoveryStep('request');
+      setRecoveryCode('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setShowNewPassword(false);
+      setShowConfirmNewPassword(false);
+    }
+  };
+
+  const handleRequestRecoveryCode = async (e?: FormEvent) => {
+    if (e) e.preventDefault();
+    setAuthError('');
+    setRecoveryNotice('');
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail) {
+      setAuthError('Please enter your account email address.');
+      return;
+    }
+    setRecoveryBusy(true);
+    try {
+      const res = await fetch('/api/public/chat/forgot-password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildChatHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ email: trimmedEmail }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        emailSent?: boolean;
+        emailRegistered?: boolean;
+        message?: string;
+        error?: string;
+        requiresEmailProvider?: boolean;
+      };
+      if (res.status === 404 || data.emailRegistered === false) {
+        const msg = data.error || 'This email is not registered for any account.';
+        setAuthError(msg);
+        setUnregisteredEmailPopup(trimmedEmail);
+        return;
+      }
+      if (!res.ok || data.ok === false) {
+        setAuthError(data.error || data.message || 'Could not send a recovery code right now.');
+        return;
+      }
+      try {
+        window.localStorage.setItem(LAST_CHAT_EMAIL_KEY, trimmedEmail);
+      } catch {
+        // ignore storage restrictions
+      }
+      setRecoveryStep('verify');
+      setRecoveryCode('');
+      setRecoveryNotice(data.message || 'A 6-digit recovery code has been sent to your email.');
+    } catch {
+      setAuthError('Network error. Please check your connection and try again.');
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
+  const handleResetPasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    if (password.length < 4) {
-      setAuthError('Password must be at least 4 characters.');
+    setRecoveryNotice('');
+    const trimmedEmail = email.trim().toLowerCase();
+    const cleanCode = recoveryCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setAuthError('Please enter the 6-digit code sent to your email.');
       return;
     }
-    if (password !== confirmPassword) {
-      setAuthError('Passwords do not match. Please confirm your password.');
+    if (newPassword.length < 4) {
+      setAuthError('New password must be at least 4 characters.');
       return;
     }
-    setAuthBusy(true);
+    if (newPassword !== confirmNewPassword) {
+      setAuthError('Passwords do not match. Please confirm your new password.');
+      return;
+    }
+    setRecoveryBusy(true);
     try {
-      const res = await fetch('/api/public/chat/access', {
+      const res = await fetch('/api/public/chat/reset-password', {
         method: 'POST',
         credentials: 'include',
         headers: buildChatHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          email: email.trim(),
-          displayName: displayName.trim(),
-          password,
-          confirmPassword,
-          ...(pendingAvatarDataUrl ? { avatarDataUrl: pendingAvatarDataUrl } : {}),
+          email: trimmedEmail,
+          code: cleanCode,
+          newPassword,
+          confirmPassword: confirmNewPassword,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -1140,8 +1318,93 @@ export function MatchChatPanel({
         error?: string;
       };
       if (!res.ok || !data.participant) {
-        setAuthError(data.error || 'Could not log in to Chat. Please check your details.');
+        setAuthError(data.error || 'Could not reset your password. Please check the 6-digit code.');
         return;
+      }
+      try {
+        window.localStorage.setItem(LAST_CHAT_EMAIL_KEY, trimmedEmail);
+      } catch {
+        // ignore storage restrictions
+      }
+      if (data.sessionToken) {
+        memoryChatToken = data.sessionToken;
+      }
+      cachedChatParticipant = data.participant;
+      cachedAuthChecked = true;
+      setParticipant(data.participant);
+      setAuthMode('login');
+      setRecoveryStep('request');
+      setRecoveryCode('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPassword('');
+      setConfirmPassword('');
+    } catch {
+      setAuthError('Network error. Please try again.');
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
+  const handleAccessSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    if (password.length < 4) {
+      setAuthError('Password must be at least 4 characters.');
+      return;
+    }
+    if (authMode === 'signup') {
+      if (displayName.trim().length < 2) {
+        setAuthError('Chat name must be at least 2 characters.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setAuthError('Passwords do not match. Please confirm your password.');
+        return;
+      }
+    }
+    setAuthBusy(true);
+    try {
+      const payload =
+        authMode === 'signup'
+          ? {
+              mode: 'signup',
+              email: email.trim(),
+              displayName: displayName.trim(),
+              password,
+              confirmPassword,
+              ...(pendingAvatarDataUrl ? { avatarDataUrl: pendingAvatarDataUrl } : {}),
+            }
+          : {
+              mode: 'login',
+              email: email.trim(),
+              password,
+            };
+
+      const res = await fetch('/api/public/chat/access', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildChatHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        participant?: ChatParticipant;
+        sessionToken?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.participant) {
+        setAuthError(
+          data.error ||
+            (authMode === 'signup'
+              ? 'Could not create your Chat account. Please check your details.'
+              : 'Could not log in to Chat. Please check your email and password.')
+        );
+        return;
+      }
+      try {
+        window.localStorage.setItem(LAST_CHAT_EMAIL_KEY, email.trim().toLowerCase());
+      } catch {
+        // ignore storage restrictions
       }
       if (data.sessionToken) {
         memoryChatToken = data.sessionToken;
@@ -1171,11 +1434,22 @@ export function MatchChatPanel({
     } catch {
       // best effort logout
     }
+    if (participant?.email) {
+      setEmail(participant.email);
+      try {
+        window.localStorage.setItem(LAST_CHAT_EMAIL_KEY, participant.email.trim().toLowerCase());
+      } catch {
+        // ignore storage restrictions
+      }
+    }
     memoryChatToken = '';
     cachedChatParticipant = null;
     cachedAuthChecked = true;
     avatarImageCache.clear();
     setParticipant(null);
+    setAuthMode('login');
+    setPassword('');
+    setConfirmPassword('');
     setMessages([]);
     setInspectedAvatar(null);
     setChatError('');
@@ -1192,7 +1466,10 @@ export function MatchChatPanel({
         method: 'POST',
         credentials: 'include',
         headers: buildChatHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ message: trimmed }),
+        body: JSON.stringify({
+          message: trimmed,
+          ...(replyTarget ? { replyToMessageId: replyTarget.id } : {}),
+        }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         message?: MatchChatMessage;
@@ -1217,6 +1494,7 @@ export function MatchChatPanel({
         return next;
       });
       setDraft('');
+      setReplyTarget(null);
       shouldStickToBottomRef.current = true;
       window.setTimeout(scrollToBottom, 20);
     } catch {
@@ -1238,8 +1516,25 @@ export function MatchChatPanel({
         setChatError(data.error || 'Could not delete message.');
         return;
       }
+      const targetId = messageId;
+      setReplyTarget((prev) => (prev && prev.id === targetId ? null : prev));
       setMessages((prev) => {
-        const next = prev.filter((m) => m.id !== messageId);
+        const filtered = prev.filter((m) => m.id !== targetId);
+        const next = filtered.map((m) =>
+          m.replyToMessageId === targetId && m.replyTo
+            ? {
+                ...m,
+                replyTo: {
+                  id: targetId,
+                  participantId: 0,
+                  displayName: '',
+                  avatarColor: '#64748B',
+                  message: '',
+                  deleted: true,
+                },
+              }
+            : m
+        );
         updateCount(next.length);
         return next;
       });
@@ -1307,11 +1602,8 @@ export function MatchChatPanel({
                 />
               </div>
               <div className="min-w-0 hidden sm:block leading-tight">
-                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                <p className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-[170px]">
                   {participant.displayName}
-                </p>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[170px]">
-                  {participant.email}
                 </p>
               </div>
             </div>
@@ -1332,204 +1624,516 @@ export function MatchChatPanel({
           Checking Chat access...
         </div>
       ) : !participant ? (
-        /* Single Unified Email Login Gate */
+        /* Log In / Sign Up Gate */
         <div className="p-5 sm:p-7 max-w-md mx-auto space-y-4">
           <div className="text-center space-y-1.5">
             <div className="w-11 h-11 rounded-2xl bg-[#1D6FF2]/10 dark:bg-[#1D6FF2]/20 border border-[#1D6FF2]/25 mx-auto flex items-center justify-center">
               <Lock className="w-5 h-5 text-[#1D6FF2] dark:text-[#60A5FA]" />
             </div>
             <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
-              Join Live Match Chat
+              {authMode === 'login'
+                ? 'Log In to Live Chat'
+                : authMode === 'signup'
+                  ? 'Sign Up for Live Chat'
+                  : 'Recover Your Account'}
             </h3>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-              Enter your details below to join and discuss {matchLabel}. Your email is kept private and never shown to other fans.
+              {authMode === 'login'
+                ? `Log in with your email to join and discuss ${matchLabel}.`
+                : authMode === 'signup'
+                  ? `Create your chat account to join and discuss ${matchLabel}. Your email is kept private.`
+                  : recoveryStep === 'request'
+                    ? 'Enter your email address and we will send a 6-digit recovery code.'
+                    : 'Enter the 6-digit code from your email and choose a new password.'}
             </p>
           </div>
 
-          <form onSubmit={(e) => void handleAccessSubmit(e)} className="space-y-3">
-            <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B]">
-              <div className="relative w-12 h-12 rounded-full bg-[#1D6FF2]/15 dark:bg-[#1D6FF2]/25 border border-[#1D6FF2]/30 flex items-center justify-center overflow-hidden shrink-0">
-                {pendingAvatarDataUrl ? (
-                  <img
-                    src={pendingAvatarDataUrl}
-                    alt="Selected profile preview"
-                    className="w-full h-full object-cover select-none"
-                    draggable={false}
-                    onContextMenu={(e) => e.preventDefault()}
-                  />
-                ) : (
-                  <Camera className="w-5 h-5 text-[#1D6FF2] dark:text-[#60A5FA]" />
+          {authMode !== 'forgot' && (
+            <div
+              role="tablist"
+              aria-label="Chat account options"
+              className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B]"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === 'login'}
+                onClick={() => switchAuthMode('login')}
+                className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
+                  authMode === 'login'
+                    ? 'bg-[#1D6FF2] text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Log In
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === 'signup'}
+                onClick={() => switchAuthMode('signup')}
+                className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
+                  authMode === 'signup'
+                    ? 'bg-[#1D6FF2] text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Sign Up
+              </button>
+            </div>
+          )}
+
+          {authMode === 'forgot' ? (
+            recoveryStep === 'request' ? (
+              <form onSubmit={(e) => void handleRequestRecoveryCode(e)} autoComplete="on" className="space-y-3">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="chat-recovery-email"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    Account Email Address
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="chat-recovery-email"
+                      name="email"
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
+                    />
+                  </div>
+                </div>
+
+                {authError && (
+                  <p className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/70 rounded-lg px-3 py-2">
+                    {authError}
+                  </p>
                 )}
-              </div>
-              <div className="min-w-0 flex-1 space-y-1">
-                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                  Profile Picture <span className="font-normal text-slate-500 dark:text-slate-400">(Optional)</span>
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
-                  Protected against downloads &amp; screenshots.
-                </p>
-                <div className="flex items-center gap-2 pt-0.5">
+
+                <button
+                  type="submit"
+                  disabled={recoveryBusy}
+                  className="w-full min-h-[44px] rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-white text-sm font-bold transition-colors disabled:opacity-60"
+                >
+                  {recoveryBusy ? 'Sending code...' : 'Send 6-Digit Code'}
+                </button>
+
+                <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-1">
+                  Remembered your password?{' '}
                   <button
                     type="button"
-                    disabled={avatarBusy}
-                    onClick={() => registerFileInputRef.current?.click()}
-                    className="px-2.5 py-1 rounded-lg bg-[#1D6FF2]/10 hover:bg-[#1D6FF2]/20 dark:bg-[#1D6FF2]/25 dark:hover:bg-[#1D6FF2]/35 text-[11px] font-bold text-[#1D6FF2] dark:text-[#93C5FD] transition-colors disabled:opacity-60"
+                    onClick={() => switchAuthMode('login')}
+                    className="font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
                   >
-                    {avatarBusy
-                      ? 'Processing...'
-                      : pendingAvatarDataUrl
-                        ? 'Change Photo'
-                        : 'Add Photo'}
+                    Back to Log In
                   </button>
-                  {pendingAvatarDataUrl && (
+                </p>
+              </form>
+            ) : (
+              <form onSubmit={(e) => void handleResetPasswordSubmit(e)} autoComplete="on" className="space-y-3">
+                {recoveryNotice && (
+                  <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 rounded-lg px-3 py-2">
+                    {recoveryNotice}
+                  </p>
+                )}
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="chat-recovery-code"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      6-Digit Recovery Code
+                    </label>
                     <button
                       type="button"
-                      onClick={() => setPendingAvatarDataUrl('')}
-                      className="text-[11px] font-semibold text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400"
+                      disabled={recoveryBusy}
+                      onClick={() => void handleRequestRecoveryCode()}
+                      className="text-[11px] font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline disabled:opacity-50"
                     >
-                      Remove
+                      Resend Code
+                    </button>
+                  </div>
+                  <input
+                    id="chat-recovery-code"
+                    name="one-time-code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    required
+                    maxLength={6}
+                    value={recoveryCode}
+                    onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="123456"
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-center font-mono-tabular tracking-[0.4em] text-base font-bold text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="chat-new-password"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    New Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="chat-new-password"
+                      name="new-password"
+                      type={showNewPassword ? 'text' : 'password'}
+                      required
+                      minLength={4}
+                      maxLength={128}
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="At least 4 characters"
+                      className="w-full min-h-[42px] pl-3 pr-10 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPassword((prev) => !prev)}
+                      aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
+                    >
+                      {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="chat-confirm-new-password"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    Confirm New Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="chat-confirm-new-password"
+                      name="confirm-new-password"
+                      type={showConfirmNewPassword ? 'text' : 'password'}
+                      required
+                      minLength={4}
+                      maxLength={128}
+                      autoComplete="new-password"
+                      value={confirmNewPassword}
+                      onChange={(e) => setConfirmNewPassword(e.target.value)}
+                      placeholder="Re-enter your new password"
+                      className={`w-full min-h-[42px] pl-3 pr-10 rounded-xl bg-slate-50 dark:bg-[#071428] border text-sm text-slate-900 dark:text-white focus:outline-none ${
+                        confirmNewPassword && confirmNewPassword !== newPassword
+                          ? 'border-red-500 focus:border-red-500'
+                          : 'border-slate-300 dark:border-[#1E3A6B] focus:border-[#1D6FF2]'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmNewPassword((prev) => !prev)}
+                      aria-label={
+                        showConfirmNewPassword ? 'Hide confirm new password' : 'Show confirm new password'
+                      }
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
+                    >
+                      {showConfirmNewPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                  {confirmNewPassword && confirmNewPassword !== newPassword && (
+                    <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                      Passwords do not match.
+                    </p>
+                  )}
+                </div>
+
+                {authError && (
+                  <p className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/70 rounded-lg px-3 py-2">
+                    {authError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={recoveryBusy}
+                  className="w-full min-h-[44px] rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-white text-sm font-bold transition-colors disabled:opacity-60"
+                >
+                  {recoveryBusy ? 'Resetting password...' : 'Reset Password & Log In'}
+                </button>
+
+                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecoveryStep('request');
+                      setAuthError('');
+                    }}
+                    className="font-semibold hover:underline"
+                  >
+                    Change Email
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchAuthMode('login')}
+                    className="font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
+                  >
+                    Back to Log In
+                  </button>
+                </div>
+              </form>
+            )
+          ) : (
+            <form
+              method="post"
+              autoComplete="on"
+              onSubmit={(e) => void handleAccessSubmit(e)}
+              className="space-y-3"
+            >
+              {authMode === 'signup' && (
+                <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B]">
+                  <div className="relative w-12 h-12 rounded-full bg-[#1D6FF2]/15 dark:bg-[#1D6FF2]/25 border border-[#1D6FF2]/30 flex items-center justify-center overflow-hidden shrink-0">
+                    {pendingAvatarDataUrl ? (
+                      <img
+                        src={pendingAvatarDataUrl}
+                        alt="Selected profile preview"
+                        className="w-full h-full object-cover select-none"
+                        draggable={false}
+                        onContextMenu={(e) => e.preventDefault()}
+                      />
+                    ) : (
+                      <Camera className="w-5 h-5 text-[#1D6FF2] dark:text-[#60A5FA]" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      Profile Picture{' '}
+                      <span className="font-normal text-slate-500 dark:text-slate-400">(Optional)</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
+                      Protected against downloads &amp; screenshots.
+                    </p>
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={avatarBusy}
+                        onClick={() => registerFileInputRef.current?.click()}
+                        className="px-2.5 py-1 rounded-lg bg-[#1D6FF2]/10 hover:bg-[#1D6FF2]/20 dark:bg-[#1D6FF2]/25 dark:hover:bg-[#1D6FF2]/35 text-[11px] font-bold text-[#1D6FF2] dark:text-[#93C5FD] transition-colors disabled:opacity-60"
+                      >
+                        {avatarBusy
+                          ? 'Processing...'
+                          : pendingAvatarDataUrl
+                            ? 'Change Photo'
+                            : 'Add Photo'}
+                      </button>
+                      {pendingAvatarDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setPendingAvatarDataUrl('')}
+                          className="text-[11px] font-semibold text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    ref={registerFileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => void handleRegisterAvatarPick(e)}
+                    className="sr-only"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="chat-email"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  Email Address
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="chat-email"
+                    name="email"
+                    type="email"
+                    required
+                    autoComplete={authMode === 'login' ? 'username' : 'email'}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
+                  />
+                </div>
+              </div>
+
+              {authMode === 'signup' && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="chat-display-name"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    Chat Name
+                  </label>
+                  <input
+                    id="chat-display-name"
+                    name="nickname"
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={40}
+                    autoComplete="nickname"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="How your name appears in Chat"
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="chat-password"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    Password
+                  </label>
+                  {authMode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => switchAuthMode('forgot')}
+                      className="text-[11px] font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
+                    >
+                      Forgot password?
                     </button>
                   )}
                 </div>
+                <div className="relative">
+                  <input
+                    id="chat-password"
+                    name="password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={4}
+                    maxLength={128}
+                    autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={authMode === 'signup' ? 'At least 4 characters' : 'Enter your password'}
+                    className="w-full min-h-[42px] pl-3 pr-10 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    title={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
-              <input
-                ref={registerFileInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={(e) => void handleRegisterAvatarPick(e)}
-                className="sr-only"
-              />
-            </div>
 
-            <div className="space-y-1">
-              <label
-                htmlFor="chat-email"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-              >
-                Email Address
-              </label>
-              <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="chat-email"
-                  type="email"
-                  required
-                  autoComplete="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
-                />
-              </div>
-            </div>
+              {authMode === 'signup' && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="chat-confirm-password"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    Confirm Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="chat-confirm-password"
+                      name="confirm-password"
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      required
+                      minLength={4}
+                      maxLength={128}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter your password"
+                      className={`w-full min-h-[42px] pl-3 pr-10 rounded-xl bg-slate-50 dark:bg-[#071428] border text-sm text-slate-900 dark:text-white focus:outline-none ${
+                        confirmPassword && confirmPassword !== password
+                          ? 'border-red-500 focus:border-red-500'
+                          : 'border-slate-300 dark:border-[#1E3A6B] focus:border-[#1D6FF2]'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword((prev) => !prev)}
+                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      title={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
+                    >
+                      {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {confirmPassword && confirmPassword !== password && (
+                    <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                      Passwords do not match.
+                    </p>
+                  )}
+                </div>
+              )}
 
-            <div className="space-y-1">
-              <label
-                htmlFor="chat-display-name"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-              >
-                Chat Name
-              </label>
-              <input
-                id="chat-display-name"
-                type="text"
-                required
-                minLength={2}
-                maxLength={40}
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="How your name appears in Chat"
-                className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label
-                htmlFor="chat-password"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-              >
-                Password
-              </label>
-              <div className="relative">
-                <input
-                  id="chat-password"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  minLength={4}
-                  maxLength={128}
-                  autoComplete="new-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="At least 4 characters"
-                  className="w-full min-h-[42px] pl-3 pr-10 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  title={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <label
-                htmlFor="chat-confirm-password"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-              >
-                Confirm Password
-              </label>
-              <div className="relative">
-                <input
-                  id="chat-confirm-password"
-                  type={showConfirmPassword ? 'text' : 'password'}
-                  required
-                  minLength={4}
-                  maxLength={128}
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter your password"
-                  className={`w-full min-h-[42px] pl-3 pr-10 rounded-xl bg-slate-50 dark:bg-[#071428] border text-sm text-slate-900 dark:text-white focus:outline-none ${
-                    confirmPassword && confirmPassword !== password
-                      ? 'border-red-500 focus:border-red-500'
-                      : 'border-slate-300 dark:border-[#1E3A6B] focus:border-[#1D6FF2]'
-                  }`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowConfirmPassword((prev) => !prev)}
-                  aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                  title={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
-                >
-                  {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              {confirmPassword && confirmPassword !== password && (
-                <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
-                  Passwords do not match.
+              {authError && (
+                <p className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/70 rounded-lg px-3 py-2">
+                  {authError}
                 </p>
               )}
-            </div>
 
-            {authError && (
-              <p className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/70 rounded-lg px-3 py-2">
-                {authError}
+              <button
+                type="submit"
+                disabled={authBusy || avatarBusy}
+                className="w-full min-h-[44px] rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-white text-sm font-bold transition-colors disabled:opacity-60"
+              >
+                {authMode === 'signup'
+                  ? authBusy
+                    ? 'Creating account...'
+                    : 'Sign Up'
+                  : authBusy
+                    ? 'Logging in...'
+                    : 'Log In'}
+              </button>
+
+              <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-1">
+                {authMode === 'login' ? (
+                  <>
+                    New to Live Chat?{' '}
+                    <button
+                      type="button"
+                      onClick={() => switchAuthMode('signup')}
+                      className="font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
+                    >
+                      Sign Up
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    Already have an account?{' '}
+                    <button
+                      type="button"
+                      onClick={() => switchAuthMode('login')}
+                      className="font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
+                    >
+                      Log In
+                    </button>
+                  </>
+                )}
               </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={authBusy || avatarBusy}
-              className="w-full min-h-[44px] rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-white text-sm font-bold transition-colors disabled:opacity-60"
-            >
-              {authBusy ? 'Logging in...' : 'Log In'}
-            </button>
-          </form>
+            </form>
+          )}
         </div>
       ) : (
         /* Live Discussion Feed */
@@ -1558,68 +2162,217 @@ export function MatchChatPanel({
             ) : (
               messages.map((msg) => {
                 const isMine = msg.participantId === participant.id;
+                const isSwiping = swipeState?.id === msg.id;
+                const swipeOffset = isSwiping ? swipeState.dx : 0;
+                const isHighlighted = highlightedMsgId === msg.id;
+                const quoted = msg.replyTo;
+                const quotedName = quoted?.deleted
+                  ? ''
+                  : quoted && quoted.participantId === participant.id
+                    ? 'You'
+                    : quoted?.displayName || '';
+
                 return (
                   <div
                     key={msg.id}
-                    className={`flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}
+                    ref={(el) => {
+                      if (el) messageNodesRef.current.set(msg.id, el);
+                      else messageNodesRef.current.delete(msg.id);
+                    }}
+                    className={`group relative flex items-end gap-2 rounded-xl transition-colors duration-300 ${
+                      isMine ? 'justify-end' : 'justify-start'
+                    } ${isHighlighted ? 'bg-[#F5C518]/20 dark:bg-[#F5C518]/15 p-1 -m-1' : ''}`}
+                    onTouchStart={(e) => {
+                      if (!canPost || e.touches.length !== 1) return;
+                      swipeStartRef.current = {
+                        id: msg.id,
+                        startX: e.touches[0].clientX,
+                        startY: e.touches[0].clientY,
+                        locked: null,
+                      };
+                    }}
+                    onTouchMove={(e) => {
+                      const s = swipeStartRef.current;
+                      if (!s || s.id !== msg.id || e.touches.length !== 1) return;
+                      const dx = e.touches[0].clientX - s.startX;
+                      const dy = e.touches[0].clientY - s.startY;
+                      if (!s.locked) {
+                        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+                          s.locked = 'vertical';
+                          swipeStartRef.current = null;
+                          setSwipeState(null);
+                          return;
+                        }
+                        if (dx > 10 && Math.abs(dx) > Math.abs(dy)) {
+                          s.locked = 'horizontal';
+                        } else {
+                          return;
+                        }
+                      }
+                      if (s.locked === 'horizontal') {
+                        const clamped = Math.max(0, Math.min(72, dx));
+                        setSwipeState({ id: msg.id, dx: clamped });
+                      }
+                    }}
+                    onTouchEnd={() => {
+                      const s = swipeStartRef.current;
+                      if (s && s.id === msg.id && s.locked === 'horizontal' && swipeOffset >= 52) {
+                        startReply(msg);
+                      }
+                      swipeStartRef.current = null;
+                      setSwipeState(null);
+                    }}
+                    onTouchCancel={() => {
+                      swipeStartRef.current = null;
+                      setSwipeState(null);
+                    }}
                   >
-                    {!isMine && (
-                      <div className="mb-0.5 shrink-0">
-                        <ProtectedAvatar
-                          name={msg.displayName}
-                          avatarColor={msg.avatarColor}
-                          avatarUrl={msg.avatarUrl}
-                          sizePx={28}
-                          onInspect={
-                            msg.avatarUrl
-                              ? () =>
-                                  setInspectedAvatar({
-                                    name: msg.displayName,
-                                    avatarUrl: msg.avatarUrl!,
-                                  })
-                              : undefined
-                          }
-                          title={msg.avatarUrl ? `Tap to zoom ${msg.displayName}'s photo` : msg.displayName}
-                        />
+                    {/* Swipe-right Reply reveal indicator */}
+                    {swipeOffset > 8 && (
+                      <div
+                        className="absolute left-1 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#1D6FF2]/15 dark:bg-[#F5C518]/20 text-[#1D6FF2] dark:text-[#F5C518] flex items-center justify-center pointer-events-none transition-transform"
+                        style={{
+                          opacity: Math.min(1, swipeOffset / 52),
+                          transform: `translateY(-50%) scale(${Math.min(1.08, 0.7 + (swipeOffset / 52) * 0.35)})`,
+                        }}
+                      >
+                        <Reply className="w-4 h-4" />
                       </div>
                     )}
+
                     <div
-                      className={`max-w-[82%] sm:max-w-[74%] rounded-2xl px-3.5 py-2 shadow-xs ${
-                        isMine
-                          ? 'bg-[#1D6FF2] text-white rounded-br-sm'
-                          : 'bg-white dark:bg-[#10254A] text-slate-900 dark:text-white border border-slate-200 dark:border-[#1E3A6B] rounded-bl-sm'
+                      style={{
+                        transform: swipeOffset > 0 ? `translateX(${swipeOffset}px)` : undefined,
+                      }}
+                      className={`flex items-end gap-2 max-w-full ${isMine ? 'flex-row-reverse' : 'flex-row'} ${
+                        isSwiping ? 'transition-none' : 'transition-transform duration-150'
                       }`}
                     >
+                      {!isMine && (
+                        <div className="mb-0.5 shrink-0">
+                          <ProtectedAvatar
+                            name={msg.displayName}
+                            avatarColor={msg.avatarColor}
+                            avatarUrl={msg.avatarUrl}
+                            sizePx={28}
+                            onInspect={
+                              msg.avatarUrl
+                                ? () =>
+                                    setInspectedAvatar({
+                                      name: msg.displayName,
+                                      avatarUrl: msg.avatarUrl!,
+                                    })
+                                : undefined
+                            }
+                            title={msg.avatarUrl ? `Tap to zoom ${msg.displayName}'s photo` : msg.displayName}
+                          />
+                        </div>
+                      )}
+
                       <div
-                        className={`flex items-center gap-2 mb-0.5 ${
-                          isMine ? 'justify-end text-blue-100' : 'text-slate-500 dark:text-slate-400'
+                        onContextMenu={(e) => {
+                          if (!canPost && !isMine) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const menuWidth = 152;
+                          const menuHeight = canPost && isMine ? 88 : 48;
+                          const x = Math.min(window.innerWidth - menuWidth - 8, Math.max(8, e.clientX));
+                          const y = Math.min(window.innerHeight - menuHeight - 8, Math.max(8, e.clientY));
+                          setContextMenu({ message: msg, x, y });
+                        }}
+                        className={`max-w-[82%] sm:max-w-[74%] rounded-2xl px-3.5 py-2 shadow-xs select-text ${
+                          isMine
+                            ? 'bg-[#1D6FF2] text-white rounded-br-sm'
+                            : 'bg-white dark:bg-[#10254A] text-slate-900 dark:text-white border border-slate-200 dark:border-[#1E3A6B] rounded-bl-sm'
                         }`}
                       >
-                        <span
-                          className={`text-[11px] font-bold truncate ${
-                            isMine ? 'text-white' : 'text-[#1D6FF2] dark:text-[#F5C518]'
+                        <div
+                          className={`flex items-center gap-2 mb-0.5 ${
+                            isMine ? 'justify-end text-blue-100' : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
-                          {isMine ? 'You' : msg.displayName}
-                        </span>
-                        <span className="text-[10px] font-mono-tabular shrink-0">
-                          {formatMessageTime(msg.createdAt)}
-                        </span>
-                        {isMine && (
+                          <span
+                            className={`text-[11px] font-bold truncate ${
+                              isMine ? 'text-white' : 'text-[#1D6FF2] dark:text-[#F5C518]'
+                            }`}
+                          >
+                            {isMine ? 'You' : msg.displayName}
+                          </span>
+                          <span className="text-[10px] font-mono-tabular shrink-0">
+                            {formatMessageTime(msg.createdAt)}
+                          </span>
+                          {isMine && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(msg.id)}
+                              aria-label="Delete message"
+                              title="Delete message"
+                              className="text-blue-100 hover:text-white transition-colors ml-0.5"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+
+                        {/* WhatsApp-style quoted reply box */}
+                        {quoted && (
                           <button
                             type="button"
-                            onClick={() => void handleDelete(msg.id)}
-                            aria-label="Delete message"
-                            title="Delete message"
-                            className="text-blue-100 hover:text-white transition-colors ml-0.5"
+                            disabled={quoted.deleted}
+                            onClick={() => {
+                              if (!quoted.deleted) jumpToMessage(quoted.id);
+                            }}
+                            style={{
+                              borderLeftColor: quoted.deleted
+                                ? '#94A3B8'
+                                : isMine
+                                  ? '#F5C518'
+                                  : quoted.avatarColor || '#1D6FF2',
+                            }}
+                            className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-lg border-l-4 transition-colors ${
+                              isMine
+                                ? 'bg-black/20 hover:bg-black/25 text-white/95'
+                                : 'bg-slate-100 dark:bg-[#071428] hover:bg-slate-200/70 dark:hover:bg-[#0A1E3D] text-slate-700 dark:text-slate-200'
+                            } ${quoted.deleted ? 'cursor-default opacity-80' : 'cursor-pointer'}`}
                           >
-                            <Trash2 className="w-3 h-3" />
+                            {quoted.deleted ? (
+                              <p className="text-[11px] italic opacity-80">
+                                Original message was deleted
+                              </p>
+                            ) : (
+                              <>
+                                <p
+                                  className="text-[11px] font-bold truncate"
+                                  style={{
+                                    color: isMine ? '#F5C518' : quoted.avatarColor || '#1D6FF2',
+                                  }}
+                                >
+                                  {quotedName}
+                                </p>
+                                <p className="text-[11px] opacity-85 line-clamp-2 break-words">
+                                  {quoted.message}
+                                </p>
+                              </>
+                            )}
                           </button>
                         )}
+
+                        <p className="text-xs sm:text-sm leading-snug whitespace-pre-wrap break-words">
+                          {msg.message}
+                        </p>
                       </div>
-                      <p className="text-xs sm:text-sm leading-snug whitespace-pre-wrap break-words">
-                        {msg.message}
-                      </p>
+
+                      {canPost && (
+                        <button
+                          type="button"
+                          onClick={() => startReply(msg)}
+                          aria-label={`Reply to ${isMine ? 'your message' : msg.displayName}`}
+                          title="Reply"
+                          className="hidden sm:inline-flex mb-1 w-7 h-7 rounded-full items-center justify-center text-slate-400 hover:text-[#1D6FF2] dark:hover:text-[#F5C518] hover:bg-slate-200/70 dark:hover:bg-[#16305A] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all shrink-0"
+                        >
+                          <Reply className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1634,32 +2387,98 @@ export function MatchChatPanel({
           )}
 
           {canPost ? (
-            <form
-              onSubmit={(e) => void handleSend(e)}
-              className="p-3 bg-white dark:bg-[#0E2242] border-t border-slate-200 dark:border-[#18315A] flex items-center gap-2"
-            >
-              <input
-                type="text"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                maxLength={400}
-                placeholder="Write a message about the match..."
-                aria-label="Chat message"
-                className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
-              />
-              <button
-                type="submit"
-                disabled={sending || !draft.trim()}
-                className="min-h-[42px] px-4 rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors disabled:opacity-50"
-              >
-                <Send className="w-4 h-4" />
-                <span>Send</span>
-              </button>
-            </form>
+            <div className="bg-white dark:bg-[#0E2242] border-t border-slate-200 dark:border-[#18315A]">
+              {replyTarget && (
+                <div className="px-3 pt-2.5 flex items-center gap-2">
+                  <div
+                    style={{ borderLeftColor: replyTarget.avatarColor || '#1D6FF2' }}
+                    className="flex-1 min-w-0 bg-slate-100 dark:bg-[#071428] border-l-4 rounded-lg px-3 py-1.5"
+                  >
+                    <p
+                      className="text-[11px] font-bold truncate"
+                      style={{ color: replyTarget.avatarColor || '#1D6FF2' }}
+                    >
+                      Replying to {replyTarget.participantId === participant.id ? 'You' : replyTarget.displayName}
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                      {replyTarget.message}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReplyTarget(null)}
+                    aria-label="Cancel reply"
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-[#16305A] shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={(e) => void handleSend(e)} className="p-3 flex items-center gap-2">
+                <input
+                  ref={messageInputRef}
+                  type="text"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  maxLength={400}
+                  placeholder={
+                    replyTarget ? 'Write a reply...' : 'Write a message about the match...'
+                  }
+                  aria-label="Chat message"
+                  className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
+                />
+                <button
+                  type="submit"
+                  disabled={sending || !draft.trim()}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors disabled:opacity-50"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>Send</span>
+                </button>
+              </form>
+            </div>
           ) : (
             <div className="px-4 py-3 bg-white dark:bg-[#0E2242] border-t border-slate-200 dark:border-[#18315A] text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
               Chat posting has closed now that this match is finished.
             </div>
+          )}
+        </div>
+      )}
+
+      {/* Right-click context menu for replying / deleting */}
+      {contextMenu && (
+        <div
+          role="menu"
+          onClick={(e) => e.stopPropagation()}
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className="fixed z-[140] w-[152px] rounded-xl bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] shadow-xl py-1 overflow-hidden"
+        >
+          {canPost && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => startReply(contextMenu.message)}
+              className="w-full px-3.5 py-2 text-left text-xs font-bold text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-[#16305A] flex items-center gap-2"
+            >
+              <Reply className="w-3.5 h-3.5 text-[#1D6FF2] dark:text-[#F5C518]" />
+              Reply
+            </button>
+          )}
+          {participant && contextMenu.message.participantId === participant.id && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const targetId = contextMenu.message.id;
+                setContextMenu(null);
+                void handleDelete(targetId);
+              }}
+              className="w-full px-3.5 py-2 text-left text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 flex items-center gap-2"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete
+            </button>
           )}
         </div>
       )}
@@ -1670,6 +2489,58 @@ export function MatchChatPanel({
         avatarUrl={inspectedAvatar?.avatarUrl || ''}
         onClose={() => setInspectedAvatar(null)}
       />
+
+      {unregisteredEmailPopup && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="unregistered-email-title"
+          aria-describedby="unregistered-email-desc"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setUnregisteredEmailPopup(null);
+          }}
+          className="fixed inset-0 z-[140] bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] shadow-2xl p-6 space-y-4 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 mx-auto flex items-center justify-center">
+              <ShieldAlert className="w-6 h-6 text-amber-500 dark:text-[#F5C518]" />
+            </div>
+            <div className="space-y-1.5">
+              <h4
+                id="unregistered-email-title"
+                className="text-base font-extrabold text-slate-900 dark:text-white"
+              >
+                Account Not Found
+              </h4>
+              <p
+                id="unregistered-email-desc"
+                className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed"
+              >
+                The email <span className="font-bold text-slate-900 dark:text-white break-all">{unregisteredEmailPopup}</span> is not registered for any account.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setUnregisteredEmailPopup(null)}
+                className="flex-1 min-h-[42px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#071428] dark:hover:bg-[#13294E] border border-slate-200 dark:border-[#1E3A6B] text-xs font-bold text-slate-800 dark:text-slate-200 transition-colors"
+              >
+                Try Another Email
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUnregisteredEmailPopup(null);
+                  switchAuthMode('signup');
+                }}
+                className="flex-1 min-h-[42px] px-4 rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-xs font-bold text-white transition-colors"
+              >
+                Sign Up
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

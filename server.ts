@@ -4,7 +4,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { and, asc, desc, eq, inArray, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
 
 import { db } from './src/db/index.ts';
@@ -12,8 +12,10 @@ import {
   adminActivityLogs,
   adminInvitations,
   adminSessions,
+  appReviews,
   awards,
   chatParticipants,
+  chatPasswordResets,
   chatSessions,
   competitionGroups,
   fixtures,
@@ -69,7 +71,12 @@ import {
   registerSseClient,
   sendWebPushBroadcast,
 } from './src/services/notifications.ts';
-import { sendAdminInviteEmail } from './src/services/mailer.ts';
+import {
+  sendAdminInviteEmail,
+  sendAppReviewEmail,
+  sendChatPasswordResetEmail,
+} from './src/services/mailer.ts';
+import { compressImageBuffer, resizeImageForDelivery } from './src/services/imageCompression.ts';
 import { ensureInitialData } from './src/services/seed.ts';
 import {
   ensureSiteConfigRow,
@@ -98,6 +105,7 @@ import {
   formatStageLabel,
   getFixturePlayerStates,
   isFirstHalfEvent,
+  isKnockoutStage,
   MATCH_EVENT_TYPES,
   normalizePlayerPosition,
   ON_PITCH_RESTRICTED_EVENT_TYPES,
@@ -316,6 +324,116 @@ function buildTopTwoLeadersSnapDataUrl(
 
 type TxLike = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+const MAX_OPTIMIZED_MEDIA_CACHE = 40;
+const optimizedMediaCache = new Map<string, { buffer: Buffer; mimeType: string }>();
+
+function setOptimizedMediaCache(key: string, value: { buffer: Buffer; mimeType: string }) {
+  if (optimizedMediaCache.has(key)) {
+    optimizedMediaCache.delete(key);
+  }
+  optimizedMediaCache.set(key, value);
+  while (optimizedMediaCache.size > MAX_OPTIMIZED_MEDIA_CACHE) {
+    const oldestKey = optimizedMediaCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    optimizedMediaCache.delete(oldestKey);
+  }
+}
+
+function resolveHeroTargetWidth(rawWidth: unknown): number {
+  const parsed = Number(rawWidth);
+  if (Number.isFinite(parsed) && parsed > 0) {
+    if (parsed <= 256) return 256;
+    if (parsed <= 480) return 480;
+    if (parsed <= 720) return 720;
+  }
+  return 960;
+}
+
+function replaceFileExtForMime(fileName: string, mimeType: string): string {
+  const base = fileName.replace(/\.[^.]+$/, '') || 'upload';
+  if (mimeType === 'image/jpeg') return `${base}.jpg`;
+  if (mimeType === 'image/png') return `${base}.png`;
+  if (mimeType === 'image/webp') return `${base}.webp`;
+  return fileName;
+}
+
+function clearOptimizedMediaCacheForId(mediaId: number) {
+  const prefix = `${mediaId}:`;
+  for (const key of optimizedMediaCache.keys()) {
+    if (key.startsWith(prefix)) {
+      optimizedMediaCache.delete(key);
+    }
+  }
+}
+
+function getMatchCompetitionContext(
+  fx: { stage?: string | null; matchweek?: number | null },
+  season?: { name?: string | null; competitionType?: string | null } | null
+) {
+  const stage = (fx.stage || 'matchday').trim();
+  const compType = (season?.competitionType || 'league').trim();
+  const isFriendly = stage === 'friendly' || compType === 'friendly';
+  const isKnockout = !isFriendly && (isKnockoutStage(stage) || compType === 'knockout');
+  const isGroupStage = !isFriendly && !isKnockout && (stage === 'group_stage' || compType === 'cup_groups_knockout');
+  const affectsLeagueTable = !isFriendly && !isKnockout && !isGroupStage && stage === 'matchday' && compType === 'league';
+
+  const stageLabel = isFriendly
+    ? 'Friendly'
+    : isKnockout && stage === 'matchday'
+      ? 'Knockout Match'
+      : isGroupStage && stage === 'matchday'
+        ? fx.matchweek && fx.matchweek > 0
+          ? `Group Stage · MD ${fx.matchweek}`
+          : 'Group Stage'
+        : formatStageLabel(stage, fx.matchweek);
+
+  const matchKindLabel = isFriendly
+    ? 'Friendly'
+    : isKnockout
+      ? stageLabel
+      : isGroupStage
+        ? 'Group Stage'
+        : 'League';
+
+  const resultSuffix = isFriendly
+    ? 'Friendly result recorded.'
+    : isKnockout
+      ? 'Knockout tie result confirmed.'
+      : isGroupStage
+        ? 'Group standings updated.'
+        : 'League standings updated.';
+
+  const resultShortSuffix = isFriendly
+    ? 'Friendly result recorded.'
+    : isKnockout
+      ? 'Knockout tie completed.'
+      : isGroupStage
+        ? 'Group table updated.'
+        : 'Table updated.';
+
+  return {
+    isFriendly,
+    isKnockout,
+    isGroupStage,
+    affectsLeagueTable,
+    stageLabel,
+    matchKindLabel,
+    resultSuffix,
+    resultShortSuffix,
+    goalPrefix: isFriendly ? 'Friendly Goal!' : 'GOAL!',
+    kickoffPrefix: isFriendly ? 'Friendly Kick-off' : 'LIVE Kick-off',
+    finalTitlePrefix: isFriendly ? 'Friendly Full Time' : 'Full Time',
+    finalResultTitlePrefix: isFriendly ? 'Friendly Result' : isKnockout ? `${stageLabel} Result` : 'Result',
+  };
+}
+
+function formatPenaltySuffix(penHome?: number | null, penAway?: number | null): string {
+  if (penHome !== null && penHome !== undefined && penAway !== null && penAway !== undefined) {
+    return ` (pens ${penHome}-${penAway})`;
+  }
+  return '';
+}
+
 async function checkAndNotifyTableLeaderChange(
   tx: TxLike,
   params: {
@@ -333,8 +451,15 @@ async function checkAndNotifyTableLeaderChange(
 ) {
   const { seasonId, fx, beforeStandings, afterStandings, homeTeamName, awayTeamName, hg, ag, userId, isLiveMatch } =
     params;
-  if ((fx.stage || 'matchday') !== 'matchday') return null;
   if (beforeStandings.length === 0 || afterStandings.length === 0) return null;
+
+  const [seasonRow] = await tx
+    .select({ name: seasons.name, competitionType: seasons.competitionType })
+    .from(seasons)
+    .where(eq(seasons.id, seasonId))
+    .limit(1);
+  const matchCtx = getMatchCompetitionContext(fx, seasonRow);
+  if (!matchCtx.affectsLeagueTable) return null;
 
   const beforeLeader = beforeStandings[0];
   const afterLeader = afterStandings[0];
@@ -372,7 +497,6 @@ async function checkAndNotifyTableLeaderChange(
     if (existingFt.length > 0) return null;
   }
 
-  const [seasonRow] = await tx.select({ name: seasons.name }).from(seasons).where(eq(seasons.id, seasonId)).limit(1);
   const seasonName = seasonRow?.name || 'ITEX League';
 
   const formatOrd = (n: number) => {
@@ -519,13 +643,20 @@ async function publishMotmNewsIfNeeded(
       (e.assistPlayerName && e.assistPlayerName.trim().toLowerCase() === motmPlayer.fullName.trim().toLowerCase())
   ).length;
 
+  const [seasonRow] = await tx
+    .select({ name: seasons.name, competitionType: seasons.competitionType })
+    .from(seasons)
+    .where(eq(seasons.id, fx.seasonId))
+    .limit(1);
+  const matchCtx = getMatchCompetitionContext(fx, seasonRow);
+
   const contribParts: string[] = [];
   if (goalsInMatch > 0) contribParts.push(`${goalsInMatch} goal${goalsInMatch > 1 ? 's' : ''}`);
   if (assistsInMatch > 0) contribParts.push(`${assistsInMatch} assist${assistsInMatch > 1 ? 's' : ''}`);
   const contribText = contribParts.length > 0 ? ` after contributing ${contribParts.join(' and ')}` : '';
   const clubName = motmTeam?.name ?? 'his club';
-  const summary = `${motmPlayer.fullName} (${clubName}) has been announced as Man of the Match contender/winner in ${homeTeamName} ${hg} - ${ag} ${awayTeamName}${contribText}.`;
-  const content = `${summary}\n\nPlayer Details:\n• Name: ${motmPlayer.fullName}${motmPlayer.shirtNumber ? ` (#${motmPlayer.shirtNumber})` : ''}\n• Club: ${clubName}\n• Position: ${motmPlayer.position}\n• Match: ${homeTeamName} ${hg} - ${ag} ${awayTeamName} (${formatStageLabel(fx.stage, fx.matchweek)})`;
+  const summary = `${motmPlayer.fullName} (${clubName}) has been announced as Man of the Match contender/winner in the ${matchCtx.isFriendly ? 'friendly ' : ''}${homeTeamName} ${hg} - ${ag} ${awayTeamName}${contribText}.`;
+  const content = `${summary}\n\nPlayer Details:\n• Name: ${motmPlayer.fullName}${motmPlayer.shirtNumber ? ` (#${motmPlayer.shirtNumber})` : ''}\n• Club: ${clubName}\n• Position: ${motmPlayer.position}\n• Match: ${homeTeamName} ${hg} - ${ag} ${awayTeamName} (${matchCtx.stageLabel})`;
 
   const [createdArticle] = await tx
     .insert(newsAnnouncements)
@@ -1486,6 +1617,61 @@ async function startServer() {
         return;
       }
 
+      const upstreamContentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      const wantsOptimizedProxyImage = req.query.opt === 'hero' || Boolean(req.query.w);
+      const shouldOptimizeProxiedHero =
+        isMedia &&
+        wantsOptimizedProxyImage &&
+        !req.headers.range &&
+        upstream.status === 200 &&
+        upstreamContentType.startsWith('image/') &&
+        upstreamContentType !== 'image/svg+xml' &&
+        upstreamContentType !== 'image/gif' &&
+        upstreamContentType !== 'image/x-icon' &&
+        Boolean(upstream.body);
+
+      if (shouldOptimizeProxiedHero) {
+        const targetWidth = resolveHeroTargetWidth(req.query.w);
+        const preserveAlpha = req.query.opt === 'badge' || targetWidth <= 256;
+        const upstreamEtag = upstream.headers.get('etag') || req.originalUrl;
+        const heroEtag = `${upstreamEtag.replace(/"$/g, '')}-opt-${targetWidth}${preserveAlpha ? 'a' : ''}"`;
+        const cacheControl = req.query.v
+          ? 'public, max-age=31536000, immutable'
+          : 'public, max-age=86400, stale-while-revalidate=604800';
+        const cacheKey = `proxy:${req.path}:${upstreamEtag}:${targetWidth}:${preserveAlpha ? 'a' : 'j'}`;
+
+        res.setHeader('ETag', heroEtag);
+        res.setHeader('Cache-Control', cacheControl);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Itex-Source', 'live-optimized');
+
+        if (req.headers['if-none-match'] === heroEtag) {
+          res.status(304);
+          res.off('close', handleClientClose);
+          res.end();
+          return;
+        }
+
+        let cached = optimizedMediaCache.get(cacheKey);
+        if (!cached) {
+          const rawBuf = Buffer.from(await upstream.arrayBuffer());
+          cached = await resizeImageForDelivery(
+            rawBuf,
+            upstreamContentType || 'image/jpeg',
+            targetWidth,
+            preserveAlpha
+          );
+          setOptimizedMediaCache(cacheKey, cached);
+        }
+
+        res.status(200);
+        res.setHeader('Content-Type', cached.mimeType);
+        res.setHeader('Content-Length', cached.buffer.length);
+        res.off('close', handleClientClose);
+        res.end(cached.buffer);
+        return;
+      }
+
       res.status(upstream.status);
       if (isSse) {
         res.setHeader('Content-Type', 'text/event-stream');
@@ -1581,16 +1767,63 @@ async function startServer() {
       }
 
       const buffer = Buffer.from(asset.dataBase64, 'base64');
+      const hasVersion = Boolean(req.query.v);
+      const cacheControl = hasVersion
+        ? 'public, max-age=31536000, immutable'
+        : 'public, max-age=86400, stale-while-revalidate=604800';
+      const rangeHeader = req.headers.range;
+      const wantsOptimizedImage = req.query.opt === 'hero' || Boolean(req.query.w);
+      const isOptimizableImage =
+        wantsOptimizedImage &&
+        !rangeHeader &&
+        asset.mimeType.startsWith('image/') &&
+        asset.mimeType !== 'image/svg+xml' &&
+        asset.mimeType !== 'image/gif' &&
+        asset.mimeType !== 'image/x-icon';
+
+      if (isOptimizableImage) {
+        const targetWidth = resolveHeroTargetWidth(req.query.w);
+        const preserveAlpha =
+          req.query.opt === 'badge' ||
+          targetWidth <= 256 ||
+          ['league_logos', 'team_badges', 'award_images'].includes(asset.category);
+        const etag = `"media-${asset.id}-${asset.updatedAt.getTime()}-opt-${targetWidth}${preserveAlpha ? 'a' : ''}"`;
+        res.setHeader('ETag', etag);
+        res.setHeader('Cache-Control', cacheControl);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+
+        if (req.headers['if-none-match'] === etag) {
+          res.status(304).end();
+          return;
+        }
+
+        const cacheKey = `${asset.id}:${asset.updatedAt.getTime()}:${targetWidth}:${preserveAlpha ? 'a' : 'j'}`;
+        let cached = optimizedMediaCache.get(cacheKey);
+        if (!cached) {
+          cached = await resizeImageForDelivery(buffer, asset.mimeType, targetWidth, preserveAlpha);
+          setOptimizedMediaCache(cacheKey, cached);
+        }
+
+        res.setHeader('Content-Type', cached.mimeType);
+        res.setHeader('Content-Length', cached.buffer.length);
+        res.end(cached.buffer);
+        return;
+      }
+
       const total = buffer.length;
       const etag = `"media-${asset.id}-${asset.updatedAt.getTime()}"`;
 
       res.setHeader('Content-Type', asset.mimeType);
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('ETag', etag);
-      res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+      res.setHeader('Cache-Control', cacheControl);
       res.setHeader('X-Content-Type-Options', 'nosniff');
 
-      const rangeHeader = req.headers.range;
+      if (!rangeHeader && req.headers['if-none-match'] === etag) {
+        res.status(304).end();
+        return;
+      }
+
       if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
         const [startStr, endStr] = rangeHeader.replace('bytes=', '').split('-');
         const start = startStr ? parseInt(startStr, 10) : 0;
@@ -2326,6 +2559,7 @@ async function startServer() {
     '#4F46E5',
   ];
   const chatAuthAttempts = new Map<string, { count: number; resetAt: number }>();
+  const chatResetAttempts = new Map<string, { count: number; resetAt: number }>();
   const chatPostTimestamps = new Map<number, number[]>();
 
   const isHttpsRequest = (req: express.Request) =>
@@ -2674,17 +2908,28 @@ async function startServer() {
         res.status(400).json({ error: parsed.error });
         return;
       }
-      const updatedAt = parsed.mimeType ? new Date() : null;
+      let finalAvatarData = parsed.dataBase64;
+      let finalAvatarMime = parsed.mimeType;
+      if (parsed.dataBase64 && parsed.mimeType) {
+        const opt = await compressImageBuffer(
+          Buffer.from(parsed.dataBase64, 'base64'),
+          parsed.mimeType,
+          'chat_avatar'
+        );
+        finalAvatarData = opt.buffer.toString('base64');
+        finalAvatarMime = opt.mimeType;
+      }
+      const updatedAt = finalAvatarMime ? new Date() : null;
       await db
         .update(chatParticipants)
         .set({
-          avatarData: parsed.dataBase64,
-          avatarMime: parsed.mimeType,
+          avatarData: finalAvatarData,
+          avatarMime: finalAvatarMime,
           avatarUpdatedAt: updatedAt,
         })
         .where(eq(chatParticipants.id, session.participant.id));
 
-      const avatarUrl = buildChatAvatarUrl(session.participant.id, parsed.mimeType, updatedAt);
+      const avatarUrl = buildChatAvatarUrl(session.participant.id, finalAvatarMime, updatedAt);
       broadcastSyncEvent('chat_avatar', {
         participantId: session.participant.id,
         avatarUrl,
@@ -2703,7 +2948,8 @@ async function startServer() {
 
   app.post('/api/public/chat/access', async (req, res) => {
     try {
-      const { email, password, confirmPassword, displayName, avatarDataUrl } = req.body ?? {};
+      const { mode, email, password, confirmPassword, displayName, avatarDataUrl } = req.body ?? {};
+      const authMode = mode === 'signup' ? 'signup' : 'login';
       const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
       const rawPassword = typeof password === 'string' ? password : '';
       const rawConfirmPassword = typeof confirmPassword === 'string' ? confirmPassword : '';
@@ -2715,10 +2961,6 @@ async function startServer() {
       }
       if (rawPassword.length < 4 || rawPassword.length > 128) {
         res.status(400).json({ error: 'Password must be at least 4 characters.' });
-        return;
-      }
-      if (!rawConfirmPassword || rawConfirmPassword !== rawPassword) {
-        res.status(400).json({ error: 'Passwords do not match. Please confirm your password.' });
         return;
       }
 
@@ -2745,8 +2987,13 @@ async function startServer() {
         .where(eq(chatParticipants.email, normalizedEmail))
         .limit(1);
 
-      if (existing) {
-        // Authenticate existing email directly without a separate Returning User tab
+      if (authMode === 'login') {
+        if (!existing) {
+          const nextCount = attempt && attempt.resetAt > now ? attempt.count + 1 : 1;
+          chatAuthAttempts.set(ipKey, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
+          res.status(404).json({ error: 'No account found for this email. Please use Sign Up to create one.' });
+          return;
+        }
         if (!verifyPassword(rawPassword, existing.passwordHash, existing.passwordSalt)) {
           const nextCount = attempt && attempt.resetAt > now ? attempt.count + 1 : 1;
           chatAuthAttempts.set(ipKey, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
@@ -2754,68 +3001,32 @@ async function startServer() {
           return;
         }
 
-        let finalDisplayName = existing.displayName;
-        let finalAvatarMime = existing.avatarMime;
-        let finalAvatarUpdatedAt = existing.avatarUpdatedAt;
-
-        const updates: Partial<{
-          displayName: string;
-          avatarData: string;
-          avatarMime: string;
-          avatarUpdatedAt: Date | null;
-        }> = {};
-
-        if (rawDisplayName && rawDisplayName.slice(0, 40).trim().length >= 2) {
-          const nextName = rawDisplayName.slice(0, 40).trim();
-          if (nextName !== existing.displayName) {
-            updates.displayName = nextName;
-            finalDisplayName = nextName;
-          }
-        }
-
-        if (typeof avatarDataUrl === 'string' && avatarDataUrl.trim()) {
-          const parsedAvatar = parseAndValidateChatAvatar(avatarDataUrl);
-          if (!parsedAvatar.ok) {
-            res.status(400).json({ error: parsedAvatar.error });
-            return;
-          }
-          const updatedAt = parsedAvatar.mimeType ? new Date() : null;
-          updates.avatarData = parsedAvatar.dataBase64;
-          updates.avatarMime = parsedAvatar.mimeType;
-          updates.avatarUpdatedAt = updatedAt;
-          finalAvatarMime = parsedAvatar.mimeType;
-          finalAvatarUpdatedAt = updatedAt;
-        }
-
-        if (Object.keys(updates).length > 0) {
-          await db
-            .update(chatParticipants)
-            .set(updates)
-            .where(eq(chatParticipants.id, existing.id));
-        }
-
         chatAuthAttempts.delete(ipKey);
         const deviceIdHash = extractDeviceIdHash(req);
         const { rawToken } = await createChatSession(existing.id, deviceIdHash);
         setChatSessionCookie(req, res, rawToken);
-        const avatarUrl = buildChatAvatarUrl(existing.id, finalAvatarMime, finalAvatarUpdatedAt);
-        if (updates.avatarMime !== undefined) {
-          broadcastSyncEvent('chat_avatar', { participantId: existing.id, avatarUrl });
-        }
         res.json({
           participant: {
             id: existing.id,
             email: existing.email,
-            displayName: finalDisplayName,
+            displayName: existing.displayName,
             avatarColor: existing.avatarColor,
-            avatarUrl,
+            avatarUrl: buildChatAvatarUrl(existing.id, existing.avatarMime, existing.avatarUpdatedAt),
           },
           sessionToken: rawToken,
         });
         return;
       }
 
-      // Create new chat account on first login
+      // Sign up mode: create a brand-new chat account
+      if (!rawConfirmPassword || rawConfirmPassword !== rawPassword) {
+        res.status(400).json({ error: 'Passwords do not match. Please confirm your password.' });
+        return;
+      }
+      if (existing) {
+        res.status(409).json({ error: 'An account with this email already exists. Please use Log In instead.' });
+        return;
+      }
       const safeName = (rawDisplayName || normalizedEmail.split('@')[0] || 'Fan').slice(0, 40).trim();
       if (safeName.length < 2) {
         res.status(400).json({ error: 'Chat name must be at least 2 characters.' });
@@ -2826,10 +3037,21 @@ async function startServer() {
         res.status(400).json({ error: parsedAvatar.error });
         return;
       }
+      let signupAvatarData = parsedAvatar.dataBase64;
+      let signupAvatarMime = parsedAvatar.mimeType;
+      if (parsedAvatar.dataBase64 && parsedAvatar.mimeType) {
+        const opt = await compressImageBuffer(
+          Buffer.from(parsedAvatar.dataBase64, 'base64'),
+          parsedAvatar.mimeType,
+          'chat_avatar'
+        );
+        signupAvatarData = opt.buffer.toString('base64');
+        signupAvatarMime = opt.mimeType;
+      }
       const { hash, salt } = hashPassword(rawPassword);
       const colorIdx = crypto.createHash('sha256').update(normalizedEmail).digest()[0] % CHAT_AVATAR_COLORS.length;
       const avatarColor = CHAT_AVATAR_COLORS[colorIdx];
-      const avatarUpdatedAt = parsedAvatar.mimeType ? new Date() : null;
+      const avatarUpdatedAt = signupAvatarMime ? new Date() : null;
       const [created] = await db
         .insert(chatParticipants)
         .values({
@@ -2838,8 +3060,8 @@ async function startServer() {
           passwordHash: hash,
           passwordSalt: salt,
           avatarColor,
-          avatarData: parsedAvatar.dataBase64,
-          avatarMime: parsedAvatar.mimeType,
+          avatarData: signupAvatarData,
+          avatarMime: signupAvatarMime,
           avatarUpdatedAt,
         })
         .returning({
@@ -2888,6 +3110,263 @@ async function startServer() {
     }
   });
 
+  app.post('/api/public/chat/forgot-password', async (req, res) => {
+    try {
+      const normalizedEmail =
+        typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      if (!normalizedEmail || normalizedEmail.length > 160 || !EMAIL_REGEX.test(normalizedEmail)) {
+        res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+
+      const now = Date.now();
+      const emailKey = `req:${req.ip}:${normalizedEmail}`;
+      const ipOnlyKey = `req-ip:${req.ip}`;
+      const emailAttempt = chatResetAttempts.get(emailKey);
+      const ipAttempt = chatResetAttempts.get(ipOnlyKey);
+
+      if (
+        (emailAttempt && emailAttempt.resetAt > now && emailAttempt.count >= 5) ||
+        (ipAttempt && ipAttempt.resetAt > now && ipAttempt.count >= 15)
+      ) {
+        res
+          .status(429)
+          .json({ error: 'Too many recovery requests. Please wait 15 minutes and try again.' });
+        return;
+      }
+
+      chatResetAttempts.set(emailKey, {
+        count: emailAttempt && emailAttempt.resetAt > now ? emailAttempt.count + 1 : 1,
+        resetAt: emailAttempt && emailAttempt.resetAt > now ? emailAttempt.resetAt : now + 15 * 60 * 1000,
+      });
+      chatResetAttempts.set(ipOnlyKey, {
+        count: ipAttempt && ipAttempt.resetAt > now ? ipAttempt.count + 1 : 1,
+        resetAt: ipAttempt && ipAttempt.resetAt > now ? ipAttempt.resetAt : now + 15 * 60 * 1000,
+      });
+
+      const [existing] = await db
+        .select({
+          id: chatParticipants.id,
+          email: chatParticipants.email,
+          displayName: chatParticipants.displayName,
+        })
+        .from(chatParticipants)
+        .where(eq(chatParticipants.email, normalizedEmail))
+        .limit(1);
+
+      if (!existing) {
+        res.status(404).json({
+          ok: false,
+          emailRegistered: false,
+          error: 'This email is not registered for any account.',
+        });
+        return;
+      }
+
+      const genericMessage = 'A 6-digit recovery code has been sent to your email.';
+
+      // Invalidate any prior unused recovery codes for this account.
+      await db
+        .update(chatPasswordResets)
+        .set({ usedAt: new Date() })
+        .where(and(eq(chatPasswordResets.participantId, existing.id), isNull(chatPasswordResets.usedAt)));
+
+      const code = generateSixDigitCode();
+      const codeHash = hashSecretToken(code);
+      const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+      await db.insert(chatPasswordResets).values({
+        participantId: existing.id,
+        codeHash,
+        attempts: 0,
+        expiresAt,
+      });
+
+      const host = req.get('host') || '';
+      const proto = isHttpsRequest(req) ? 'https' : 'http';
+      const appUrl = (process.env['APP_URL'] || (host ? `${proto}://${host}` : '')).trim();
+
+      const emailResult = await sendChatPasswordResetEmail({
+        toEmail: existing.email,
+        recipientName: existing.displayName,
+        verificationCode: code,
+        appUrl,
+      });
+
+      if (emailResult.requiresEmailProvider) {
+        res.status(503).json({
+          ok: false,
+          emailSent: false,
+          requiresEmailProvider: true,
+          error:
+            'Email delivery is not yet configured on this server. Add RESEND_API_KEY and EMAIL_FROM in server secrets to send 6-digit recovery codes.',
+        });
+        return;
+      }
+
+      if (!emailResult.emailSent) {
+        res.status(502).json({
+          ok: false,
+          emailSent: false,
+          requiresEmailProvider: false,
+          error: emailResult.message || 'Could not send recovery email right now. Please try again.',
+        });
+        return;
+      }
+
+      res.json({ ok: true, emailSent: true, message: genericMessage });
+    } catch (err) {
+      console.error('Chat forgot-password error:', err);
+      res.status(500).json({ error: 'Failed to process password recovery request.' });
+    }
+  });
+
+  app.post('/api/public/chat/reset-password', async (req, res) => {
+    try {
+      const normalizedEmail =
+        typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const cleanCode = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+      const rawNewPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      const rawConfirmPassword =
+        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+      if (!normalizedEmail || normalizedEmail.length > 160 || !EMAIL_REGEX.test(normalizedEmail)) {
+        res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+      if (!/^\d{6}$/.test(cleanCode)) {
+        res.status(400).json({ error: 'Please enter the 6-digit numeric code sent to your email.' });
+        return;
+      }
+      if (rawNewPassword.length < 4 || rawNewPassword.length > 128) {
+        res.status(400).json({ error: 'New password must be at least 4 characters.' });
+        return;
+      }
+      if (rawNewPassword !== rawConfirmPassword) {
+        res.status(400).json({ error: 'Passwords do not match. Please confirm your new password.' });
+        return;
+      }
+
+      const now = Date.now();
+      const verifyKey = `verify:${req.ip}:${normalizedEmail}`;
+      const attempt = chatResetAttempts.get(verifyKey);
+      if (attempt && attempt.resetAt > now && attempt.count >= 10) {
+        res.status(429).json({ error: 'Too many invalid attempts. Please wait 15 minutes.' });
+        return;
+      }
+
+      const [participant] = await db
+        .select({
+          id: chatParticipants.id,
+          email: chatParticipants.email,
+          displayName: chatParticipants.displayName,
+          avatarColor: chatParticipants.avatarColor,
+          avatarMime: chatParticipants.avatarMime,
+          avatarUpdatedAt: chatParticipants.avatarUpdatedAt,
+        })
+        .from(chatParticipants)
+        .where(eq(chatParticipants.email, normalizedEmail))
+        .limit(1);
+
+      if (!participant) {
+        chatResetAttempts.set(verifyKey, {
+          count: attempt && attempt.resetAt > now ? attempt.count + 1 : 1,
+          resetAt: attempt && attempt.resetAt > now ? attempt.resetAt : now + 15 * 60 * 1000,
+        });
+        res.status(400).json({ error: 'Invalid or expired 6-digit recovery code.' });
+        return;
+      }
+
+      const [resetRow] = await db
+        .select()
+        .from(chatPasswordResets)
+        .where(
+          and(
+            eq(chatPasswordResets.participantId, participant.id),
+            isNull(chatPasswordResets.usedAt),
+            gt(chatPasswordResets.expiresAt, new Date())
+          )
+        )
+        .orderBy(desc(chatPasswordResets.createdAt))
+        .limit(1);
+
+      if (!resetRow) {
+        res
+          .status(400)
+          .json({ error: 'This recovery code has expired or is invalid. Request a new code.' });
+        return;
+      }
+
+      if (resetRow.attempts >= 5) {
+        res.status(429).json({
+          error: 'Too many incorrect attempts for this code. Please request a new 6-digit code.',
+        });
+        return;
+      }
+
+      const expectedBuf = Buffer.from(resetRow.codeHash, 'utf8');
+      const actualBuf = Buffer.from(hashSecretToken(cleanCode), 'utf8');
+      const codeMatches =
+        expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+
+      if (!codeMatches) {
+        await db
+          .update(chatPasswordResets)
+          .set({ attempts: resetRow.attempts + 1 })
+          .where(eq(chatPasswordResets.id, resetRow.id));
+        chatResetAttempts.set(verifyKey, {
+          count: attempt && attempt.resetAt > now ? attempt.count + 1 : 1,
+          resetAt: attempt && attempt.resetAt > now ? attempt.resetAt : now + 15 * 60 * 1000,
+        });
+        res
+          .status(400)
+          .json({ error: 'Incorrect 6-digit recovery code. Please check your email and try again.' });
+        return;
+      }
+
+      const { hash, salt } = hashPassword(rawNewPassword);
+      const usedAt = new Date();
+
+      await db
+        .update(chatParticipants)
+        .set({ passwordHash: hash, passwordSalt: salt })
+        .where(eq(chatParticipants.id, participant.id));
+
+      await db
+        .update(chatPasswordResets)
+        .set({ usedAt })
+        .where(and(eq(chatPasswordResets.participantId, participant.id), isNull(chatPasswordResets.usedAt)));
+
+      // Revoke old sessions for security after password recovery, then sign this device in.
+      await db.delete(chatSessions).where(eq(chatSessions.participantId, participant.id));
+      chatResetAttempts.delete(verifyKey);
+      chatAuthAttempts.delete(`${req.ip}:${normalizedEmail}`);
+
+      const deviceIdHash = extractDeviceIdHash(req);
+      const { rawToken } = await createChatSession(participant.id, deviceIdHash);
+      setChatSessionCookie(req, res, rawToken);
+
+      res.json({
+        ok: true,
+        participant: {
+          id: participant.id,
+          email: participant.email,
+          displayName: participant.displayName,
+          avatarColor: participant.avatarColor,
+          avatarUrl: buildChatAvatarUrl(
+            participant.id,
+            participant.avatarMime,
+            participant.avatarUpdatedAt
+          ),
+        },
+        sessionToken: rawToken,
+      });
+    } catch (err) {
+      console.error('Chat reset-password error:', err);
+      res.status(500).json({ error: 'Failed to reset password. Please try again.' });
+    }
+  });
+
   app.get('/api/public/matches/:id/chat', async (req, res) => {
     try {
       const fixtureId = Number(req.params.id);
@@ -2927,6 +3406,7 @@ async function startServer() {
           avatarColor: matchChatMessages.avatarColor,
           avatarMime: chatParticipants.avatarMime,
           avatarUpdatedAt: chatParticipants.avatarUpdatedAt,
+          replyToMessageId: matchChatMessages.replyToMessageId,
           message: matchChatMessages.message,
           createdAt: matchChatMessages.createdAt,
         })
@@ -2937,17 +3417,83 @@ async function startServer() {
         .limit(150);
 
       rows.reverse();
-      res.json({
-        messages: rows.map((r) => ({
+
+      const byId = new Map<
+        number,
+        { id: number; participantId: number; displayName: string; avatarColor: string; message: string }
+      >();
+      for (const r of rows) {
+        byId.set(r.id, {
           id: r.id,
-          fixtureId: r.fixtureId,
           participantId: r.participantId,
           displayName: r.displayName,
           avatarColor: r.avatarColor,
-          avatarUrl: buildChatAvatarUrl(r.participantId, r.avatarMime, r.avatarUpdatedAt),
           message: r.message,
-          createdAt: r.createdAt.toISOString(),
-        })),
+        });
+      }
+
+      const missingReplyIds = Array.from(
+        new Set(
+          rows
+            .map((r) => r.replyToMessageId)
+            .filter((rid): rid is number => typeof rid === 'number' && rid > 0 && !byId.has(rid))
+        )
+      );
+      if (missingReplyIds.length > 0) {
+        const olderReplies = await db
+          .select({
+            id: matchChatMessages.id,
+            participantId: matchChatMessages.participantId,
+            displayName: matchChatMessages.displayName,
+            avatarColor: matchChatMessages.avatarColor,
+            message: matchChatMessages.message,
+          })
+          .from(matchChatMessages)
+          .where(and(eq(matchChatMessages.fixtureId, fixtureId), inArray(matchChatMessages.id, missingReplyIds)));
+        for (const oldMsg of olderReplies) {
+          byId.set(oldMsg.id, oldMsg);
+        }
+      }
+
+      res.json({
+        messages: rows.map((r) => {
+          const replyRef =
+            typeof r.replyToMessageId === 'number' && r.replyToMessageId > 0
+              ? byId.get(r.replyToMessageId)
+              : null;
+          const replyTo =
+            typeof r.replyToMessageId === 'number' && r.replyToMessageId > 0
+              ? replyRef
+                ? {
+                    id: replyRef.id,
+                    participantId: replyRef.participantId,
+                    displayName: replyRef.displayName,
+                    avatarColor: replyRef.avatarColor,
+                    message: replyRef.message.slice(0, 160),
+                  }
+                : {
+                    id: r.replyToMessageId,
+                    participantId: 0,
+                    displayName: '',
+                    avatarColor: '#64748B',
+                    message: '',
+                    deleted: true,
+                  }
+              : null;
+
+          return {
+            id: r.id,
+            fixtureId: r.fixtureId,
+            participantId: r.participantId,
+            displayName: r.displayName,
+            avatarColor: r.avatarColor,
+            avatarUrl: buildChatAvatarUrl(r.participantId, r.avatarMime, r.avatarUpdatedAt),
+            replyToMessageId: r.replyToMessageId ?? null,
+            replyTo,
+            message: r.message,
+            createdAt: r.createdAt.toISOString(),
+          };
+        }),
         count: rows.length,
         canPost: fx.status === 'live',
       });
@@ -2998,6 +3544,46 @@ async function startServer() {
         return;
       }
 
+      let validReplyId: number | null = null;
+      let replyPreview: {
+        id: number;
+        participantId: number;
+        displayName: string;
+        avatarColor: string;
+        message: string;
+      } | null = null;
+
+      if (req.body?.replyToMessageId !== undefined && req.body?.replyToMessageId !== null) {
+        const parsedReplyId = Number(req.body.replyToMessageId);
+        if (!Number.isInteger(parsedReplyId) || parsedReplyId <= 0) {
+          res.status(400).json({ error: 'Invalid reply target message.' });
+          return;
+        }
+        const [parentMsg] = await db
+          .select({
+            id: matchChatMessages.id,
+            participantId: matchChatMessages.participantId,
+            displayName: matchChatMessages.displayName,
+            avatarColor: matchChatMessages.avatarColor,
+            message: matchChatMessages.message,
+          })
+          .from(matchChatMessages)
+          .where(and(eq(matchChatMessages.id, parsedReplyId), eq(matchChatMessages.fixtureId, fixtureId)))
+          .limit(1);
+        if (!parentMsg) {
+          res.status(400).json({ error: 'The message you are replying to no longer exists.' });
+          return;
+        }
+        validReplyId = parentMsg.id;
+        replyPreview = {
+          id: parentMsg.id,
+          participantId: parentMsg.participantId,
+          displayName: parentMsg.displayName,
+          avatarColor: parentMsg.avatarColor,
+          message: parentMsg.message.slice(0, 160),
+        };
+      }
+
       const now = Date.now();
       const recent = (chatPostTimestamps.get(session.participant.id) || []).filter((t) => now - t < 60_000);
       if (recent.length > 0 && now - recent[recent.length - 1] < 1200) {
@@ -3018,6 +3604,7 @@ async function startServer() {
           participantId: session.participant.id,
           displayName: session.participant.displayName,
           avatarColor: session.participant.avatarColor,
+          replyToMessageId: validReplyId,
           message: rawMessage,
         })
         .returning({
@@ -3026,6 +3613,7 @@ async function startServer() {
           participantId: matchChatMessages.participantId,
           displayName: matchChatMessages.displayName,
           avatarColor: matchChatMessages.avatarColor,
+          replyToMessageId: matchChatMessages.replyToMessageId,
           message: matchChatMessages.message,
           createdAt: matchChatMessages.createdAt,
         });
@@ -3033,6 +3621,7 @@ async function startServer() {
       const payload = {
         ...created,
         avatarUrl: session.participant.avatarUrl || '',
+        replyTo: replyPreview,
         createdAt: created.createdAt.toISOString(),
       };
       broadcastSyncEvent('chat', { fixtureId, message: payload });
@@ -3944,6 +4533,127 @@ async function startServer() {
     } catch (err) {
       console.error('Push unsubscribe error:', err);
       res.status(500).json({ error: 'Failed to remove push subscription.' });
+    }
+  });
+
+  // =========================================================================
+  // PUBLIC APP REVIEW & RATING SUBMISSION
+  // =========================================================================
+  const ALLOWED_REVIEW_AREAS = new Set([
+    'Speed & Loading',
+    'Live Scores & Updates',
+    'Chat & Community',
+    'Fixtures & Table',
+    'Design & Navigation',
+    'Notifications',
+  ]);
+  const ALLOWED_REVIEW_PLATFORMS = new Set(['web', 'pwa', 'android']);
+
+  app.post('/api/public/app-reviews', async (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const rating = Number(body.rating);
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+        res.status(400).json({ error: 'Please select a star rating from 1 to 5.' });
+        return;
+      }
+
+      const feedback = typeof body.feedback === 'string' ? body.feedback.trim().slice(0, 1500) : '';
+      const reviewerName = typeof body.reviewerName === 'string' ? body.reviewerName.trim().slice(0, 60) : '';
+      const rawAreas: unknown[] = Array.isArray(body.performanceAreas) ? body.performanceAreas : [];
+      const performanceAreas = Array.from(
+        new Set(
+          rawAreas
+            .filter((item: unknown): item is string => typeof item === 'string' && ALLOWED_REVIEW_AREAS.has(item.trim()))
+            .map((item: string) => item.trim())
+        )
+      ).slice(0, 6);
+
+      const rawHours = Number(body.activeUsageHours);
+      const activeUsageHours =
+        Number.isFinite(rawHours) && rawHours > 0 ? Math.min(100000, Math.round(rawHours)) : 0;
+
+      const rawPlatform = typeof body.appPlatform === 'string' ? body.appPlatform.trim().toLowerCase() : 'web';
+      const appPlatform = ALLOWED_REVIEW_PLATFORMS.has(rawPlatform) ? rawPlatform : 'web';
+
+      const rawDeviceId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 128) : '';
+      const deviceIdHash =
+        rawDeviceId.length >= 16
+          ? crypto.createHash('sha256').update(rawDeviceId).digest('hex')
+          : '';
+
+      if (deviceIdHash) {
+        const recent = await db
+          .select({ id: appReviews.id, createdAt: appReviews.createdAt })
+          .from(appReviews)
+          .where(eq(appReviews.deviceIdHash, deviceIdHash))
+          .orderBy(desc(appReviews.createdAt))
+          .limit(1);
+        if (recent[0] && Date.now() - new Date(recent[0].createdAt).getTime() < 10 * 60 * 1000) {
+          res.status(429).json({ error: 'You already submitted a review recently. Thank you for your feedback!' });
+          return;
+        }
+      }
+
+      const [created] = await db
+        .insert(appReviews)
+        .values({
+          deviceIdHash,
+          rating,
+          performanceAreas: JSON.stringify(performanceAreas),
+          feedback,
+          reviewerName,
+          activeUsageHours,
+          appPlatform,
+        })
+        .returning({
+          id: appReviews.id,
+          rating: appReviews.rating,
+          createdAt: appReviews.createdAt,
+        });
+
+      broadcastSyncEvent('sync', { scope: 'app_reviews', action: 'created' });
+
+      // Notify all active SUPER_ADMIN emails (+ optional SUPER_ADMIN_EMAILS env list)
+      let emailStatus = { emailSent: false, requiresEmailProvider: false };
+      try {
+        const superAdminRows = await db
+          .select({ email: users.email })
+          .from(users)
+          .innerJoin(userRoles, eq(users.roleId, userRoles.id))
+          .where(and(eq(userRoles.name, 'SUPER_ADMIN'), eq(users.isActive, true)));
+
+        const envEmails = (process.env['SUPER_ADMIN_EMAILS'] || '')
+          .split(',')
+          .map((e) => e.trim())
+          .filter(Boolean);
+
+        const toEmails = Array.from(
+          new Set([...superAdminRows.map((r) => r.email), ...envEmails])
+        );
+
+        const mailResult = await sendAppReviewEmail({
+          toEmails,
+          rating,
+          reviewerName,
+          performanceAreas,
+          feedback,
+          appPlatform,
+          activeUsageHours,
+          submittedAt: created.createdAt,
+        });
+        emailStatus = {
+          emailSent: mailResult.emailSent,
+          requiresEmailProvider: mailResult.requiresEmailProvider,
+        };
+      } catch (mailErr) {
+        console.error('App review email dispatch error:', mailErr);
+      }
+
+      res.status(201).json({ review: created, emailNotification: emailStatus });
+    } catch (err) {
+      console.error('Submit app review error:', err);
+      res.status(500).json({ error: 'Failed to submit your review. Please try again.' });
     }
   });
 
@@ -5449,16 +6159,28 @@ async function startServer() {
           ? rawCategory
           : 'news_images';
 
+        let storedBuffer = buffer;
+        let storedMime = verified.mimeType;
+        let storedFileName = rawFileName;
+        if (verified.mediaType === 'image') {
+          const opt = await compressImageBuffer(buffer, verified.mimeType, category);
+          storedBuffer = opt.buffer;
+          storedMime = opt.mimeType;
+          if (opt.compressed) {
+            storedFileName = replaceFileExtForMime(rawFileName, opt.mimeType);
+          }
+        }
+
         const [created] = await db
           .insert(mediaAssets)
           .values({
-            title: rawTitle || rawFileName,
-            fileName: rawFileName,
+            title: rawTitle || storedFileName,
+            fileName: storedFileName,
             category,
             mediaType: verified.mediaType,
-            mimeType: verified.mimeType,
-            sizeBytes: buffer.length,
-            dataBase64: buffer.toString('base64'),
+            mimeType: storedMime,
+            sizeBytes: storedBuffer.length,
+            dataBase64: storedBuffer.toString('base64'),
             uploadedByUserId: user.id,
             uploadedByEmail: user.email,
           })
@@ -5482,7 +6204,7 @@ async function startServer() {
           action: 'UPLOAD_MEDIA',
           entityType: 'media',
           entityId: String(created.id),
-          summary: `Uploaded ${verified.mediaType} "${created.title}" (${Math.round(buffer.length / 1024)}KB) into ${category}.`,
+          summary: `Uploaded ${verified.mediaType} "${created.title}" (${Math.round(storedBuffer.length / 1024)}KB) into ${category}.`,
         });
 
         res.status(201).json({
@@ -5533,14 +6255,26 @@ async function startServer() {
         }
 
         const rawFileName = decodeURIComponent(String(req.headers['x-file-name'] || existing.fileName)).slice(0, 120);
+        let storedBuffer = buffer;
+        let storedMime = verified.mimeType;
+        let storedFileName = rawFileName;
+        if (verified.mediaType === 'image') {
+          const opt = await compressImageBuffer(buffer, verified.mimeType, existing.category);
+          storedBuffer = opt.buffer;
+          storedMime = opt.mimeType;
+          if (opt.compressed) {
+            storedFileName = replaceFileExtForMime(rawFileName, opt.mimeType);
+          }
+        }
+
         const [updated] = await db
           .update(mediaAssets)
           .set({
-            fileName: rawFileName,
+            fileName: storedFileName,
             mediaType: verified.mediaType,
-            mimeType: verified.mimeType,
-            sizeBytes: buffer.length,
-            dataBase64: buffer.toString('base64'),
+            mimeType: storedMime,
+            sizeBytes: storedBuffer.length,
+            dataBase64: storedBuffer.toString('base64'),
             updatedAt: new Date(),
           })
           .where(eq(mediaAssets.id, id))
@@ -5556,6 +6290,7 @@ async function startServer() {
             createdAt: mediaAssets.createdAt,
             updatedAt: mediaAssets.updatedAt,
           });
+        clearOptimizedMediaCacheForId(id);
 
         await db.insert(adminActivityLogs).values({
           userId: user.id,
@@ -6619,6 +7354,12 @@ async function startServer() {
           res.status(404).json({ error: 'Fixture not found.' });
           return;
         }
+        const [fxSeason] = await db
+          .select({ name: seasons.name, competitionType: seasons.competitionType })
+          .from(seasons)
+          .where(eq(seasons.id, fx.seasonId))
+          .limit(1);
+        const matchCtx = getMatchCompetitionContext(fx, fxSeason);
 
         const fxHalfDur = Math.max(5, Math.min(60, fx.halfDurationMinutes || 45));
         const fxFullDur = fxHalfDur * 2;
@@ -6875,8 +7616,8 @@ async function startServer() {
             .where(eq(matchResults.fixtureId, fId))
             .limit(1);
 
-          // Table leader change news & push alerts fire ONLY when the match is finished.
-          const shouldCheckLeader = (fx.stage || 'matchday') === 'matchday' && isConfirm;
+          // Table leader change news & push alerts fire ONLY when a league matchday game is finished.
+          const shouldCheckLeader = matchCtx.affectsLeagueTable && isConfirm;
           const beforeStandingsState = shouldCheckLeader
             ? isConfirm && fx.status !== 'full_time'
               ? {
@@ -7122,8 +7863,8 @@ async function startServer() {
               const scoringTeam = hg > prevHome ? homeTeam : awayTeam;
               const goalNotif = await dispatchNotification(tx, {
                 type: 'live_goal',
-                title: `GOAL! ${scoringTeam?.shortName ?? 'GOAL'} (${targetLiveMin}') · ${homeTeam?.shortName ?? 'HOME'} ${hg}-${ag} ${awayTeam?.shortName ?? 'AWAY'}`,
-                message: `${scoringTeam?.name ?? 'Team'} score! Score is now ${homeTeam?.name ?? 'Home'} ${hg} - ${ag} ${awayTeam?.name ?? 'Away'}.`,
+                title: `${matchCtx.goalPrefix} ${scoringTeam?.shortName ?? 'GOAL'} (${targetLiveMin}') · ${homeTeam?.shortName ?? 'HOME'} ${hg}-${ag} ${awayTeam?.shortName ?? 'AWAY'}`,
+                message: `${scoringTeam?.name ?? 'Team'} score! Score is now ${homeTeam?.name ?? 'Home'} ${hg} - ${ag} ${awayTeam?.name ?? 'Away'} (${matchCtx.stageLabel}).`,
                 linkUrl: `/match/${fId}`,
                 seasonId: fx.seasonId,
                 isImportant: true,
@@ -7154,6 +7895,7 @@ async function startServer() {
 
             await recalculateSeasonStandingsAndPlayers(tx, fx.seasonId);
 
+            const penSuffix = formatPenaltySuffix(nextPenHome, nextPenAway);
             await tx.insert(adminActivityLogs).values({
               userId: user.id,
               actorEmail: user.email,
@@ -7161,13 +7903,13 @@ async function startServer() {
               action: wasAlreadyConfirmed ? 'CORRECT_RESULT' : 'CONFIRM_RESULT',
               entityType: 'fixture',
               entityId: String(fId),
-              summary: `${wasAlreadyConfirmed ? 'Corrected' : 'Confirmed & published'} result: ${homeTeam?.name ?? 'Home'} ${hg} - ${ag} ${awayTeam?.name ?? 'Away'}. Standings recalculated.`,
+              summary: `${wasAlreadyConfirmed ? 'Corrected' : 'Confirmed & published'} ${matchCtx.isFriendly ? 'friendly ' : ''}result: ${homeTeam?.name ?? 'Home'} ${hg} - ${ag} ${awayTeam?.name ?? 'Away'}${penSuffix}. ${matchCtx.resultSuffix}`,
             });
 
             notif = await dispatchNotification(tx, {
               type: 'published_result',
-              title: `Result ${wasAlreadyConfirmed ? 'Updated' : 'Final'}: ${homeTeam?.shortName ?? 'HOME'} ${hg} - ${ag} ${awayTeam?.shortName ?? 'AWAY'}`,
-              message: `${homeTeam?.name ?? 'Home'} ${hg} - ${ag} ${awayTeam?.name ?? 'Away'} (${formatStageLabel(fx.stage, fx.matchweek)}). League standings updated.`,
+              title: `${matchCtx.finalResultTitlePrefix} ${wasAlreadyConfirmed ? 'Updated' : 'Final'}: ${homeTeam?.shortName ?? 'HOME'} ${hg} - ${ag} ${awayTeam?.shortName ?? 'AWAY'}${penSuffix}`,
+              message: `${homeTeam?.name ?? 'Home'} ${hg} - ${ag} ${awayTeam?.name ?? 'Away'}${penSuffix} (${matchCtx.stageLabel}). ${matchCtx.resultSuffix}`,
               linkUrl: `/match/${fId}`,
               seasonId: fx.seasonId,
               isImportant: true,
@@ -7201,7 +7943,7 @@ async function startServer() {
               notif = await dispatchNotification(tx, {
                 type: 'lineups',
                 title: `Lineups Out: ${homeTeam?.shortName ?? 'HOME'} vs ${awayTeam?.shortName ?? 'AWAY'}`,
-                message: `Official starting lineups published for ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'} (${formatStageLabel(fx.stage, fx.matchweek)}).`,
+                message: `Official starting lineups published for ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'} (${matchCtx.stageLabel}).`,
                 linkUrl: `/match/${fId}`,
                 seasonId: fx.seasonId,
                 isImportant: true,
@@ -7213,7 +7955,7 @@ async function startServer() {
             notif = await dispatchNotification(tx, {
               type: 'lineups',
               title: `Lineups Out: ${homeTeam?.shortName ?? 'HOME'} vs ${awayTeam?.shortName ?? 'AWAY'}`,
-              message: `Official starting lineups published for ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'}.`,
+              message: `Official starting lineups published for ${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'} (${matchCtx.stageLabel}).`,
               linkUrl: `/match/${fId}`,
               seasonId: fx.seasonId,
               isImportant: true,
@@ -7438,6 +8180,12 @@ async function startServer() {
           res.status(404).json({ error: 'Fixture not found.' });
           return;
         }
+        const [fxSeason] = await db
+          .select({ name: seasons.name, competitionType: seasons.competitionType })
+          .from(seasons)
+          .where(eq(seasons.id, fx.seasonId))
+          .limit(1);
+        const matchCtx = getMatchCompetitionContext(fx, fxSeason);
 
         const homeTId = fx.homeTeamId ?? 0;
         const awayTId = fx.awayTeamId ?? 0;
@@ -7605,9 +8353,8 @@ async function startServer() {
           let nextPenHome: number | null = fx.penaltiesHomeScore ?? null;
           let nextPenAway: number | null = fx.penaltiesAwayScore ?? null;
 
-          // Table leader change news & push alerts fire ONLY when the match is finished.
-          const mayImpactTable =
-            (fx.stage || 'matchday') === 'matchday' && actionType === 'end_match';
+          // Table leader change news & push alerts fire ONLY when a league matchday game is finished.
+          const mayImpactTable = matchCtx.affectsLeagueTable && actionType === 'end_match';
           const beforeStandingsState = mayImpactTable
             ? actionType === 'end_match' && fx.status !== 'full_time'
               ? {
@@ -8368,8 +9115,8 @@ async function startServer() {
                   : teamObj;
               const goalLine = commentText || generatedItems[0]?.text || `Goal for ${beneficiaryTeam?.name ?? 'Club'}!`;
               liveGoalNotifData = {
-                title: `GOAL! ${beneficiaryTeam?.shortName ?? 'GOAL'} (${displayMinStr}) · ${homeTeam?.shortName ?? 'HOME'} ${nextHomeGoals}-${nextAwayGoals} ${awayTeam?.shortName ?? 'AWAY'}`,
-                message: `${goalLine} (${homeTeam?.name ?? 'Home'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.name ?? 'Away'})`,
+                title: `${matchCtx.goalPrefix} ${beneficiaryTeam?.shortName ?? 'GOAL'} (${displayMinStr}) · ${homeTeam?.shortName ?? 'HOME'} ${nextHomeGoals}-${nextAwayGoals} ${awayTeam?.shortName ?? 'AWAY'}`,
+                message: `${goalLine} (${homeTeam?.name ?? 'Home'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.name ?? 'Away'} · ${matchCtx.stageLabel})`,
               };
             }
 
@@ -8480,20 +9227,21 @@ async function startServer() {
           });
 
           const extraNotifs: Array<Awaited<ReturnType<typeof dispatchNotification>>> = [];
+          const penSuffix = formatPenaltySuffix(nextPenHome, nextPenAway);
           const notif =
             actionType === 'kickoff'
               ? await dispatchNotification(tx, {
                   type: 'fixture_change',
-                  title: `LIVE Kick-off: ${homeTeam?.shortName ?? 'HOME'} vs ${awayTeam?.shortName ?? 'AWAY'}`,
-                  message: `${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'} has kicked off! Follow live scores and updates.`,
+                  title: `${matchCtx.kickoffPrefix}: ${homeTeam?.shortName ?? 'HOME'} vs ${awayTeam?.shortName ?? 'AWAY'}`,
+                  message: `${homeTeam?.name ?? 'Home'} vs ${awayTeam?.name ?? 'Away'} (${matchCtx.stageLabel}) has kicked off! Follow live scores and updates.`,
                   linkUrl: `/match/${fId}`,
                   seasonId: fx.seasonId,
                 })
               : isEndMatch
                 ? await dispatchNotification(tx, {
                     type: 'published_result',
-                    title: `Full Time: ${homeTeam?.shortName ?? 'HOME'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.shortName ?? 'AWAY'}`,
-                    message: `${homeTeam?.name ?? 'Home'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.name ?? 'Away'} (${formatStageLabel(fx.stage, fx.matchweek)}). Table updated.`,
+                    title: `${matchCtx.finalTitlePrefix}: ${homeTeam?.shortName ?? 'HOME'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.shortName ?? 'AWAY'}${penSuffix}`,
+                    message: `${homeTeam?.name ?? 'Home'} ${nextHomeGoals} - ${nextAwayGoals} ${awayTeam?.name ?? 'Away'}${penSuffix} (${matchCtx.stageLabel}). ${matchCtx.resultShortSuffix}`,
                     linkUrl: `/match/${fId}`,
                     seasonId: fx.seasonId,
                     isImportant: true,
@@ -9828,6 +10576,108 @@ async function startServer() {
       } catch (err) {
         console.error('Admin logs error:', err);
         res.status(500).json({ error: 'Failed to load activity logs.' });
+      }
+    }
+  );
+
+  app.get(
+    '/api/admin/app-reviews',
+    requireAuth,
+    requireRoles('SUPER_ADMIN', 'LEAGUE_ADMIN'),
+    async (_req, res) => {
+      try {
+        const rows = await db
+          .select({
+            id: appReviews.id,
+            rating: appReviews.rating,
+            performanceAreas: appReviews.performanceAreas,
+            feedback: appReviews.feedback,
+            reviewerName: appReviews.reviewerName,
+            activeUsageHours: appReviews.activeUsageHours,
+            appPlatform: appReviews.appPlatform,
+            createdAt: appReviews.createdAt,
+          })
+          .from(appReviews)
+          .orderBy(desc(appReviews.createdAt))
+          .limit(200);
+
+        const ratingBreakdown: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+        const areaCounts = new Map<string, number>();
+        let ratingSum = 0;
+
+        const reviews = rows.map((row) => {
+          const r = Math.min(5, Math.max(1, Number(row.rating) || 0));
+          ratingBreakdown[r] = (ratingBreakdown[r] || 0) + 1;
+          ratingSum += r;
+          let parsedAreas: string[] = [];
+          try {
+            const p = JSON.parse(row.performanceAreas || '[]');
+            if (Array.isArray(p)) {
+              parsedAreas = p.filter((x): x is string => typeof x === 'string');
+            }
+          } catch {
+            parsedAreas = [];
+          }
+          for (const area of parsedAreas) {
+            areaCounts.set(area, (areaCounts.get(area) || 0) + 1);
+          }
+          return {
+            id: row.id,
+            rating: r,
+            performanceAreas: parsedAreas,
+            feedback: row.feedback || '',
+            reviewerName: row.reviewerName || '',
+            activeUsageHours: row.activeUsageHours || 0,
+            appPlatform: row.appPlatform || 'web',
+            createdAt: row.createdAt,
+          };
+        });
+
+        const totalReviews = reviews.length;
+        const averageRating = totalReviews > 0 ? Math.round((ratingSum / totalReviews) * 10) / 10 : 0;
+        const topAreas = Array.from(areaCounts.entries())
+          .map(([area, count]) => ({ area, count }))
+          .sort((a, b) => b.count - a.count);
+
+        res.json({
+          summary: {
+            totalReviews,
+            averageRating,
+            ratingBreakdown,
+            topAreas,
+          },
+          reviews,
+        });
+      } catch (err) {
+        console.error('Admin app reviews error:', err);
+        res.status(500).json({ error: 'Failed to load app reviews.' });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/admin/app-reviews/:id',
+    requireAuth,
+    requireRoles('SUPER_ADMIN', 'LEAGUE_ADMIN'),
+    async (req, res) => {
+      try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          res.status(400).json({ error: 'Invalid review ID.' });
+          return;
+        }
+        const deleted = await db
+          .delete(appReviews)
+          .where(eq(appReviews.id, id))
+          .returning({ id: appReviews.id });
+        if (deleted.length === 0) {
+          res.status(404).json({ error: 'Review not found.' });
+          return;
+        }
+        res.json({ deleted: true, id });
+      } catch (err) {
+        console.error('Delete app review error:', err);
+        res.status(500).json({ error: 'Failed to delete review.' });
       }
     }
   );

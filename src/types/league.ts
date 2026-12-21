@@ -214,6 +214,15 @@ export interface ChatParticipant {
   avatarUrl?: string;
 }
 
+export interface MatchChatReplyPreview {
+  id: number;
+  participantId: number;
+  displayName: string;
+  avatarColor: string;
+  message: string;
+  deleted?: boolean;
+}
+
 export interface MatchChatMessage {
   id: number;
   fixtureId: number;
@@ -221,6 +230,8 @@ export interface MatchChatMessage {
   displayName: string;
   avatarColor: string;
   avatarUrl?: string;
+  replyToMessageId?: number | null;
+  replyTo?: MatchChatReplyPreview | null;
   message: string;
   createdAt: string;
 }
