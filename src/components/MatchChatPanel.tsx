@@ -9,6 +9,8 @@ import {
 } from 'react';
 import {
   Camera,
+  Eye,
+  EyeOff,
   Lock,
   LogOut,
   Mail,
@@ -298,6 +300,10 @@ const MIN_VIEW_ZOOM = 1;
 const MAX_VIEW_ZOOM = 4;
 const VIEW_ZOOM_STEP = 0.5;
 
+function getTouchDistance(t1: Touch, t2: Touch): number {
+  return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+}
+
 function ProtectedAvatarViewerModal({
   open,
   name,
@@ -312,8 +318,44 @@ function ProtectedAvatarViewerModal({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [viewportTick, setViewportTick] = useState(0);
   const [shieldReason, setShieldReason] = useState<string>('');
+  const imageRef = useRef<HTMLImageElement | null>(null);
+  const zoomRef = useRef(1);
+  const panRef = useRef({ x: 0, y: 0 });
   const dragStartRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
+  const pinchStartRef = useRef<{
+    dist: number;
+    zoom: number;
+    panX: number;
+    panY: number;
+    midX: number;
+    midY: number;
+  } | null>(null);
   const shieldTimerRef = useRef<number | null>(null);
+
+  imageRef.current = image;
+  zoomRef.current = zoom;
+  panRef.current = pan;
+
+  const clampPan = useCallback((rawX: number, rawY: number, targetZoom: number) => {
+    if (targetZoom <= 1) return { x: 0, y: 0 };
+    const img = imageRef.current;
+    const canvas = canvasRef.current;
+    if (!img || !canvas) return { x: rawX, y: rawY };
+    const rect = canvas.getBoundingClientRect();
+    const viewW = Math.max(240, rect.width || window.innerWidth - 32);
+    const viewH = Math.max(240, rect.height || window.innerHeight - 160);
+    const iw = img.naturalWidth || 1;
+    const ih = img.naturalHeight || 1;
+    const fitScale = Math.min(viewW / iw, viewH / ih);
+    const drawW = iw * fitScale * targetZoom;
+    const drawH = ih * fitScale * targetZoom;
+    const maxPanX = Math.max(0, (drawW - viewW) / 2);
+    const maxPanY = Math.max(0, (drawH - viewH) / 2);
+    return {
+      x: Math.max(-maxPanX, Math.min(maxPanX, rawX)),
+      y: Math.max(-maxPanY, Math.min(maxPanY, rawY)),
+    };
+  }, []);
 
   const triggerShield = useCallback((reason: string, durationMs = 2600) => {
     setShieldReason(reason);
@@ -335,6 +377,10 @@ function ProtectedAvatarViewerModal({
     let cancelled = false;
     setZoom(1);
     setPan({ x: 0, y: 0 });
+    zoomRef.current = 1;
+    panRef.current = { x: 0, y: 0 };
+    dragStartRef.current = null;
+    pinchStartRef.current = null;
     setShieldReason('');
     setLoading(true);
     void loadProtectedAvatarImage(avatarUrl).then((img) => {
@@ -362,13 +408,17 @@ function ProtectedAvatarViewerModal({
         return;
       }
       if (e.key === '+' || e.key === '=') {
-        setZoom((z) => Math.min(MAX_VIEW_ZOOM, Number((z + VIEW_ZOOM_STEP).toFixed(2))));
+        setZoom((z) => {
+          const next = Math.min(MAX_VIEW_ZOOM, Number((z + VIEW_ZOOM_STEP).toFixed(2)));
+          setPan((p) => clampPan(p.x, p.y, next));
+          return next;
+        });
         return;
       }
       if (e.key === '-') {
         setZoom((z) => {
           const next = Math.max(MIN_VIEW_ZOOM, Number((z - VIEW_ZOOM_STEP).toFixed(2)));
-          if (next === 1) setPan({ x: 0, y: 0 });
+          setPan((p) => clampPan(p.x, p.y, next));
           return next;
         });
         return;
@@ -412,16 +462,88 @@ function ProtectedAvatarViewerModal({
 
     const onResize = () => setViewportTick((v) => v + 1);
     const viewportEl = viewportRef.current;
+
+    const getMidOffset = (t1: Touch, t2: Touch) => {
+      const rect = viewportEl?.getBoundingClientRect();
+      const centerX = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+      const centerY = rect ? rect.top + rect.height / 2 : window.innerHeight / 2;
+      return {
+        midX: (t1.clientX + t2.clientX) / 2 - centerX,
+        midY: (t1.clientY + t2.clientY) / 2 - centerY,
+      };
+    };
+
     const onNativeWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (e.deltaY < 0) {
-        setZoom((z) => Math.min(MAX_VIEW_ZOOM, Number((z + VIEW_ZOOM_STEP).toFixed(2))));
+        setZoom((z) => {
+          const next = Math.min(MAX_VIEW_ZOOM, Number((z + VIEW_ZOOM_STEP).toFixed(2)));
+          setPan((p) => clampPan(p.x, p.y, next));
+          return next;
+        });
       } else {
         setZoom((z) => {
           const next = Math.max(MIN_VIEW_ZOOM, Number((z - VIEW_ZOOM_STEP).toFixed(2)));
-          if (next === 1) setPan({ x: 0, y: 0 });
+          setPan((p) => clampPan(p.x, p.y, next));
           return next;
         });
+      }
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        dragStartRef.current = null;
+        const dist = getTouchDistance(e.touches[0], e.touches[1]);
+        if (dist <= 0) return;
+        const { midX, midY } = getMidOffset(e.touches[0], e.touches[1]);
+        pinchStartRef.current = {
+          dist,
+          zoom: zoomRef.current,
+          panX: panRef.current.x,
+          panY: panRef.current.y,
+          midX,
+          midY,
+        };
+      } else if (e.touches.length > 2) {
+        pinchStartRef.current = null;
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStartRef.current) {
+        e.preventDefault();
+        const pinch = pinchStartRef.current;
+        const dist = getTouchDistance(e.touches[0], e.touches[1]);
+        if (dist <= 0 || pinch.dist <= 0) return;
+        const rawZoom = pinch.zoom * (dist / pinch.dist);
+        const clampedZoom = Math.max(MIN_VIEW_ZOOM, Math.min(MAX_VIEW_ZOOM, rawZoom));
+        const nextZoom = clampedZoom <= 1.02 ? 1 : Number(clampedZoom.toFixed(3));
+        const { midX, midY } = getMidOffset(e.touches[0], e.touches[1]);
+        const scaleRatio = nextZoom / (pinch.zoom || 1);
+        const rawPanX = (pinch.panX - pinch.midX) * scaleRatio + midX;
+        const rawPanY = (pinch.panY - pinch.midY) * scaleRatio + midY;
+        const nextPan = clampPan(rawPanX, rawPanY, nextZoom);
+        zoomRef.current = nextZoom;
+        panRef.current = nextPan;
+        setZoom(nextZoom);
+        setPan(nextPan);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        pinchStartRef.current = null;
+      }
+      if (e.touches.length === 1 && zoomRef.current > 1) {
+        dragStartRef.current = {
+          x: e.touches[0].clientX,
+          y: e.touches[0].clientY,
+          origX: panRef.current.x,
+          origY: panRef.current.y,
+        };
+      } else if (e.touches.length === 0) {
+        dragStartRef.current = null;
       }
     };
 
@@ -432,6 +554,10 @@ function ProtectedAvatarViewerModal({
     window.addEventListener('resize', onResize);
     document.addEventListener('visibilitychange', onVisibilityChange);
     viewportEl?.addEventListener('wheel', onNativeWheel, { passive: false });
+    viewportEl?.addEventListener('touchstart', onTouchStart, { passive: false });
+    viewportEl?.addEventListener('touchmove', onTouchMove, { passive: false });
+    viewportEl?.addEventListener('touchend', onTouchEnd);
+    viewportEl?.addEventListener('touchcancel', onTouchEnd);
 
     return () => {
       document.body.style.overflow = prevOverflow;
@@ -446,8 +572,12 @@ function ProtectedAvatarViewerModal({
       window.removeEventListener('resize', onResize);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       viewportEl?.removeEventListener('wheel', onNativeWheel);
+      viewportEl?.removeEventListener('touchstart', onTouchStart);
+      viewportEl?.removeEventListener('touchmove', onTouchMove);
+      viewportEl?.removeEventListener('touchend', onTouchEnd);
+      viewportEl?.removeEventListener('touchcancel', onTouchEnd);
     };
-  }, [open, onClose, triggerShield]);
+  }, [clampPan, open, onClose, triggerShield]);
 
   // Draw crisp zoomed photo with baked-in subtle watermark onto <canvas>.
   useEffect(() => {
@@ -511,11 +641,16 @@ function ProtectedAvatarViewerModal({
 
   if (!open) return null;
 
-  const zoomIn = () => setZoom((z) => Math.min(MAX_VIEW_ZOOM, Number((z + VIEW_ZOOM_STEP).toFixed(2))));
+  const zoomIn = () =>
+    setZoom((z) => {
+      const next = Math.min(MAX_VIEW_ZOOM, Number((z + VIEW_ZOOM_STEP).toFixed(2)));
+      setPan((p) => clampPan(p.x, p.y, next));
+      return next;
+    });
   const zoomOut = () =>
     setZoom((z) => {
       const next = Math.max(MIN_VIEW_ZOOM, Number((z - VIEW_ZOOM_STEP).toFixed(2)));
-      if (next === 1) setPan({ x: 0, y: 0 });
+      setPan((p) => clampPan(p.x, p.y, next));
       return next;
     });
   const resetView = () => {
@@ -524,24 +659,45 @@ function ProtectedAvatarViewerModal({
   };
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (zoom <= 1) return;
+    if (pinchStartRef.current || zoomRef.current <= 1) return;
+    if (e.pointerType === 'touch') return;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // ignore browsers that reject pointer capture on canceled touch events
     }
-    dragStartRef.current = { x: e.clientX, y: e.clientY, origX: pan.x, origY: pan.y };
+    dragStartRef.current = { x: e.clientX, y: e.clientY, origX: panRef.current.x, origY: panRef.current.y };
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (!dragStartRef.current) return;
+    if (pinchStartRef.current || !dragStartRef.current) return;
+    if (e.pointerType === 'touch') return;
     const dx = e.clientX - dragStartRef.current.x;
     const dy = e.clientY - dragStartRef.current.y;
-    setPan({ x: dragStartRef.current.origX + dx, y: dragStartRef.current.origY + dy });
+    setPan(clampPan(dragStartRef.current.origX + dx, dragStartRef.current.origY + dy, zoomRef.current));
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch') return;
     dragStartRef.current = null;
+  };
+
+  const handleSingleTouchPanMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (e.touches.length !== 1 || pinchStartRef.current || zoomRef.current <= 1) return;
+    if (!dragStartRef.current) {
+      dragStartRef.current = {
+        x: e.touches[0].clientX,
+        y: e.touches[0].clientY,
+        origX: panRef.current.x,
+        origY: panRef.current.y,
+      };
+      return;
+    }
+    const dx = e.touches[0].clientX - dragStartRef.current.x;
+    const dy = e.touches[0].clientY - dragStartRef.current.y;
+    const nextPan = clampPan(dragStartRef.current.origX + dx, dragStartRef.current.origY + dy, zoomRef.current);
+    panRef.current = nextPan;
+    setPan(nextPan);
   };
 
   return (
@@ -610,7 +766,7 @@ function ProtectedAvatarViewerModal({
       {/* Protected Canvas Viewport */}
       <div
         ref={viewportRef}
-        className="relative w-full max-w-4xl flex-1 min-h-0 rounded-2xl overflow-hidden bg-black/70 border border-white/10 flex items-center justify-center"
+        className="relative w-full max-w-4xl flex-1 min-h-0 rounded-2xl overflow-hidden bg-black/70 border border-white/10 flex items-center justify-center touch-none"
       >
         <canvas
           ref={canvasRef}
@@ -625,11 +781,22 @@ function ProtectedAvatarViewerModal({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
+          onTouchStart={(e) => {
+            if (e.touches.length === 1 && zoomRef.current > 1) {
+              dragStartRef.current = {
+                x: e.touches[0].clientX,
+                y: e.touches[0].clientY,
+                origX: panRef.current.x,
+                origY: panRef.current.y,
+              };
+            }
+          }}
+          onTouchMove={handleSingleTouchPanMove}
           onContextMenu={(e) => {
             e.preventDefault();
             triggerShield('Saving or downloading profile photos is disabled.');
           }}
-          className={`w-full h-full block select-none ${
+          className={`w-full h-full block select-none touch-none ${
             zoom > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in'
           }`}
         />
@@ -650,7 +817,7 @@ function ProtectedAvatarViewerModal({
       </div>
 
       <p className="pt-2 text-[11px] text-white/60 text-center">
-        Protected view · Downloads and screenshots blocked · Double-tap or use +/− to zoom
+        Protected view · Downloads and screenshots blocked · Pinch with two fingers, double-tap, or use +/− to zoom
       </p>
     </div>
   );
@@ -665,10 +832,12 @@ export function MatchChatPanel({
 }: MatchChatPanelProps) {
   const [participant, setParticipant] = useState<ChatParticipant | null>(() => cachedChatParticipant);
   const [authChecked, setAuthChecked] = useState<boolean>(() => cachedAuthChecked);
-  const [authMode, setAuthMode] = useState<'register' | 'signin'>('register');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [pendingAvatarDataUrl, setPendingAvatarDataUrl] = useState('');
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
@@ -943,6 +1112,14 @@ export function MatchChatPanel({
   const handleAccessSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    if (password.length < 4) {
+      setAuthError('Password must be at least 4 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setAuthError('Passwords do not match. Please confirm your password.');
+      return;
+    }
     setAuthBusy(true);
     try {
       const res = await fetch('/api/public/chat/access', {
@@ -950,13 +1127,11 @@ export function MatchChatPanel({
         credentials: 'include',
         headers: buildChatHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          mode: authMode,
           email: email.trim(),
           displayName: displayName.trim(),
           password,
-          ...(authMode === 'register' && pendingAvatarDataUrl
-            ? { avatarDataUrl: pendingAvatarDataUrl }
-            : {}),
+          confirmPassword,
+          ...(pendingAvatarDataUrl ? { avatarDataUrl: pendingAvatarDataUrl } : {}),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -965,7 +1140,7 @@ export function MatchChatPanel({
         error?: string;
       };
       if (!res.ok || !data.participant) {
-        setAuthError(data.error || 'Could not access Chat. Please check your details.');
+        setAuthError(data.error || 'Could not log in to Chat. Please check your details.');
         return;
       }
       if (data.sessionToken) {
@@ -975,6 +1150,9 @@ export function MatchChatPanel({
       cachedAuthChecked = true;
       setParticipant(data.participant);
       setPassword('');
+      setConfirmPassword('');
+      setShowPassword(false);
+      setShowConfirmPassword(false);
       setPendingAvatarDataUrl('');
     } catch {
       setAuthError('Network error. Please try again.');
@@ -1154,107 +1332,74 @@ export function MatchChatPanel({
           Checking Chat access...
         </div>
       ) : !participant ? (
-        /* Email Gate */
+        /* Single Unified Email Login Gate */
         <div className="p-5 sm:p-7 max-w-md mx-auto space-y-4">
           <div className="text-center space-y-1.5">
             <div className="w-11 h-11 rounded-2xl bg-[#1D6FF2]/10 dark:bg-[#1D6FF2]/20 border border-[#1D6FF2]/25 mx-auto flex items-center justify-center">
               <Lock className="w-5 h-5 text-[#1D6FF2] dark:text-[#60A5FA]" />
             </div>
             <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
-              Access Live Match Chat
+              Join Live Match Chat
             </h3>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-              Sign in or join with your email to read and discuss {matchLabel}. Your email is kept private and never shown to other fans.
+              Enter your details below to join and discuss {matchLabel}. Your email is kept private and never shown to other fans.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 dark:bg-[#071428] border border-slate-200 dark:border-[#1B335C]">
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('register');
-                setAuthError('');
-              }}
-              className={`min-h-[36px] rounded-lg text-xs font-bold transition-colors ${
-                authMode === 'register'
-                  ? 'bg-[#1D6FF2] text-white'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Join with Email
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('signin');
-                setAuthError('');
-              }}
-              className={`min-h-[36px] rounded-lg text-xs font-bold transition-colors ${
-                authMode === 'signin'
-                  ? 'bg-[#1D6FF2] text-white'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Returning User
-            </button>
-          </div>
-
           <form onSubmit={(e) => void handleAccessSubmit(e)} className="space-y-3">
-            {authMode === 'register' && (
-              <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B]">
-                <div className="relative w-12 h-12 rounded-full bg-[#1D6FF2]/15 dark:bg-[#1D6FF2]/25 border border-[#1D6FF2]/30 flex items-center justify-center overflow-hidden shrink-0">
-                  {pendingAvatarDataUrl ? (
-                    <img
-                      src={pendingAvatarDataUrl}
-                      alt="Selected profile preview"
-                      className="w-full h-full object-cover select-none"
-                      draggable={false}
-                      onContextMenu={(e) => e.preventDefault()}
-                    />
-                  ) : (
-                    <Camera className="w-5 h-5 text-[#1D6FF2] dark:text-[#60A5FA]" />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1 space-y-1">
-                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    Profile Picture <span className="font-normal text-slate-500 dark:text-slate-400">(Optional)</span>
-                  </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
-                    Protected against downloads &amp; screenshots.
-                  </p>
-                  <div className="flex items-center gap-2 pt-0.5">
+            <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B]">
+              <div className="relative w-12 h-12 rounded-full bg-[#1D6FF2]/15 dark:bg-[#1D6FF2]/25 border border-[#1D6FF2]/30 flex items-center justify-center overflow-hidden shrink-0">
+                {pendingAvatarDataUrl ? (
+                  <img
+                    src={pendingAvatarDataUrl}
+                    alt="Selected profile preview"
+                    className="w-full h-full object-cover select-none"
+                    draggable={false}
+                    onContextMenu={(e) => e.preventDefault()}
+                  />
+                ) : (
+                  <Camera className="w-5 h-5 text-[#1D6FF2] dark:text-[#60A5FA]" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  Profile Picture <span className="font-normal text-slate-500 dark:text-slate-400">(Optional)</span>
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
+                  Protected against downloads &amp; screenshots.
+                </p>
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={avatarBusy}
+                    onClick={() => registerFileInputRef.current?.click()}
+                    className="px-2.5 py-1 rounded-lg bg-[#1D6FF2]/10 hover:bg-[#1D6FF2]/20 dark:bg-[#1D6FF2]/25 dark:hover:bg-[#1D6FF2]/35 text-[11px] font-bold text-[#1D6FF2] dark:text-[#93C5FD] transition-colors disabled:opacity-60"
+                  >
+                    {avatarBusy
+                      ? 'Processing...'
+                      : pendingAvatarDataUrl
+                        ? 'Change Photo'
+                        : 'Add Photo'}
+                  </button>
+                  {pendingAvatarDataUrl && (
                     <button
                       type="button"
-                      disabled={avatarBusy}
-                      onClick={() => registerFileInputRef.current?.click()}
-                      className="px-2.5 py-1 rounded-lg bg-[#1D6FF2]/10 hover:bg-[#1D6FF2]/20 dark:bg-[#1D6FF2]/25 dark:hover:bg-[#1D6FF2]/35 text-[11px] font-bold text-[#1D6FF2] dark:text-[#93C5FD] transition-colors disabled:opacity-60"
+                      onClick={() => setPendingAvatarDataUrl('')}
+                      className="text-[11px] font-semibold text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400"
                     >
-                      {avatarBusy
-                        ? 'Processing...'
-                        : pendingAvatarDataUrl
-                          ? 'Change Photo'
-                          : 'Add Photo'}
+                      Remove
                     </button>
-                    {pendingAvatarDataUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setPendingAvatarDataUrl('')}
-                        className="text-[11px] font-semibold text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400"
-                      >
-                        Remove
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </div>
-                <input
-                  ref={registerFileInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={(e) => void handleRegisterAvatarPick(e)}
-                  className="sr-only"
-                />
               </div>
-            )}
+              <input
+                ref={registerFileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={(e) => void handleRegisterAvatarPick(e)}
+                className="sr-only"
+              />
+            </div>
 
             <div className="space-y-1">
               <label
@@ -1278,47 +1423,97 @@ export function MatchChatPanel({
               </div>
             </div>
 
-            {authMode === 'register' && (
-              <div className="space-y-1">
-                <label
-                  htmlFor="chat-display-name"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-                >
-                  Chat Name
-                </label>
-                <input
-                  id="chat-display-name"
-                  type="text"
-                  required
-                  minLength={2}
-                  maxLength={40}
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="How your name appears in Chat"
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
-                />
-              </div>
-            )}
+            <div className="space-y-1">
+              <label
+                htmlFor="chat-display-name"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                Chat Name
+              </label>
+              <input
+                id="chat-display-name"
+                type="text"
+                required
+                minLength={2}
+                maxLength={40}
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="How your name appears in Chat"
+                className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
+              />
+            </div>
 
             <div className="space-y-1">
               <label
                 htmlFor="chat-password"
                 className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
               >
-                {authMode === 'register' ? 'Create Chat Password' : 'Chat Password'}
+                Password
               </label>
-              <input
-                id="chat-password"
-                type="password"
-                required
-                minLength={4}
-                maxLength={128}
-                autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 4 characters"
-                className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
-              />
+              <div className="relative">
+                <input
+                  id="chat-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={4}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="At least 4 characters"
+                  className="w-full min-h-[42px] pl-3 pr-10 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  title={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor="chat-confirm-password"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                Confirm Password
+              </label>
+              <div className="relative">
+                <input
+                  id="chat-confirm-password"
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  required
+                  minLength={4}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your password"
+                  className={`w-full min-h-[42px] pl-3 pr-10 rounded-xl bg-slate-50 dark:bg-[#071428] border text-sm text-slate-900 dark:text-white focus:outline-none ${
+                    confirmPassword && confirmPassword !== password
+                      ? 'border-red-500 focus:border-red-500'
+                      : 'border-slate-300 dark:border-[#1E3A6B] focus:border-[#1D6FF2]'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPassword((prev) => !prev)}
+                  aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                  title={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
+                >
+                  {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {confirmPassword && confirmPassword !== password && (
+                <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                  Passwords do not match.
+                </p>
+              )}
             </div>
 
             {authError && (
@@ -1332,11 +1527,7 @@ export function MatchChatPanel({
               disabled={authBusy || avatarBusy}
               className="w-full min-h-[44px] rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-white text-sm font-bold transition-colors disabled:opacity-60"
             >
-              {authBusy
-                ? 'Please wait...'
-                : authMode === 'register'
-                  ? 'Join Match Chat'
-                  : 'Sign In to Chat'}
+              {authBusy ? 'Logging in...' : 'Log In'}
             </button>
           </form>
         </div>

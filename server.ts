@@ -2703,11 +2703,11 @@ async function startServer() {
 
   app.post('/api/public/chat/access', async (req, res) => {
     try {
-      const { email, password, displayName, mode, avatarDataUrl } = req.body ?? {};
+      const { email, password, confirmPassword, displayName, avatarDataUrl } = req.body ?? {};
       const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
       const rawPassword = typeof password === 'string' ? password : '';
+      const rawConfirmPassword = typeof confirmPassword === 'string' ? confirmPassword : '';
       const rawDisplayName = typeof displayName === 'string' ? displayName.trim() : '';
-      const actionMode = mode === 'signin' ? 'signin' : 'register';
 
       if (!normalizedEmail || normalizedEmail.length > 160 || !EMAIL_REGEX.test(normalizedEmail)) {
         res.status(400).json({ error: 'Please enter a valid email address.' });
@@ -2715,6 +2715,10 @@ async function startServer() {
       }
       if (rawPassword.length < 4 || rawPassword.length > 128) {
         res.status(400).json({ error: 'Password must be at least 4 characters.' });
+        return;
+      }
+      if (!rawConfirmPassword || rawConfirmPassword !== rawPassword) {
+        res.status(400).json({ error: 'Passwords do not match. Please confirm your password.' });
         return;
       }
 
@@ -2741,83 +2745,122 @@ async function startServer() {
         .where(eq(chatParticipants.email, normalizedEmail))
         .limit(1);
 
-      if (actionMode === 'register') {
-        if (existing) {
-          res.status(409).json({
-            error: 'This email is already registered for Chat. Switch to Sign In and enter your password.',
-          });
+      if (existing) {
+        // Authenticate existing email directly without a separate Returning User tab
+        if (!verifyPassword(rawPassword, existing.passwordHash, existing.passwordSalt)) {
+          const nextCount = attempt && attempt.resetAt > now ? attempt.count + 1 : 1;
+          chatAuthAttempts.set(ipKey, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
+          res.status(401).json({ error: 'Incorrect password for this email address.' });
           return;
         }
-        const safeName = (rawDisplayName || normalizedEmail.split('@')[0] || 'Fan').slice(0, 40).trim();
-        if (safeName.length < 2) {
-          res.status(400).json({ error: 'Display name must be at least 2 characters.' });
-          return;
+
+        let finalDisplayName = existing.displayName;
+        let finalAvatarMime = existing.avatarMime;
+        let finalAvatarUpdatedAt = existing.avatarUpdatedAt;
+
+        const updates: Partial<{
+          displayName: string;
+          avatarData: string;
+          avatarMime: string;
+          avatarUpdatedAt: Date | null;
+        }> = {};
+
+        if (rawDisplayName && rawDisplayName.slice(0, 40).trim().length >= 2) {
+          const nextName = rawDisplayName.slice(0, 40).trim();
+          if (nextName !== existing.displayName) {
+            updates.displayName = nextName;
+            finalDisplayName = nextName;
+          }
         }
-        const parsedAvatar = parseAndValidateChatAvatar(avatarDataUrl);
-        if (!parsedAvatar.ok) {
-          res.status(400).json({ error: parsedAvatar.error });
-          return;
+
+        if (typeof avatarDataUrl === 'string' && avatarDataUrl.trim()) {
+          const parsedAvatar = parseAndValidateChatAvatar(avatarDataUrl);
+          if (!parsedAvatar.ok) {
+            res.status(400).json({ error: parsedAvatar.error });
+            return;
+          }
+          const updatedAt = parsedAvatar.mimeType ? new Date() : null;
+          updates.avatarData = parsedAvatar.dataBase64;
+          updates.avatarMime = parsedAvatar.mimeType;
+          updates.avatarUpdatedAt = updatedAt;
+          finalAvatarMime = parsedAvatar.mimeType;
+          finalAvatarUpdatedAt = updatedAt;
         }
-        const { hash, salt } = hashPassword(rawPassword);
-        const colorIdx = crypto.createHash('sha256').update(normalizedEmail).digest()[0] % CHAT_AVATAR_COLORS.length;
-        const avatarColor = CHAT_AVATAR_COLORS[colorIdx];
-        const avatarUpdatedAt = parsedAvatar.mimeType ? new Date() : null;
-        const [created] = await db
-          .insert(chatParticipants)
-          .values({
-            email: normalizedEmail,
-            displayName: safeName,
-            passwordHash: hash,
-            passwordSalt: salt,
-            avatarColor,
-            avatarData: parsedAvatar.dataBase64,
-            avatarMime: parsedAvatar.mimeType,
-            avatarUpdatedAt,
-          })
-          .returning({
-            id: chatParticipants.id,
-            email: chatParticipants.email,
-            displayName: chatParticipants.displayName,
-            avatarColor: chatParticipants.avatarColor,
-            avatarMime: chatParticipants.avatarMime,
-            avatarUpdatedAt: chatParticipants.avatarUpdatedAt,
-          });
+
+        if (Object.keys(updates).length > 0) {
+          await db
+            .update(chatParticipants)
+            .set(updates)
+            .where(eq(chatParticipants.id, existing.id));
+        }
+
         chatAuthAttempts.delete(ipKey);
         const deviceIdHash = extractDeviceIdHash(req);
-        const { rawToken } = await createChatSession(created.id, deviceIdHash);
+        const { rawToken } = await createChatSession(existing.id, deviceIdHash);
         setChatSessionCookie(req, res, rawToken);
-        res.status(201).json({
+        const avatarUrl = buildChatAvatarUrl(existing.id, finalAvatarMime, finalAvatarUpdatedAt);
+        if (updates.avatarMime !== undefined) {
+          broadcastSyncEvent('chat_avatar', { participantId: existing.id, avatarUrl });
+        }
+        res.json({
           participant: {
-            id: created.id,
-            email: created.email,
-            displayName: created.displayName,
-            avatarColor: created.avatarColor,
-            avatarUrl: buildChatAvatarUrl(created.id, created.avatarMime, created.avatarUpdatedAt),
+            id: existing.id,
+            email: existing.email,
+            displayName: finalDisplayName,
+            avatarColor: existing.avatarColor,
+            avatarUrl,
           },
           sessionToken: rawToken,
         });
         return;
       }
 
-      // Sign in returning participant
-      if (!existing || !verifyPassword(rawPassword, existing.passwordHash, existing.passwordSalt)) {
-        const nextCount = attempt && attempt.resetAt > now ? attempt.count + 1 : 1;
-        chatAuthAttempts.set(ipKey, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
-        res.status(401).json({ error: 'Incorrect email or password for Chat access.' });
+      // Create new chat account on first login
+      const safeName = (rawDisplayName || normalizedEmail.split('@')[0] || 'Fan').slice(0, 40).trim();
+      if (safeName.length < 2) {
+        res.status(400).json({ error: 'Chat name must be at least 2 characters.' });
         return;
       }
-
+      const parsedAvatar = parseAndValidateChatAvatar(avatarDataUrl);
+      if (!parsedAvatar.ok) {
+        res.status(400).json({ error: parsedAvatar.error });
+        return;
+      }
+      const { hash, salt } = hashPassword(rawPassword);
+      const colorIdx = crypto.createHash('sha256').update(normalizedEmail).digest()[0] % CHAT_AVATAR_COLORS.length;
+      const avatarColor = CHAT_AVATAR_COLORS[colorIdx];
+      const avatarUpdatedAt = parsedAvatar.mimeType ? new Date() : null;
+      const [created] = await db
+        .insert(chatParticipants)
+        .values({
+          email: normalizedEmail,
+          displayName: safeName,
+          passwordHash: hash,
+          passwordSalt: salt,
+          avatarColor,
+          avatarData: parsedAvatar.dataBase64,
+          avatarMime: parsedAvatar.mimeType,
+          avatarUpdatedAt,
+        })
+        .returning({
+          id: chatParticipants.id,
+          email: chatParticipants.email,
+          displayName: chatParticipants.displayName,
+          avatarColor: chatParticipants.avatarColor,
+          avatarMime: chatParticipants.avatarMime,
+          avatarUpdatedAt: chatParticipants.avatarUpdatedAt,
+        });
       chatAuthAttempts.delete(ipKey);
       const deviceIdHash = extractDeviceIdHash(req);
-      const { rawToken } = await createChatSession(existing.id, deviceIdHash);
+      const { rawToken } = await createChatSession(created.id, deviceIdHash);
       setChatSessionCookie(req, res, rawToken);
-      res.json({
+      res.status(201).json({
         participant: {
-          id: existing.id,
-          email: existing.email,
-          displayName: existing.displayName,
-          avatarColor: existing.avatarColor,
-          avatarUrl: buildChatAvatarUrl(existing.id, existing.avatarMime, existing.avatarUpdatedAt),
+          id: created.id,
+          email: created.email,
+          displayName: created.displayName,
+          avatarColor: created.avatarColor,
+          avatarUrl: buildChatAvatarUrl(created.id, created.avatarMime, created.avatarUpdatedAt),
         },
         sessionToken: rawToken,
       });

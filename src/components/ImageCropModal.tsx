@@ -25,6 +25,7 @@ export function ImageCropModal({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const draggingRef = useRef(false);
+  const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
   const dragStartRef = useRef<{ x: number; y: number; offsetX: number; offsetY: number }>({
     x: 0,
     y: 0,
@@ -35,6 +36,8 @@ export function ImageCropModal({
   const [imgLoaded, setImgLoaded] = useState(false);
   const [selectedAspect, setSelectedAspect] = useState(aspectRatio);
   const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(1);
+  zoomRef.current = zoom;
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [outputMime, setOutputMime] = useState<'image/png' | 'image/jpeg'>('image/jpeg');
   const [busy, setBusy] = useState(false);
@@ -42,7 +45,9 @@ export function ImageCropModal({
   useEffect(() => {
     setSelectedAspect(aspectRatio);
     setZoom(1);
+    zoomRef.current = 1;
     setOffset({ x: 0, y: 0 });
+    pinchStartRef.current = null;
     if (!file) {
       setImgLoaded(false);
       return;
@@ -60,6 +65,58 @@ export function ImageCropModal({
       imgRef.current = null;
     };
   }, [file, aspectRatio]);
+
+  useEffect(() => {
+    if (!file || !imgLoaded) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const getDist = (t1: Touch, t2: Touch) =>
+      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        draggingRef.current = false;
+        const dist = getDist(e.touches[0], e.touches[1]);
+        if (dist > 0) {
+          pinchStartRef.current = { dist, zoom: zoomRef.current };
+        }
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStartRef.current) {
+        e.preventDefault();
+        const dist = getDist(e.touches[0], e.touches[1]);
+        if (dist <= 0 || pinchStartRef.current.dist <= 0) return;
+        const nextZoom = Math.max(
+          1,
+          Math.min(3, Number((pinchStartRef.current.zoom * (dist / pinchStartRef.current.dist)).toFixed(2)))
+        );
+        zoomRef.current = nextZoom;
+        setZoom(nextZoom);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        pinchStartRef.current = null;
+      }
+    };
+
+    canvas.addEventListener('touchstart', onTouchStart, { passive: false });
+    canvas.addEventListener('touchmove', onTouchMove, { passive: false });
+    canvas.addEventListener('touchend', onTouchEnd);
+    canvas.addEventListener('touchcancel', onTouchEnd);
+
+    return () => {
+      canvas.removeEventListener('touchstart', onTouchStart);
+      canvas.removeEventListener('touchmove', onTouchMove);
+      canvas.removeEventListener('touchend', onTouchEnd);
+      canvas.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [file, imgLoaded]);
 
   // Canvas dimensions matching selected aspect ratio cleanly
   const canvasWidth = 360;
@@ -201,8 +258,13 @@ export function ImageCropModal({
             <canvas
               ref={canvasRef}
               onPointerDown={(e) => {
+                if (pinchStartRef.current) return;
                 draggingRef.current = true;
-                (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
+                try {
+                  (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore pointer capture rejection
+                }
                 dragStartRef.current = {
                   x: e.clientX,
                   y: e.clientY,
@@ -211,7 +273,7 @@ export function ImageCropModal({
                 };
               }}
               onPointerMove={(e) => {
-                if (!draggingRef.current) return;
+                if (pinchStartRef.current || !draggingRef.current) return;
                 setOffset({
                   x: dragStartRef.current.offsetX + (e.clientX - dragStartRef.current.x),
                   y: dragStartRef.current.offsetY + (e.clientY - dragStartRef.current.y),
@@ -220,10 +282,13 @@ export function ImageCropModal({
               onPointerUp={() => {
                 draggingRef.current = false;
               }}
+              onPointerCancel={() => {
+                draggingRef.current = false;
+              }}
               className="max-w-full rounded-xl border-2 border-[#F5C518]/70 cursor-grab active:cursor-grabbing touch-none bg-[#071428]"
             />
-            <p className="text-[11px] text-slate-400 mt-2">
-              Drag image to reposition · Use slider below to zoom
+            <p className="text-[11px] text-slate-400 mt-2 text-center">
+              Drag to reposition · Pinch with two fingers or use slider to zoom
             </p>
           </div>
 
