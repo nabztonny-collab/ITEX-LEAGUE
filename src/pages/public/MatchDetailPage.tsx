@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { ClubFormModal } from '../../components/ClubFormModal.tsx';
 import { FormBadges } from '../../components/FormBadges.tsx';
+import { MatchChatPanel } from '../../components/MatchChatPanel.tsx';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
 import { PlayerAvatar } from '../../components/PlayerAvatar.tsx';
 import { TacticalLineupPitch } from '../../components/TacticalLineupPitch.tsx';
@@ -70,9 +71,10 @@ interface MatchDetailPayload {
   standings: StandingRow[];
   hasLiveTableAdjustments?: boolean;
   headToHead: FixtureItem[];
+  chatCount?: number;
 }
 
-type MatchTab = 'summary' | 'lineups' | 'stats' | 'commentary' | 'standings' | 'h2h';
+type MatchTab = 'summary' | 'lineups' | 'stats' | 'commentary' | 'chat' | 'standings' | 'h2h';
 
 interface MatchDetailPageProps {
   matchId: number;
@@ -95,6 +97,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [activeTab, setActiveTab] = useState<MatchTab>('summary');
+  const [chatCount, setChatCount] = useState<number>(0);
   const [selectedClub, setSelectedClub] = useState<{ team: TeamSummary; seasonId: number } | null>(null);
 
   const fetchMatch = useCallback(
@@ -105,6 +108,9 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
         if (res.ok) {
           const json = (await res.json()) as MatchDetailPayload;
           setData(json);
+          if (typeof json.chatCount === 'number') {
+            setChatCount(json.chatCount);
+          }
           setLastUpdated(
             new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
           );
@@ -723,41 +729,40 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                 : ''}
             </span>
             {isLive && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-extrabold font-mono-tabular">
-                <Radio className="w-3 h-3 animate-pulse" />
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FF0000] text-white text-[11px] font-extrabold font-mono-tabular shadow-sm">
+                <Radio className="w-3 h-3 animate-pulse text-white" />
                 LIVE {liveClockBadge}
               </span>
             )}
           </div>
 
-          <div className="w-full grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-6">
-            <button
-              type="button"
-              onClick={() =>
-                match.homeTeam && setSelectedClub({ team: match.homeTeam, seasonId: match.seasonId })
-              }
-              title="View club Last 5 form"
-              className="flex flex-col items-center gap-2 group min-w-0 cursor-pointer"
-            >
-              <TeamBadge
-                name={match.homeTeam?.name ?? 'Home'}
-                shortName={match.homeTeam?.shortName}
-                badgeUrl={match.homeTeam?.badgeUrl}
-                primaryColor={match.homeTeam?.primaryColor}
-                secondaryColor={match.homeTeam?.secondaryColor}
-                redCardsCount={match.redCardsHome}
-                size={64}
-                zoomable
-              />
-              <span className="font-display text-lg sm:text-2xl font-extrabold text-white group-hover:text-[#F5C518] transition-colors truncate max-w-full">
-                {match.homeTeam?.name}
-              </span>
-            </button>
+          <div className="w-full grid grid-cols-[1fr_auto_1fr] items-center gap-x-2 sm:gap-x-6 gap-y-2">
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() =>
+                  match.homeTeam && setSelectedClub({ team: match.homeTeam, seasonId: match.seasonId })
+                }
+                title="View club Last 5 form"
+                className="group cursor-pointer rounded-full"
+              >
+                <TeamBadge
+                  name={match.homeTeam?.name ?? 'Home'}
+                  shortName={match.homeTeam?.shortName}
+                  badgeUrl={match.homeTeam?.badgeUrl}
+                  primaryColor={match.homeTeam?.primaryColor}
+                  secondaryColor={match.homeTeam?.secondaryColor}
+                  redCardsCount={match.redCardsHome}
+                  size={64}
+                  zoomable
+                />
+              </button>
+            </div>
 
-            <div className="flex flex-col items-center gap-1.5">
+            <div className="flex flex-col items-center gap-1.5 px-1">
               {isCompleted || isLive ? (
                 <>
-                  <div className="font-mono-tabular text-4xl sm:text-5xl font-extrabold text-white tracking-tight">
+                  <div className="font-mono-tabular text-4xl sm:text-5xl font-extrabold text-white tracking-tight leading-none">
                     {homeScoreVal} - {awayScoreVal}
                   </div>
                   {hasHalfTime && (
@@ -784,46 +789,63 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                 </div>
               )}
 
-              <span
-                className={`px-3 py-1 rounded-lg text-xs font-bold ${
-                  isLive
-                    ? 'bg-[#16A34A] text-white'
-                    : isCompleted
+              {!isLive && (
+                <span
+                  className={`px-3 py-1 rounded-lg text-xs font-bold font-mono-tabular ${
+                    isCompleted
                       ? 'bg-[#1D6FF2] text-white'
                       : 'bg-[#0E2242] border border-[#2B4E8A] text-slate-200'
-                }`}
-              >
-                {isLive
-                  ? `${liveClockBadge}${match.livePeriod && match.livePeriod !== 'Half Time' ? ` · ${match.livePeriod}` : ''}`
-                  : isCompleted
+                  }`}
+                >
+                  {isCompleted
                     ? match.extraTimeEnabled
                       ? 'Finished · AET'
                       : 'Finished'
                     : statusLabel(match.status)}
-              </span>
+                </span>
+              )}
+            </div>
+
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() =>
+                  match.awayTeam && setSelectedClub({ team: match.awayTeam, seasonId: match.seasonId })
+                }
+                title="View club Last 5 form"
+                className="group cursor-pointer rounded-full"
+              >
+                <TeamBadge
+                  name={match.awayTeam?.name ?? 'Away'}
+                  shortName={match.awayTeam?.shortName}
+                  badgeUrl={match.awayTeam?.badgeUrl}
+                  primaryColor={match.awayTeam?.primaryColor}
+                  secondaryColor={match.awayTeam?.secondaryColor}
+                  redCardsCount={match.redCardsAway}
+                  size={64}
+                  zoomable
+                />
+              </button>
             </div>
 
             <button
               type="button"
               onClick={() =>
+                match.homeTeam && setSelectedClub({ team: match.homeTeam, seasonId: match.seasonId })
+              }
+              className="font-display text-base sm:text-2xl font-extrabold text-white hover:text-[#F5C518] transition-colors leading-tight break-words text-center cursor-pointer"
+            >
+              {match.homeTeam?.name}
+            </button>
+            <span aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() =>
                 match.awayTeam && setSelectedClub({ team: match.awayTeam, seasonId: match.seasonId })
               }
-              title="View club Last 5 form"
-              className="flex flex-col items-center gap-2 group min-w-0 cursor-pointer"
+              className="font-display text-base sm:text-2xl font-extrabold text-white hover:text-[#F5C518] transition-colors leading-tight break-words text-center cursor-pointer"
             >
-              <TeamBadge
-                name={match.awayTeam?.name ?? 'Away'}
-                shortName={match.awayTeam?.shortName}
-                badgeUrl={match.awayTeam?.badgeUrl}
-                primaryColor={match.awayTeam?.primaryColor}
-                secondaryColor={match.awayTeam?.secondaryColor}
-                redCardsCount={match.redCardsAway}
-                size={64}
-                zoomable
-              />
-              <span className="font-display text-lg sm:text-2xl font-extrabold text-white group-hover:text-[#F5C518] transition-colors truncate max-w-full">
-                {match.awayTeam?.name}
-              </span>
+              {match.awayTeam?.name}
             </button>
           </div>
 
@@ -850,22 +872,33 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
             { key: 'summary', label: 'Summary' },
             { key: 'lineups', label: 'Lineups' },
             { key: 'stats', label: 'Stats' },
+            ...(isLive || chatCount > 0 || activeTab === 'chat'
+              ? [{ key: 'chat' as MatchTab, label: 'Chat', badge: chatCount }]
+              : []),
             { key: 'commentary', label: 'Commentary' },
             { key: 'standings', label: 'Standings' },
             { key: 'h2h', label: 'H2H' },
-          ] as Array<{ key: MatchTab; label: string }>
+          ] as Array<{ key: MatchTab; label: string; badge?: number }>
         ).map((tab) => (
           <button
             key={tab.key}
             type="button"
             onClick={() => setActiveTab(tab.key)}
-            className={`min-h-[44px] px-4 flex-1 whitespace-nowrap text-xs sm:text-sm font-bold border-b-2 transition-colors ${
+            className={`min-h-[44px] px-2.5 sm:px-4 flex-1 whitespace-nowrap text-[11px] sm:text-sm font-bold border-b-2 transition-colors inline-flex items-center justify-center gap-1 ${
               activeTab === tab.key
                 ? 'border-[#1D6FF2] dark:border-[#F5C518] text-[#1D6FF2] dark:text-[#F5C518] bg-slate-50 dark:bg-[#132C56]'
                 : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-[#11274C]'
             }`}
           >
-            {tab.label}
+            {tab.key === 'chat' && isLive && (
+              <span className="w-1.5 h-1.5 rounded-full bg-[#FF0000] animate-pulse" />
+            )}
+            <span>{tab.label}</span>
+            {tab.key === 'chat' && typeof tab.badge === 'number' && tab.badge > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-[#1D6FF2]/15 dark:bg-[#F5C518]/20 text-[10px] font-mono-tabular font-extrabold text-[#1D6FF2] dark:text-[#F5C518]">
+                {tab.badge}
+              </span>
+            )}
           </button>
         ))}
       </nav>
@@ -1183,8 +1216,8 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
               Live Match Commentary
             </h2>
             {isLive && (
-              <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="text-xs font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-red-600 dark:bg-red-500 animate-pulse" />
                 Live Feed
               </span>
             )}
@@ -1240,6 +1273,17 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
             </div>
           )}
         </section>
+      )}
+
+      {/* TAB: CHAT (EMAIL-GATED LIVE MATCH DISCUSSION) */}
+      {activeTab === 'chat' && (
+        <MatchChatPanel
+          fixtureId={match.id}
+          isLive={isLive}
+          matchLabel={`${match.homeTeam?.name ?? 'Home'} vs ${match.awayTeam?.name ?? 'Away'}`}
+          initialCount={chatCount}
+          onCountChange={setChatCount}
+        />
       )}
 
       {/* TAB 5: STANDINGS */}

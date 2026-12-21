@@ -481,4 +481,58 @@ export const adminSessions = pgTable(
   (table) => [index('admin_sessions_user_idx').on(table.userId)]
 );
 
+export const chatParticipants = pgTable(
+  'chat_participants',
+  {
+    id: serial('id').primaryKey(),
+    email: text('email').notNull().unique(),
+    displayName: text('display_name').notNull().default(''),
+    passwordHash: text('password_hash').notNull(),
+    passwordSalt: text('password_salt').notNull(),
+    avatarColor: text('avatar_color').notNull().default('#1D6FF2'),
+    avatarData: text('avatar_data').notNull().default(''),
+    avatarMime: text('avatar_mime').notNull().default(''),
+    avatarUpdatedAt: timestamp('avatar_updated_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('chat_participants_email_uidx').on(table.email)]
+);
+
+export const chatSessions = pgTable(
+  'chat_sessions',
+  {
+    id: serial('id').primaryKey(),
+    tokenHash: text('token_hash').notNull().unique(),
+    deviceIdHash: text('device_id_hash').notNull().default(''),
+    participantId: integer('participant_id')
+      .references(() => chatParticipants.id, { onDelete: 'cascade' })
+      .notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('chat_sessions_participant_idx').on(table.participantId),
+    index('chat_sessions_device_idx').on(table.deviceIdHash),
+  ]
+);
+
+export const matchChatMessages = pgTable(
+  'match_chat_messages',
+  {
+    id: serial('id').primaryKey(),
+    fixtureId: integer('fixture_id')
+      .references(() => fixtures.id, { onDelete: 'cascade' })
+      .notNull(),
+    participantId: integer('participant_id')
+      .references(() => chatParticipants.id, { onDelete: 'cascade' })
+      .notNull(),
+    displayName: text('display_name').notNull(),
+    avatarColor: text('avatar_color').notNull().default('#1D6FF2'),
+    message: text('message').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('match_chat_messages_fixture_idx').on(table.fixtureId, table.id)]
+);
+
+
 

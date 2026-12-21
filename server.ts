@@ -13,8 +13,11 @@ import {
   adminInvitations,
   adminSessions,
   awards,
+  chatParticipants,
+  chatSessions,
   competitionGroups,
   fixtures,
+  matchChatMessages,
   matchEvents,
   matchResults,
   mediaAssets,
@@ -38,6 +41,7 @@ import {
   createAdminSession,
   createCaptchaChallenge,
   ensureRolesExist,
+  findDbUserBySessionToken,
   generateSixDigitCode,
   hasAnySuperAdmin,
   hashPassword,
@@ -1387,6 +1391,8 @@ async function startServer() {
     if (process.env.DISABLE_LIVE_SOURCE_PROXY === '1') return false;
     if (req.headers['x-itex-live-proxy'] === '1') return false;
     if (req.path === '/download-apk' || req.path.startsWith('/download-apk/')) return false;
+    if (req.path === '/chat' || req.path.startsWith('/chat/')) return false;
+    if (/^\/matches\/\d+\/chat(\/|$)/.test(req.path)) return false;
     const isReadMethod = req.method === 'GET' || req.method === 'HEAD';
     const isPushMutation =
       req.method === 'POST' &&
@@ -2256,6 +2262,11 @@ async function startServer() {
 
       const showPublishedLineups = Boolean(enrichedLineups && (showLiveOrFinal || enrichedLineups.published === true));
 
+      const [chatCountRow] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(matchChatMessages)
+        .where(eq(matchChatMessages.fixtureId, fx.id));
+
       res.json({
         match: enriched,
         result: showLiveOrFinal && resultRow
@@ -2292,10 +2303,748 @@ async function startServer() {
         standings: standingsRows,
         hasLiveTableAdjustments,
         headToHead: await enrichFixtures(filteredH2h),
+        chatCount: Number(chatCountRow?.count ?? 0),
       });
     } catch (err) {
       console.error('Match detail API error:', err);
       res.status(500).json({ error: 'Failed to load match details.' });
+    }
+  });
+
+  // =========================================================================
+  // LIVE MATCH CHAT (EMAIL-GATED SUPPORTER DISCUSSION)
+  // =========================================================================
+  const CHAT_SESSION_COOKIE = 'itex_chat_session';
+  const CHAT_AVATAR_COLORS = [
+    '#1D6FF2',
+    '#E11D48',
+    '#059669',
+    '#D97706',
+    '#7C3AED',
+    '#0891B2',
+    '#DB2777',
+    '#4F46E5',
+  ];
+  const chatAuthAttempts = new Map<string, { count: number; resetAt: number }>();
+  const chatPostTimestamps = new Map<number, number[]>();
+
+  const isHttpsRequest = (req: express.Request) =>
+    req.secure || req.headers['x-forwarded-proto'] === 'https';
+
+  const CHAT_SESSION_MAX_AGE_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+  const CHAT_COOKIE_MAX_AGE_SEC = 400 * 24 * 60 * 60;
+
+  const setChatSessionCookie = (
+    req: express.Request,
+    res: express.Response,
+    rawToken: string
+  ) => {
+    const isSecure = isHttpsRequest(req);
+    const parts = [
+      `${CHAT_SESSION_COOKIE}=${encodeURIComponent(rawToken)}`,
+      'Path=/',
+      'HttpOnly',
+      `Max-Age=${CHAT_COOKIE_MAX_AGE_SEC}`,
+      isSecure ? 'SameSite=None' : 'SameSite=Lax',
+    ];
+    if (isSecure) {
+      parts.push('Secure', 'Partitioned');
+    }
+    res.append('Set-Cookie', parts.join('; '));
+  };
+
+  const clearChatSessionCookie = (req: express.Request, res: express.Response) => {
+    const isSecure = isHttpsRequest(req);
+    const parts = [
+      `${CHAT_SESSION_COOKIE}=`,
+      'Path=/',
+      'HttpOnly',
+      'Max-Age=0',
+      isSecure ? 'SameSite=None' : 'SameSite=Lax',
+    ];
+    if (isSecure) {
+      parts.push('Secure', 'Partitioned');
+    }
+    res.append('Set-Cookie', parts.join('; '));
+  };
+
+  const extractChatToken = (req: express.Request): { token: string; fromCookie: boolean } => {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      if (token) return { token, fromCookie: false };
+    }
+    const cookieToken = parseCookieToken(req, CHAT_SESSION_COOKIE);
+    if (cookieToken) return { token: cookieToken, fromCookie: true };
+    return { token: '', fromCookie: false };
+  };
+
+  const extractDeviceIdHash = (req: express.Request): string => {
+    const rawHeader = req.headers['x-itex-device-id'];
+    const raw = typeof rawHeader === 'string' ? rawHeader.trim() : '';
+    if (raw.length < 24 || raw.length > 128) return '';
+    return hashSecretToken(`itex-device:${raw}`);
+  };
+
+  const isValidChatMutationOrigin = (req: express.Request): boolean => {
+    if (req.headers['x-requested-with'] === 'XMLHttpRequest') return true;
+    const origin = req.headers.origin;
+    if (!origin || typeof origin !== 'string') return false;
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      const fwdHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim().toLowerCase();
+      const host = String(req.headers.host || '').trim().toLowerCase();
+      return Boolean(originHost && (originHost === fwdHost || originHost === host));
+    } catch {
+      return false;
+    }
+  };
+
+  const CHAT_ALLOWED_AVATAR_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+  const CHAT_MAX_AVATAR_BYTES = 900 * 1024;
+
+  const buildChatAvatarUrl = (
+    participantId: number,
+    avatarMime: string | null | undefined,
+    avatarUpdatedAt: Date | null | undefined
+  ): string => {
+    if (!avatarMime || !CHAT_ALLOWED_AVATAR_MIMES.has(avatarMime)) return '';
+    const version = avatarUpdatedAt instanceof Date ? avatarUpdatedAt.getTime() : 1;
+    return `/api/public/chat/avatars/${participantId}?v=${version}`;
+  };
+
+  const parseAndValidateChatAvatar = (
+    raw: unknown
+  ): { ok: true; dataBase64: string; mimeType: string } | { ok: false; error: string } => {
+    if (raw === undefined || raw === null || raw === '') {
+      return { ok: true, dataBase64: '', mimeType: '' };
+    }
+    if (typeof raw !== 'string') {
+      return { ok: false, error: 'Invalid profile picture format.' };
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { ok: true, dataBase64: '', mimeType: '' };
+    }
+    const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(trimmed);
+    if (!match) {
+      return { ok: false, error: 'Profile picture must be a JPG, PNG, or WebP image.' };
+    }
+    const mimeType = match[1].toLowerCase();
+    const cleanedB64 = match[2].replace(/\s+/g, '');
+    if (!CHAT_ALLOWED_AVATAR_MIMES.has(mimeType) || !cleanedB64) {
+      return { ok: false, error: 'Unsupported profile picture format.' };
+    }
+    const buf = Buffer.from(cleanedB64, 'base64');
+    if (buf.length === 0 || buf.length > CHAT_MAX_AVATAR_BYTES) {
+      return { ok: false, error: 'Profile picture must be smaller than 900 KB.' };
+    }
+    const isJpeg =
+      mimeType === 'image/jpeg' && buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    const isPng =
+      mimeType === 'image/png' &&
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a;
+    const isWebp =
+      mimeType === 'image/webp' &&
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (!isJpeg && !isPng && !isWebp) {
+      return { ok: false, error: 'Uploaded file does not match a valid JPG, PNG, or WebP image.' };
+    }
+    return { ok: true, dataBase64: buf.toString('base64'), mimeType };
+  };
+
+  const resolveChatParticipant = async (
+    req: express.Request,
+    options?: { allowDeviceFallback?: boolean }
+  ) => {
+    const { token, fromCookie } = extractChatToken(req);
+    const deviceIdHash = extractDeviceIdHash(req);
+    const selectFields = {
+      sessionId: chatSessions.id,
+      tokenHash: chatSessions.tokenHash,
+      sessionDeviceIdHash: chatSessions.deviceIdHash,
+      id: chatParticipants.id,
+      email: chatParticipants.email,
+      displayName: chatParticipants.displayName,
+      avatarColor: chatParticipants.avatarColor,
+      avatarMime: chatParticipants.avatarMime,
+      avatarUpdatedAt: chatParticipants.avatarUpdatedAt,
+      expiresAt: chatSessions.expiresAt,
+    };
+
+    let row:
+      | {
+          sessionId: number;
+          tokenHash: string;
+          sessionDeviceIdHash: string;
+          id: number;
+          email: string;
+          displayName: string;
+          avatarColor: string;
+          avatarMime: string;
+          avatarUpdatedAt: Date | null;
+          expiresAt: Date;
+        }
+      | undefined;
+    let matchedByDevice = false;
+
+    if (token) {
+      const tokenHash = hashSecretToken(token);
+      [row] = await db
+        .select(selectFields)
+        .from(chatSessions)
+        .innerJoin(chatParticipants, eq(chatSessions.participantId, chatParticipants.id))
+        .where(eq(chatSessions.tokenHash, tokenHash))
+        .limit(1);
+    }
+
+    if (!row && options?.allowDeviceFallback !== false && deviceIdHash) {
+      [row] = await db
+        .select(selectFields)
+        .from(chatSessions)
+        .innerJoin(chatParticipants, eq(chatSessions.participantId, chatParticipants.id))
+        .where(eq(chatSessions.deviceIdHash, deviceIdHash))
+        .orderBy(desc(chatSessions.id))
+        .limit(1);
+      if (row) {
+        matchedByDevice = true;
+      }
+    }
+
+    if (!row) return null;
+    if (row.expiresAt.getTime() < Date.now()) return null;
+
+    // Bind legacy sessions created before deviceIdHash existed on first visit from this device
+    if (!matchedByDevice && deviceIdHash && !row.sessionDeviceIdHash) {
+      await db
+        .update(chatSessions)
+        .set({ deviceIdHash })
+        .where(eq(chatSessions.id, row.sessionId));
+    }
+
+    return {
+      sessionId: row.sessionId,
+      participant: {
+        id: row.id,
+        email: row.email,
+        displayName: row.displayName,
+        avatarColor: row.avatarColor,
+        avatarUrl: buildChatAvatarUrl(row.id, row.avatarMime, row.avatarUpdatedAt),
+      },
+      fromCookie: fromCookie || matchedByDevice,
+      tokenHash: row.tokenHash,
+      deviceIdHash,
+      matchedByDevice,
+      expiresAt: row.expiresAt,
+    };
+  };
+
+  const createChatSession = async (participantId: number, deviceIdHash = '') => {
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashSecretToken(rawToken);
+    const expiresAt = new Date(Date.now() + CHAT_SESSION_MAX_AGE_MS);
+    if (deviceIdHash) {
+      await db.delete(chatSessions).where(eq(chatSessions.deviceIdHash, deviceIdHash));
+    }
+    await db.insert(chatSessions).values({
+      tokenHash,
+      deviceIdHash,
+      participantId,
+      expiresAt,
+    });
+    return { rawToken, expiresAt };
+  };
+
+  const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+  app.get('/api/public/chat/events', (req, res) => {
+    void req;
+    registerSseClient(res);
+  });
+
+  app.get('/api/public/chat/me', async (req, res) => {
+    try {
+      const session = await resolveChatParticipant(req, { allowDeviceFallback: true });
+      if (!session) {
+        res.json({ participant: null });
+        return;
+      }
+
+      // Slide session expiry forward so active devices stay signed in until explicit Sign Out
+      const targetExpiry = new Date(Date.now() + CHAT_SESSION_MAX_AGE_MS);
+      const shouldExtend = targetExpiry.getTime() - session.expiresAt.getTime() > 180 * 24 * 60 * 60 * 1000;
+
+      if (session.matchedByDevice) {
+        const refreshedToken = crypto.randomBytes(32).toString('hex');
+        const refreshedHash = hashSecretToken(refreshedToken);
+        await db
+          .update(chatSessions)
+          .set({ tokenHash: refreshedHash, expiresAt: targetExpiry })
+          .where(eq(chatSessions.id, session.sessionId));
+        setChatSessionCookie(req, res, refreshedToken);
+        res.json({ participant: session.participant, sessionToken: refreshedToken });
+        return;
+      }
+
+      if (shouldExtend) {
+        await db
+          .update(chatSessions)
+          .set({ expiresAt: targetExpiry })
+          .where(eq(chatSessions.id, session.sessionId));
+      }
+
+      const rawExistingToken = extractChatToken(req).token;
+      if (rawExistingToken) {
+        setChatSessionCookie(req, res, rawExistingToken);
+      }
+      res.json({ participant: session.participant });
+    } catch (err) {
+      console.error('Chat session lookup error:', err);
+      res.status(500).json({ error: 'Failed to check chat access.' });
+    }
+  });
+
+  app.get('/api/public/chat/avatars/:participantId', async (req, res) => {
+    try {
+      const participantId = Number(req.params.participantId);
+      if (!Number.isInteger(participantId) || participantId <= 0) {
+        res.status(400).end();
+        return;
+      }
+      const chatSession = await resolveChatParticipant(req);
+      const adminToken = !chatSession ? parseCookieToken(req, ADMIN_SESSION_COOKIE) : null;
+      const adminUser = adminToken ? await findDbUserBySessionToken(adminToken) : null;
+      const isAdminMod = Boolean(
+        adminUser && ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR'].includes(adminUser.roleName)
+      );
+      if (!chatSession && !isAdminMod) {
+        res.status(401).json({ error: 'Sign in to view profile photos.' });
+        return;
+      }
+      const [row] = await db
+        .select({
+          avatarData: chatParticipants.avatarData,
+          avatarMime: chatParticipants.avatarMime,
+        })
+        .from(chatParticipants)
+        .where(eq(chatParticipants.id, participantId))
+        .limit(1);
+      if (!row || !row.avatarData || !CHAT_ALLOWED_AVATAR_MIMES.has(row.avatarMime)) {
+        res.status(404).end();
+        return;
+      }
+      const buf = Buffer.from(row.avatarData, 'base64');
+      res.setHeader('Content-Type', row.avatarMime);
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Content-Length', String(buf.length));
+      res.send(buf);
+    } catch (err) {
+      console.error('Chat avatar fetch error:', err);
+      res.status(500).end();
+    }
+  });
+
+  app.patch('/api/public/chat/me/avatar', async (req, res) => {
+    try {
+      const session = await resolveChatParticipant(req);
+      if (!session) {
+        res.status(401).json({ error: 'Please sign in with your email to update your photo.' });
+        return;
+      }
+      if (session.fromCookie && !isValidChatMutationOrigin(req)) {
+        res.status(403).json({ error: 'Invalid request origin.' });
+        return;
+      }
+      const parsed = parseAndValidateChatAvatar(req.body?.avatarDataUrl);
+      if (!parsed.ok) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      const updatedAt = parsed.mimeType ? new Date() : null;
+      await db
+        .update(chatParticipants)
+        .set({
+          avatarData: parsed.dataBase64,
+          avatarMime: parsed.mimeType,
+          avatarUpdatedAt: updatedAt,
+        })
+        .where(eq(chatParticipants.id, session.participant.id));
+
+      const avatarUrl = buildChatAvatarUrl(session.participant.id, parsed.mimeType, updatedAt);
+      broadcastSyncEvent('chat_avatar', {
+        participantId: session.participant.id,
+        avatarUrl,
+      });
+      res.json({
+        participant: {
+          ...session.participant,
+          avatarUrl,
+        },
+      });
+    } catch (err) {
+      console.error('Chat avatar update error:', err);
+      res.status(500).json({ error: 'Failed to update profile picture.' });
+    }
+  });
+
+  app.post('/api/public/chat/access', async (req, res) => {
+    try {
+      const { email, password, displayName, mode, avatarDataUrl } = req.body ?? {};
+      const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+      const rawPassword = typeof password === 'string' ? password : '';
+      const rawDisplayName = typeof displayName === 'string' ? displayName.trim() : '';
+      const actionMode = mode === 'signin' ? 'signin' : 'register';
+
+      if (!normalizedEmail || normalizedEmail.length > 160 || !EMAIL_REGEX.test(normalizedEmail)) {
+        res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+      if (rawPassword.length < 4 || rawPassword.length > 128) {
+        res.status(400).json({ error: 'Password must be at least 4 characters.' });
+        return;
+      }
+
+      const ipKey = `${req.ip}:${normalizedEmail}`;
+      const now = Date.now();
+      const attempt = chatAuthAttempts.get(ipKey);
+      if (attempt && attempt.resetAt > now && attempt.count >= 15) {
+        res.status(429).json({ error: 'Too many attempts. Please wait 15 minutes and try again.' });
+        return;
+      }
+
+      const [existing] = await db
+        .select({
+          id: chatParticipants.id,
+          email: chatParticipants.email,
+          displayName: chatParticipants.displayName,
+          passwordHash: chatParticipants.passwordHash,
+          passwordSalt: chatParticipants.passwordSalt,
+          avatarColor: chatParticipants.avatarColor,
+          avatarMime: chatParticipants.avatarMime,
+          avatarUpdatedAt: chatParticipants.avatarUpdatedAt,
+        })
+        .from(chatParticipants)
+        .where(eq(chatParticipants.email, normalizedEmail))
+        .limit(1);
+
+      if (actionMode === 'register') {
+        if (existing) {
+          res.status(409).json({
+            error: 'This email is already registered for Chat. Switch to Sign In and enter your password.',
+          });
+          return;
+        }
+        const safeName = (rawDisplayName || normalizedEmail.split('@')[0] || 'Fan').slice(0, 40).trim();
+        if (safeName.length < 2) {
+          res.status(400).json({ error: 'Display name must be at least 2 characters.' });
+          return;
+        }
+        const parsedAvatar = parseAndValidateChatAvatar(avatarDataUrl);
+        if (!parsedAvatar.ok) {
+          res.status(400).json({ error: parsedAvatar.error });
+          return;
+        }
+        const { hash, salt } = hashPassword(rawPassword);
+        const colorIdx = crypto.createHash('sha256').update(normalizedEmail).digest()[0] % CHAT_AVATAR_COLORS.length;
+        const avatarColor = CHAT_AVATAR_COLORS[colorIdx];
+        const avatarUpdatedAt = parsedAvatar.mimeType ? new Date() : null;
+        const [created] = await db
+          .insert(chatParticipants)
+          .values({
+            email: normalizedEmail,
+            displayName: safeName,
+            passwordHash: hash,
+            passwordSalt: salt,
+            avatarColor,
+            avatarData: parsedAvatar.dataBase64,
+            avatarMime: parsedAvatar.mimeType,
+            avatarUpdatedAt,
+          })
+          .returning({
+            id: chatParticipants.id,
+            email: chatParticipants.email,
+            displayName: chatParticipants.displayName,
+            avatarColor: chatParticipants.avatarColor,
+            avatarMime: chatParticipants.avatarMime,
+            avatarUpdatedAt: chatParticipants.avatarUpdatedAt,
+          });
+        chatAuthAttempts.delete(ipKey);
+        const deviceIdHash = extractDeviceIdHash(req);
+        const { rawToken } = await createChatSession(created.id, deviceIdHash);
+        setChatSessionCookie(req, res, rawToken);
+        res.status(201).json({
+          participant: {
+            id: created.id,
+            email: created.email,
+            displayName: created.displayName,
+            avatarColor: created.avatarColor,
+            avatarUrl: buildChatAvatarUrl(created.id, created.avatarMime, created.avatarUpdatedAt),
+          },
+          sessionToken: rawToken,
+        });
+        return;
+      }
+
+      // Sign in returning participant
+      if (!existing || !verifyPassword(rawPassword, existing.passwordHash, existing.passwordSalt)) {
+        const nextCount = attempt && attempt.resetAt > now ? attempt.count + 1 : 1;
+        chatAuthAttempts.set(ipKey, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
+        res.status(401).json({ error: 'Incorrect email or password for Chat access.' });
+        return;
+      }
+
+      chatAuthAttempts.delete(ipKey);
+      const deviceIdHash = extractDeviceIdHash(req);
+      const { rawToken } = await createChatSession(existing.id, deviceIdHash);
+      setChatSessionCookie(req, res, rawToken);
+      res.json({
+        participant: {
+          id: existing.id,
+          email: existing.email,
+          displayName: existing.displayName,
+          avatarColor: existing.avatarColor,
+          avatarUrl: buildChatAvatarUrl(existing.id, existing.avatarMime, existing.avatarUpdatedAt),
+        },
+        sessionToken: rawToken,
+      });
+    } catch (err) {
+      console.error('Chat access error:', err);
+      res.status(500).json({ error: 'Failed to access match chat. Please try again.' });
+    }
+  });
+
+  app.post('/api/public/chat/logout', async (req, res) => {
+    try {
+      const session = await resolveChatParticipant(req, { allowDeviceFallback: true });
+      const deviceIdHash = extractDeviceIdHash(req);
+      if (session) {
+        await db.delete(chatSessions).where(eq(chatSessions.tokenHash, session.tokenHash));
+      }
+      if (deviceIdHash) {
+        await db.delete(chatSessions).where(eq(chatSessions.deviceIdHash, deviceIdHash));
+      }
+      clearChatSessionCookie(req, res);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Chat logout error:', err);
+      res.status(500).json({ error: 'Failed to sign out of chat.' });
+    }
+  });
+
+  app.get('/api/public/matches/:id/chat', async (req, res) => {
+    try {
+      const fixtureId = Number(req.params.id);
+      if (!Number.isInteger(fixtureId) || fixtureId <= 0) {
+        res.status(400).json({ error: 'Invalid match ID.' });
+        return;
+      }
+      const [fx] = await db
+        .select({ id: fixtures.id, status: fixtures.status })
+        .from(fixtures)
+        .where(eq(fixtures.id, fixtureId))
+        .limit(1);
+      if (!fx) {
+        res.status(404).json({ error: 'Match not found.' });
+        return;
+      }
+      const session = await resolveChatParticipant(req);
+      if (!session) {
+        const [cntRow] = await db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(matchChatMessages)
+          .where(eq(matchChatMessages.fixtureId, fixtureId));
+        res.status(401).json({
+          error: 'Enter your email to access the match Chat.',
+          count: Number(cntRow?.count ?? 0),
+          canPost: fx.status === 'live',
+        });
+        return;
+      }
+
+      const rows = await db
+        .select({
+          id: matchChatMessages.id,
+          fixtureId: matchChatMessages.fixtureId,
+          participantId: matchChatMessages.participantId,
+          displayName: matchChatMessages.displayName,
+          avatarColor: matchChatMessages.avatarColor,
+          avatarMime: chatParticipants.avatarMime,
+          avatarUpdatedAt: chatParticipants.avatarUpdatedAt,
+          message: matchChatMessages.message,
+          createdAt: matchChatMessages.createdAt,
+        })
+        .from(matchChatMessages)
+        .leftJoin(chatParticipants, eq(matchChatMessages.participantId, chatParticipants.id))
+        .where(eq(matchChatMessages.fixtureId, fixtureId))
+        .orderBy(desc(matchChatMessages.id))
+        .limit(150);
+
+      rows.reverse();
+      res.json({
+        messages: rows.map((r) => ({
+          id: r.id,
+          fixtureId: r.fixtureId,
+          participantId: r.participantId,
+          displayName: r.displayName,
+          avatarColor: r.avatarColor,
+          avatarUrl: buildChatAvatarUrl(r.participantId, r.avatarMime, r.avatarUpdatedAt),
+          message: r.message,
+          createdAt: r.createdAt.toISOString(),
+        })),
+        count: rows.length,
+        canPost: fx.status === 'live',
+      });
+    } catch (err) {
+      console.error('Match chat fetch error:', err);
+      res.status(500).json({ error: 'Failed to load chat messages.' });
+    }
+  });
+
+  app.post('/api/public/matches/:id/chat', async (req, res) => {
+    try {
+      const fixtureId = Number(req.params.id);
+      if (!Number.isInteger(fixtureId) || fixtureId <= 0) {
+        res.status(400).json({ error: 'Invalid match ID.' });
+        return;
+      }
+      const session = await resolveChatParticipant(req);
+      if (!session) {
+        res.status(401).json({ error: 'Please sign in with your email to post in Chat.' });
+        return;
+      }
+      if (session.fromCookie && !isValidChatMutationOrigin(req)) {
+        res.status(403).json({ error: 'Invalid request origin.' });
+        return;
+      }
+
+      const [fx] = await db
+        .select({ id: fixtures.id, status: fixtures.status })
+        .from(fixtures)
+        .where(eq(fixtures.id, fixtureId))
+        .limit(1);
+      if (!fx) {
+        res.status(404).json({ error: 'Match not found.' });
+        return;
+      }
+      if (fx.status !== 'live') {
+        res.status(400).json({ error: 'Chat posting is only open while the match is live.' });
+        return;
+      }
+
+      const rawMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+      if (!rawMessage) {
+        res.status(400).json({ error: 'Message cannot be empty.' });
+        return;
+      }
+      if (rawMessage.length > 400) {
+        res.status(400).json({ error: 'Message must be 400 characters or fewer.' });
+        return;
+      }
+
+      const now = Date.now();
+      const recent = (chatPostTimestamps.get(session.participant.id) || []).filter((t) => now - t < 60_000);
+      if (recent.length > 0 && now - recent[recent.length - 1] < 1200) {
+        res.status(429).json({ error: 'Please wait a moment before sending another message.' });
+        return;
+      }
+      if (recent.length >= 20) {
+        res.status(429).json({ error: 'Rate limit reached. Please wait a minute before posting again.' });
+        return;
+      }
+      recent.push(now);
+      chatPostTimestamps.set(session.participant.id, recent);
+
+      const [created] = await db
+        .insert(matchChatMessages)
+        .values({
+          fixtureId,
+          participantId: session.participant.id,
+          displayName: session.participant.displayName,
+          avatarColor: session.participant.avatarColor,
+          message: rawMessage,
+        })
+        .returning({
+          id: matchChatMessages.id,
+          fixtureId: matchChatMessages.fixtureId,
+          participantId: matchChatMessages.participantId,
+          displayName: matchChatMessages.displayName,
+          avatarColor: matchChatMessages.avatarColor,
+          message: matchChatMessages.message,
+          createdAt: matchChatMessages.createdAt,
+        });
+
+      const payload = {
+        ...created,
+        avatarUrl: session.participant.avatarUrl || '',
+        createdAt: created.createdAt.toISOString(),
+      };
+      broadcastSyncEvent('chat', { fixtureId, message: payload });
+      res.status(201).json({ message: payload });
+    } catch (err) {
+      console.error('Match chat post error:', err);
+      res.status(500).json({ error: 'Failed to send message.' });
+    }
+  });
+
+  app.delete('/api/public/matches/:id/chat/:messageId', async (req, res) => {
+    try {
+      const fixtureId = Number(req.params.id);
+      const messageId = Number(req.params.messageId);
+      if (!Number.isInteger(fixtureId) || fixtureId <= 0 || !Number.isInteger(messageId) || messageId <= 0) {
+        res.status(400).json({ error: 'Invalid match or message ID.' });
+        return;
+      }
+      const chatSession = await resolveChatParticipant(req);
+      const adminToken = parseCookieToken(req, ADMIN_SESSION_COOKIE);
+      const adminUser = adminToken ? await findDbUserBySessionToken(adminToken) : null;
+      const isAdminMod = Boolean(
+        adminUser && ['SUPER_ADMIN', 'LEAGUE_ADMIN', 'EDITOR'].includes(adminUser.roleName)
+      );
+
+      if (!chatSession && !isAdminMod) {
+        res.status(401).json({ error: 'Sign in with your email to delete your message.' });
+        return;
+      }
+      if ((chatSession?.fromCookie || (!chatSession && isAdminMod)) && !isValidChatMutationOrigin(req)) {
+        res.status(403).json({ error: 'Invalid request origin.' });
+        return;
+      }
+
+      const [existing] = await db
+        .select({ id: matchChatMessages.id, participantId: matchChatMessages.participantId })
+        .from(matchChatMessages)
+        .where(and(eq(matchChatMessages.id, messageId), eq(matchChatMessages.fixtureId, fixtureId)))
+        .limit(1);
+
+      if (!existing) {
+        res.status(404).json({ error: 'Message not found.' });
+        return;
+      }
+      if (!isAdminMod && existing.participantId !== chatSession?.participant.id) {
+        res.status(403).json({ error: 'You can only delete your own messages.' });
+        return;
+      }
+
+      await db.delete(matchChatMessages).where(eq(matchChatMessages.id, messageId));
+      broadcastSyncEvent('chat_delete', { fixtureId, messageId });
+      res.json({ ok: true, deletedId: messageId });
+    } catch (err) {
+      console.error('Match chat delete error:', err);
+      res.status(500).json({ error: 'Failed to delete message.' });
     }
   });
 

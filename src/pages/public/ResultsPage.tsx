@@ -145,7 +145,7 @@ export function ResultsPage({
                   {formatStageLabel(m.stage, m.matchweek)}
                   {m.groupName ? ` · ${m.groupName}` : ''} · {formatDateShort(m.matchDate)}
                 </span>
-                <span className="text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">Full Time</span>
+                <span className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0">Full Time</span>
               </div>
 
               <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">

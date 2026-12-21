@@ -206,6 +206,25 @@ export interface MatchLineups {
   awaySubs: MatchLineupPlayer[];
 }
 
+export interface ChatParticipant {
+  id: number;
+  email: string;
+  displayName: string;
+  avatarColor: string;
+  avatarUrl?: string;
+}
+
+export interface MatchChatMessage {
+  id: number;
+  fixtureId: number;
+  participantId: number;
+  displayName: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  message: string;
+  createdAt: string;
+}
+
 export interface MatchCommentaryItem {
   id: string;
   minute: number;

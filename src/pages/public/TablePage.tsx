@@ -211,7 +211,7 @@ export function TablePage({
                 {groupTables.length > 0 && !showMainLeagueTable ? 'Group Standings' : 'League Table'}
               </h1>
               {hasLiveAdjustments && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[11px] font-bold">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-600 text-white text-[11px] font-bold">
                   <Radio className="w-3 h-3 animate-pulse" />
                   LIVE Adjusted
                 </span>

@@ -262,31 +262,35 @@ export function FixturesPage({
                           {formatStageLabel(fx.stage, fx.matchweek)}
                           {fx.groupName ? ` · ${fx.groupName}` : ''}
                         </span>
-                        <span
-                          className={
-                            isLive
-                              ? 'text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1'
-                              : fx.status === 'cancelled' || fx.status === 'postponed'
-                                ? 'text-red-600 dark:text-red-400 font-bold'
-                                : 'text-[#0D2B6B] dark:text-[#60A5FA]'
-                          }
-                        >
-                          {isLive ? (
-                            <span className="inline-flex items-center gap-1.5">
-                              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                              <span>
-                                LIVE {formatLiveClockBadge(fx)}
-                                {fx.livePeriod && fx.livePeriod !== 'Half Time' ? ` · ${fx.livePeriod}` : ''}
-                              </span>
-                            </span>
-                          ) : (
-                            statusLabel(fx.status)
-                          )}
-                        </span>
+                        {!isLive && (
+                          <span
+                            className={
+                              fx.status === 'cancelled' || fx.status === 'postponed'
+                                ? 'text-[#FF0000] font-bold'
+                                : fx.status === 'full_time'
+                                  ? 'text-[#0D2B6B] dark:text-[#60A5FA] font-bold'
+                                  : 'text-[#0D2B6B] dark:text-[#60A5FA]'
+                            }
+                          >
+                            {statusLabel(fx.status)}
+                          </span>
+                        )}
                       </div>
 
-                      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-                        <div className="flex flex-col items-center text-center gap-1.5 min-w-0">
+                      {isLive && (
+                        <div className="flex justify-center mb-2">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FF0000] text-white text-[11px] font-extrabold font-mono-tabular shadow-xs">
+                            <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                            <span>
+                              LIVE {formatLiveClockBadge(fx)}
+                              {fx.livePeriod && fx.livePeriod !== 'Half Time' ? ` · ${fx.livePeriod}` : ''}
+                            </span>
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-x-3 gap-y-1.5">
+                        <div className="flex justify-center">
                           <button
                             type="button"
                             onClick={(e) => {
@@ -309,9 +313,6 @@ export function FixturesPage({
                               size={44}
                             />
                           </button>
-                          <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate max-w-full">
-                            {fx.homeTeam?.name}
-                          </span>
                         </div>
 
                         <div
@@ -322,21 +323,9 @@ export function FixturesPage({
                           }`}
                         >
                           {isCompleted || isLive ? (
-                            <div className="flex flex-col items-center leading-tight">
-                              <span className="font-mono-tabular text-lg font-extrabold">
-                                {fx.homeScore ?? 0} - {fx.awayScore ?? 0}
-                              </span>
-                              {fx.penaltiesHomeScore !== null &&
-                              fx.penaltiesHomeScore !== undefined &&
-                              fx.penaltiesAwayScore !== null &&
-                              fx.penaltiesAwayScore !== undefined ? (
-                                <span className="font-mono-tabular text-[10px] font-bold text-[#F5C518]">
-                                  P {fx.penaltiesHomeScore}-{fx.penaltiesAwayScore}
-                                </span>
-                              ) : fx.extraTimeEnabled && isCompleted ? (
-                                <span className="text-[10px] font-bold text-[#F5C518]">AET</span>
-                              ) : null}
-                            </div>
+                            <span className="font-mono-tabular text-lg font-extrabold leading-none">
+                              {fx.homeScore ?? 0} - {fx.awayScore ?? 0}
+                            </span>
                           ) : (
                             <>
                               <p className="font-mono-tabular text-base font-extrabold leading-tight">
@@ -349,7 +338,7 @@ export function FixturesPage({
                           )}
                         </div>
 
-                        <div className="flex flex-col items-center text-center gap-1.5 min-w-0">
+                        <div className="flex justify-center">
                           <button
                             type="button"
                             onClick={(e) => {
@@ -372,10 +361,26 @@ export function FixturesPage({
                               size={44}
                             />
                           </button>
-                          <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate max-w-full">
-                            {fx.awayTeam?.name}
-                          </span>
                         </div>
+
+                        <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white text-center leading-tight break-words">
+                          {fx.homeTeam?.name}
+                        </span>
+                        <div className="text-center">
+                          {fx.penaltiesHomeScore !== null &&
+                          fx.penaltiesHomeScore !== undefined &&
+                          fx.penaltiesAwayScore !== null &&
+                          fx.penaltiesAwayScore !== undefined ? (
+                            <span className="font-mono-tabular text-[10px] font-bold text-[#B45309] dark:text-[#F5C518]">
+                              P {fx.penaltiesHomeScore}-{fx.penaltiesAwayScore}
+                            </span>
+                          ) : fx.extraTimeEnabled && isCompleted ? (
+                            <span className="text-[10px] font-bold text-[#B45309] dark:text-[#F5C518]">AET</span>
+                          ) : null}
+                        </div>
+                        <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white text-center leading-tight break-words">
+                          {fx.awayTeam?.name}
+                        </span>
                       </div>
 
                       <div className="mt-3 pt-2 border-t border-slate-200 dark:border-[#172D52] flex items-center justify-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-300">

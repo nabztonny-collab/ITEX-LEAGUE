@@ -30,6 +30,7 @@ import {
   warmSwMediaCache,
 } from './utils/pushNotifications.ts';
 import { safeFetchJson } from './utils/safeFetch.ts';
+import { getOrCreateDeviceId } from './utils/deviceId.ts';
 import type {
   FixtureItem,
   NewsItem,
@@ -102,7 +103,7 @@ export default function App() {
     try {
       if (typeof window === 'undefined') return false;
       if (isPushPromptDismissed()) return false;
-      if (window.ItexAndroid?.isNativeApp()) {
+      if (window.ItexAndroid?.isNativeApp?.()) {
         return !isPhoneNotificationsActive();
       }
       if (!('Notification' in window)) return false;
@@ -150,18 +151,7 @@ export default function App() {
 
   // Ensure every device has a persistent ID & install timestamp and register SW immediately for fast offline caching.
   useEffect(() => {
-    try {
-      if (!window.localStorage.getItem('itex_device_id')) {
-        const deviceId =
-          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-            ? crypto.randomUUID()
-            : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-        window.localStorage.setItem('itex_device_id', deviceId);
-        window.localStorage.setItem('itex_device_installed_at', new Date().toISOString());
-      }
-    } catch {
-      // ignore storage errors
-    }
+    getOrCreateDeviceId();
     void registerAppServiceWorker();
   }, []);
 
@@ -355,7 +345,14 @@ export default function App() {
 
   // Real-time Server-Sent Events synchronization + focus/live polling fallback
   useEffect(() => {
-    const es = new EventSource('/api/public/events');
+    let es: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      try {
+        es = new EventSource('/api/public/events');
+      } catch {
+        es = null;
+      }
+    }
     const handleSync = () => {
       setSyncVersion((v) => v + 1);
     };
@@ -370,8 +367,8 @@ export default function App() {
             // ignore bridge error
           }
         }
-        if (window.ItexAndroid?.isNativeApp() && isPhoneNotificationsActive()) {
-          window.ItexAndroid.showNotification(
+        if (window.ItexAndroid?.isNativeApp?.() && isPhoneNotificationsActive()) {
+          window.ItexAndroid.showNotification?.(
             payload.title,
             payload.message,
             payload.linkUrl || '/',
@@ -425,16 +422,16 @@ export default function App() {
         setSyncVersion((v) => v + 1);
       }
     };
-    es.addEventListener('sync', handleSync);
-    es.addEventListener('notification', handleNotif);
+    es?.addEventListener('sync', handleSync);
+    es?.addEventListener('notification', handleNotif);
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
-      es.removeEventListener('sync', handleSync);
-      es.removeEventListener('notification', handleNotif);
+      es?.removeEventListener('sync', handleSync);
+      es?.removeEventListener('notification', handleNotif);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
-      es.close();
+      es?.close();
     };
   }, []);
 

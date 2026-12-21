@@ -171,7 +171,7 @@ export function HomePage({
         <section className="bg-emerald-50/80 dark:bg-[#0E2242] border border-emerald-500 dark:border-[#16A34A] rounded-2xl p-4 sm:p-5 shadow-xs">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 dark:bg-emerald-400 animate-pulse" />
+              <span className="w-2.5 h-2.5 rounded-full bg-red-600 dark:bg-red-500 animate-pulse" />
               <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white tracking-wide">
                 Live Matches In Play
               </h2>
@@ -191,74 +191,82 @@ export function HomePage({
                     onNavigate(`/match/${m.id}`);
                   }
                 }}
-                className="w-full text-left cursor-pointer bg-white dark:bg-[#091833] border border-slate-200 dark:border-[#1C3B6E] hover:border-[#1D6FF2] rounded-xl p-4 flex items-center justify-between gap-3 transition-colors shadow-xs"
+                className="w-full text-left cursor-pointer bg-white dark:bg-[#091833] border border-slate-200 dark:border-[#1C3B6E] hover:border-[#1D6FF2] rounded-xl p-3.5 sm:p-4 transition-colors shadow-xs space-y-2"
               >
-                <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (m.homeTeam) setSelectedClub({ team: m.homeTeam, seasonId: m.seasonId });
-                    }}
-                    title="View club Last 5 form"
-                    aria-label={`View ${m.homeTeam?.name ?? 'Home'} Last 5 form`}
-                    className="shrink-0 rounded-full hover:ring-2 hover:ring-[#F5C518] transition-all cursor-pointer"
-                  >
-                    <TeamBadge
-                      name={m.homeTeam?.name ?? 'Home'}
-                      shortName={m.homeTeam?.shortName}
-                      badgeUrl={m.homeTeam?.badgeUrl}
-                      primaryColor={m.homeTeam?.primaryColor}
-                      secondaryColor={m.homeTeam?.secondaryColor}
-                      redCardsCount={m.redCardsHome}
-                      size={36}
-                    />
-                  </button>
-                  <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                    {m.homeTeam?.name}
+                <div className="flex justify-center">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FF0000] text-white text-[11px] font-extrabold font-mono-tabular shadow-xs">
+                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                    <span>
+                      LIVE {formatLiveClockBadge(m)}
+                      {m.livePeriod && m.livePeriod !== 'Half Time' ? ` · ${m.livePeriod}` : ''}
+                    </span>
                   </span>
                 </div>
-                <div className="flex flex-col items-center shrink-0 gap-1">
-                  <div className="px-3 py-1 rounded-lg bg-[#16A34A] text-white font-mono-tabular text-base font-bold leading-tight text-center">
+                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-x-2.5 gap-y-1.5">
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (m.homeTeam) setSelectedClub({ team: m.homeTeam, seasonId: m.seasonId });
+                      }}
+                      title="View club Last 5 form"
+                      aria-label={`View ${m.homeTeam?.name ?? 'Home'} Last 5 form`}
+                      className="shrink-0 rounded-full hover:ring-2 hover:ring-[#F5C518] transition-all cursor-pointer"
+                    >
+                      <TeamBadge
+                        name={m.homeTeam?.name ?? 'Home'}
+                        shortName={m.homeTeam?.shortName}
+                        badgeUrl={m.homeTeam?.badgeUrl}
+                        primaryColor={m.homeTeam?.primaryColor}
+                        secondaryColor={m.homeTeam?.secondaryColor}
+                        redCardsCount={m.redCardsHome}
+                        size={42}
+                      />
+                    </button>
+                  </div>
+                  <div className="px-3 py-1 rounded-lg bg-[#16A34A] text-white font-mono-tabular text-base sm:text-lg font-bold leading-tight text-center min-w-[72px]">
                     <div>{m.homeScore ?? 0} - {m.awayScore ?? 0}</div>
+                  </div>
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (m.awayTeam) setSelectedClub({ team: m.awayTeam, seasonId: m.seasonId });
+                      }}
+                      title="View club Last 5 form"
+                      aria-label={`View ${m.awayTeam?.name ?? 'Away'} Last 5 form`}
+                      className="shrink-0 rounded-full hover:ring-2 hover:ring-[#F5C518] transition-all cursor-pointer"
+                    >
+                      <TeamBadge
+                        name={m.awayTeam?.name ?? 'Away'}
+                        shortName={m.awayTeam?.shortName}
+                        badgeUrl={m.awayTeam?.badgeUrl}
+                        primaryColor={m.awayTeam?.primaryColor}
+                        secondaryColor={m.awayTeam?.secondaryColor}
+                        redCardsCount={m.redCardsAway}
+                        size={42}
+                      />
+                    </button>
+                  </div>
+
+                  <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white text-center leading-tight break-words">
+                    {m.homeTeam?.name}
+                  </span>
+                  <div className="text-center">
                     {m.penaltiesHomeScore !== null &&
                       m.penaltiesHomeScore !== undefined &&
                       m.penaltiesAwayScore !== null &&
                       m.penaltiesAwayScore !== undefined && (
-                        <div className="text-[10px] font-bold text-[#FEF08A]">
+                        <span className="text-[10px] font-mono-tabular font-bold text-[#B45309] dark:text-[#F5C518]">
                           P {m.penaltiesHomeScore}-{m.penaltiesAwayScore}
-                        </div>
+                        </span>
                       )}
                   </div>
-                  <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 font-mono-tabular">
-                    {formatLiveClockBadge(m) || 'LIVE'}
-                    {m.livePeriod && m.livePeriod !== 'Half Time' ? ` · ${m.livePeriod}` : ''}
-                  </span>
-                </div>
-                <div className="flex items-center justify-end gap-2.5 min-w-0 flex-1">
-                  <span className="text-sm font-semibold text-slate-900 dark:text-white truncate text-right">
+                  <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white text-center leading-tight break-words">
                     {m.awayTeam?.name}
                   </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (m.awayTeam) setSelectedClub({ team: m.awayTeam, seasonId: m.seasonId });
-                    }}
-                    title="View club Last 5 form"
-                    aria-label={`View ${m.awayTeam?.name ?? 'Away'} Last 5 form`}
-                    className="shrink-0 rounded-full hover:ring-2 hover:ring-[#F5C518] transition-all cursor-pointer"
-                  >
-                    <TeamBadge
-                      name={m.awayTeam?.name ?? 'Away'}
-                      shortName={m.awayTeam?.shortName}
-                      badgeUrl={m.awayTeam?.badgeUrl}
-                      primaryColor={m.awayTeam?.primaryColor}
-                      secondaryColor={m.awayTeam?.secondaryColor}
-                      redCardsCount={m.redCardsAway}
-                      size={36}
-                    />
-                  </button>
                 </div>
               </div>
             ))}
@@ -306,8 +314,8 @@ export function HomePage({
                     }}
                     className="w-full text-left cursor-pointer bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#1A335C] hover:border-[#1D6FF2] rounded-xl p-3.5 sm:p-4 transition-colors"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-x-2.5 gap-y-1.5">
+                      <div className="flex justify-center">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -327,34 +335,18 @@ export function HomePage({
                             primaryColor={match.homeTeam?.primaryColor}
                             secondaryColor={match.homeTeam?.secondaryColor}
                             redCardsCount={match.redCardsHome}
-                            size={38}
+                            size={42}
                           />
                         </button>
-                        <span className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                          {match.homeTeam?.name}
-                        </span>
                       </div>
 
-                      <div className="flex flex-col items-center shrink-0 px-2">
-                        <span className="font-mono-tabular text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
+                      <div className="flex justify-center px-2">
+                        <span className="font-mono-tabular text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white leading-none">
                           {match.homeScore ?? 0} - {match.awayScore ?? 0}
                         </span>
-                        <span className="text-[11px] font-semibold text-[#1D6FF2] dark:text-[#60A5FA]">
-                          {match.penaltiesHomeScore !== null &&
-                          match.penaltiesHomeScore !== undefined &&
-                          match.penaltiesAwayScore !== null &&
-                          match.penaltiesAwayScore !== undefined
-                            ? `P ${match.penaltiesHomeScore}-${match.penaltiesAwayScore}`
-                            : match.extraTimeEnabled
-                              ? 'AET'
-                              : 'FT'}
-                        </span>
                       </div>
 
-                      <div className="flex items-center justify-end gap-2.5 min-w-0 flex-1">
-                        <span className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate text-right">
-                          {match.awayTeam?.name}
-                        </span>
+                      <div className="flex justify-center">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -374,10 +366,27 @@ export function HomePage({
                             primaryColor={match.awayTeam?.primaryColor}
                             secondaryColor={match.awayTeam?.secondaryColor}
                             redCardsCount={match.redCardsAway}
-                            size={38}
+                            size={42}
                           />
                         </button>
                       </div>
+
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white text-center leading-tight break-words">
+                        {match.homeTeam?.name}
+                      </span>
+                      <span className="text-[11px] font-bold text-[#1D6FF2] dark:text-[#60A5FA] text-center">
+                        {match.penaltiesHomeScore !== null &&
+                        match.penaltiesHomeScore !== undefined &&
+                        match.penaltiesAwayScore !== null &&
+                        match.penaltiesAwayScore !== undefined
+                          ? `P ${match.penaltiesHomeScore}-${match.penaltiesAwayScore}`
+                          : match.extraTimeEnabled
+                            ? 'AET'
+                            : 'FT'}
+                      </span>
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white text-center leading-tight break-words">
+                        {match.awayTeam?.name}
+                      </span>
                     </div>
                   </div>
                 ))}
@@ -420,71 +429,75 @@ export function HomePage({
                         onNavigate(`/match/${fx.id}`);
                       }
                     }}
-                    className="w-full text-left cursor-pointer bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#1A335C] hover:border-[#1D6FF2] rounded-xl p-3.5 flex items-center justify-between gap-2 transition-colors"
+                    className="w-full text-left cursor-pointer bg-slate-50 dark:bg-[#091833] border border-slate-200 dark:border-[#1A335C] hover:border-[#1D6FF2] rounded-xl p-3.5 transition-colors"
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (fx.homeTeam) {
-                            setSelectedClub({ team: fx.homeTeam, seasonId: fx.seasonId });
-                          }
-                        }}
-                        title="View club Last 5 form"
-                        aria-label={`View ${fx.homeTeam?.name ?? 'Home'} Last 5 form`}
-                        className="shrink-0 rounded-full hover:ring-2 hover:ring-[#F5C518] transition-all cursor-pointer"
-                      >
-                        <TeamBadge
-                          name={fx.homeTeam?.name ?? 'Home'}
-                          shortName={fx.homeTeam?.shortName}
-                          badgeUrl={fx.homeTeam?.badgeUrl}
-                          primaryColor={fx.homeTeam?.primaryColor}
-                          secondaryColor={fx.homeTeam?.secondaryColor}
-                          redCardsCount={fx.redCardsHome}
-                          size={36}
-                        />
-                      </button>
-                      <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-x-2.5 gap-y-1.5">
+                      <div className="flex justify-center">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (fx.homeTeam) {
+                              setSelectedClub({ team: fx.homeTeam, seasonId: fx.seasonId });
+                            }
+                          }}
+                          title="View club Last 5 form"
+                          aria-label={`View ${fx.homeTeam?.name ?? 'Home'} Last 5 form`}
+                          className="shrink-0 rounded-full hover:ring-2 hover:ring-[#F5C518] transition-all cursor-pointer"
+                        >
+                          <TeamBadge
+                            name={fx.homeTeam?.name ?? 'Home'}
+                            shortName={fx.homeTeam?.shortName}
+                            badgeUrl={fx.homeTeam?.badgeUrl}
+                            primaryColor={fx.homeTeam?.primaryColor}
+                            secondaryColor={fx.homeTeam?.secondaryColor}
+                            redCardsCount={fx.redCardsHome}
+                            size={42}
+                          />
+                        </button>
+                      </div>
+
+                      <div className="shrink-0 bg-[#0D2B6B] dark:bg-[#102A54] border border-[#1F4480] rounded-lg px-3 py-1.5 text-center">
+                        <p className="text-[11px] text-slate-200 font-medium leading-tight">
+                          {formatDateShort(fx.matchDate)}
+                        </p>
+                        <p className="font-mono-tabular text-sm font-bold text-[#F5C518] leading-tight">
+                          {fx.kickoffTime}
+                        </p>
+                      </div>
+
+                      <div className="flex justify-center">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (fx.awayTeam) {
+                              setSelectedClub({ team: fx.awayTeam, seasonId: fx.seasonId });
+                            }
+                          }}
+                          title="View club Last 5 form"
+                          aria-label={`View ${fx.awayTeam?.name ?? 'Away'} Last 5 form`}
+                          className="shrink-0 rounded-full hover:ring-2 hover:ring-[#F5C518] transition-all cursor-pointer"
+                        >
+                          <TeamBadge
+                            name={fx.awayTeam?.name ?? 'Away'}
+                            shortName={fx.awayTeam?.shortName}
+                            badgeUrl={fx.awayTeam?.badgeUrl}
+                            primaryColor={fx.awayTeam?.primaryColor}
+                            secondaryColor={fx.awayTeam?.secondaryColor}
+                            redCardsCount={fx.redCardsAway}
+                            size={42}
+                          />
+                        </button>
+                      </div>
+
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white text-center leading-tight break-words">
                         {fx.homeTeam?.name}
                       </span>
-                    </div>
-
-                    <div className="shrink-0 bg-[#0D2B6B] dark:bg-[#102A54] border border-[#1F4480] rounded-lg px-3 py-1.5 text-center">
-                      <p className="text-[11px] text-slate-200 font-medium">
-                        {formatDateShort(fx.matchDate)}
-                      </p>
-                      <p className="font-mono-tabular text-sm font-bold text-[#F5C518]">
-                        {fx.kickoffTime}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center justify-end gap-2 min-w-0 flex-1">
-                      <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate text-right">
+                      <span aria-hidden="true" />
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white text-center leading-tight break-words">
                         {fx.awayTeam?.name}
                       </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (fx.awayTeam) {
-                            setSelectedClub({ team: fx.awayTeam, seasonId: fx.seasonId });
-                          }
-                        }}
-                        title="View club Last 5 form"
-                        aria-label={`View ${fx.awayTeam?.name ?? 'Away'} Last 5 form`}
-                        className="shrink-0 rounded-full hover:ring-2 hover:ring-[#F5C518] transition-all cursor-pointer"
-                      >
-                        <TeamBadge
-                          name={fx.awayTeam?.name ?? 'Away'}
-                          shortName={fx.awayTeam?.shortName}
-                          badgeUrl={fx.awayTeam?.badgeUrl}
-                          primaryColor={fx.awayTeam?.primaryColor}
-                          secondaryColor={fx.awayTeam?.secondaryColor}
-                          redCardsCount={fx.redCardsAway}
-                          size={36}
-                        />
-                      </button>
                     </div>
                   </div>
                 ))}
@@ -508,7 +521,7 @@ export function HomePage({
                       : (content.sectionTitles.topStandings || 'League Standings (Top 3)').replace(/Top\s+5/i, 'Top 3')}
                   </h2>
                   {data?.hasLiveTableAdjustments && (
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
+                    <span className="px-2 py-0.5 rounded-full bg-[#FF0000] text-white text-[10px] font-extrabold">
                       LIVE
                     </span>
                   )}
