@@ -478,6 +478,22 @@ export default function App() {
     };
   }, [path, selectedSeasonId, syncVersion]);
 
+  // Dismiss the persistent frame-0 #itex-boot-splash seamlessly (350ms alpha fade) once the app is ready.
+  useEffect(() => {
+    const isAdminRoute = path === '/admin' || path.startsWith('/admin/');
+    const isReady =
+      isAdminRoute ||
+      (path === '/' ? !homeLoading || Boolean(bootError) : selectedSeasonId !== null || Boolean(bootError));
+    if (!isReady) return;
+    const splashEl = document.getElementById('itex-boot-splash');
+    if (!splashEl || splashEl.dataset.dismissed === '1') return;
+    splashEl.dataset.dismissed = '1';
+    splashEl.classList.add('itex-boot-splash-hidden');
+    window.setTimeout(() => {
+      splashEl.remove();
+    }, 380);
+  }, [path, homeLoading, selectedSeasonId, bootError]);
+
   // Completely separate Admin Portal route
   if (path === '/admin' || path.startsWith('/admin/')) {
     return (
@@ -561,23 +577,6 @@ export default function App() {
 
   return (
     <ThemeProvider>
-      {homeLoading && (
-        <div className="fixed inset-0 z-[9999] bg-white flex flex-col items-center justify-center transition-opacity duration-500">
-          <img
-            src="/assets/aistudio/EAL_ITEX_LOGO_438f4501.png"
-            alt="ITEX League"
-            loading="eager"
-            decoding="sync"
-            className="w-24 h-24 object-contain select-none"
-            draggable={false}
-          />
-          <div className="mt-5 flex items-center gap-1.5" aria-label="Loading">
-            <span className="w-2 h-2 rounded-full bg-[#1D6FF2] animate-bounce"></span>
-            <span className="w-2 h-2 rounded-full bg-[#1D6FF2] animate-bounce [animation-delay:0.2s]"></span>
-            <span className="w-2 h-2 rounded-full bg-[#1D6FF2] animate-bounce [animation-delay:0.4s]"></span>
-          </div>
-        </div>
-      )}
       <PublicShell
         currentPath={path}
         pageTitle={pageMeta.title}

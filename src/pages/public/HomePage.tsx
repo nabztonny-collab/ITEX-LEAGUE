@@ -19,7 +19,6 @@ import type {
 import { DEFAULT_SITE_CONFIG_BUNDLE } from '../../services/siteDefaults.ts';
 import { categoryLabel, formatDateShort, formatTimestamp } from '../../utils/format.ts';
 import { formatLiveClockBadge, useLiveClockTick } from '../../utils/liveClock.ts';
-import { formatStageLabel } from '../../utils/matchHelpers.ts';
 import { useTheme } from '../../utils/theme.tsx';
 
 interface HomeData {
@@ -379,24 +378,6 @@ export function HomePage({
                           />
                         </button>
                       </div>
-                    </div>
-                    <div className="mt-2 pt-2 border-t border-slate-200 dark:border-[#152B50] flex flex-wrap items-center justify-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                      {match.seasonName && (
-                        <>
-                          <span className="font-semibold text-[#1D6FF2] dark:text-[#F5C518]">
-                            {match.seasonName}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                        </>
-                      )}
-                      <span>
-                        {formatStageLabel(match.stage, match.matchweek)}
-                        {match.groupName ? ` · ${match.groupName}` : ''}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{formatDateShort(match.matchDate)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{match.venueName}</span>
                     </div>
                   </div>
                 ))}
