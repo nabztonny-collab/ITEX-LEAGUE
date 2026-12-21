@@ -167,7 +167,7 @@ export function PublicShell({
           </button>
 
           {/* Zone 2: Concise single-line navigation links */}
-          <nav className="flex items-center gap-5 lg:gap-6 text-sm font-medium">
+          <nav className="flex items-center gap-1 lg:gap-1.5 text-sm font-medium">
             {navItems.map((item) => {
               const isLiveLink = item.path === '/live';
               const isNewsLink = item.path === '/news';
@@ -178,26 +178,24 @@ export function PublicShell({
                   key={item.path}
                   type="button"
                   onClick={() => navTo(item.path)}
+                  aria-current={active ? 'page' : undefined}
                   style={
-                    active && isDark
-                      ? {
-                          color: branding.highlightColor || '#F5C518',
-                          borderColor: branding.highlightColor || '#F5C518',
-                        }
+                    active
+                      ? { backgroundColor: branding.accentColor || '#1D6FF2' }
                       : undefined
                   }
-                  className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors inline-flex items-center gap-1.5 ${
+                  className={`whitespace-nowrap shrink-0 px-3 py-1.5 rounded-lg transition-colors inline-flex items-center gap-1.5 ${
                     active
-                      ? 'font-semibold text-[#1D6FF2] border-[#1D6FF2] dark:text-[#F5C518] dark:border-[#F5C518]'
-                      : 'text-slate-600 dark:text-slate-300 border-transparent hover:text-slate-900 dark:hover:text-white hover:border-[#1D6FF2]'
+                      ? 'font-bold text-white shadow-sm'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-[#13294E] hover:text-[#1D6FF2] dark:hover:text-white'
                   }`}
                 >
                   {isLiveLink && liveCount > 0 && (
-                    <Radio className="w-3.5 h-3.5 text-rose-500 animate-pulse" />
+                    <Radio className={`w-3.5 h-3.5 animate-pulse ${active ? 'text-white' : 'text-rose-500'}`} />
                   )}
                   <span>{item.label}</span>
                   {isLiveLink && liveCount > 0 && (
-                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-tabular inline-flex items-center justify-center animate-pulse">
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-tabular inline-flex items-center justify-center animate-pulse ring-1 ring-white/40">
                       {liveCount > 9 ? '9+' : liveCount}
                     </span>
                   )}
@@ -456,7 +454,7 @@ export function PublicShell({
         aria-label="Mobile Navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#050E1E]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#162C50] pb-safe"
       >
-        <div className="grid grid-cols-6 h-16 items-center">
+        <div className="grid grid-cols-6 h-16 items-center px-1 gap-0.5">
           {[
             { label: content.navLabels.home || 'Home', ariaLabel: 'Home', path: '/', icon: Home, active: isActive('/'), isLive: false },
             { label: content.navLabels.fixtures || 'Fixtures', ariaLabel: 'Fixtures', path: '/fixtures', icon: Calendar, active: isActive('/fixtures'), isLive: false },
@@ -488,20 +486,33 @@ export function PublicShell({
                 key={tab.path}
                 type="button"
                 aria-label={tab.ariaLabel}
+                aria-current={tab.active ? 'page' : undefined}
                 onClick={() => navTo(tab.path)}
-                style={tab.active ? { color: branding.accentColor || '#1D6FF2' } : undefined}
-                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                  tab.active ? '' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                style={
+                  tab.active
+                    ? { backgroundColor: branding.accentColor || '#1D6FF2' }
+                    : undefined
+                }
+                className={`min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all ${
+                  tab.active
+                    ? 'text-white font-bold shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-blue-50 dark:hover:bg-[#0E2242] hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <span className="relative inline-flex items-center justify-center">
                   <Icon
                     className={`w-5 h-5 ${
-                      hasLive ? 'text-rose-500 animate-pulse' : hasUnreadNews && !tab.active ? 'text-[#B45309] dark:text-[#F5C518]' : ''
+                      hasLive
+                        ? tab.active
+                          ? 'text-white animate-pulse'
+                          : 'text-rose-500 animate-pulse'
+                        : hasUnreadNews && !tab.active
+                          ? 'text-[#B45309] dark:text-[#F5C518]'
+                          : ''
                     }`}
                   />
                   {hasLive && (
-                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold font-mono-tabular flex items-center justify-center animate-pulse shadow-sm">
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold font-mono-tabular flex items-center justify-center animate-pulse shadow-sm ring-1 ring-white/50">
                       {liveCount > 9 ? '9+' : liveCount}
                     </span>
                   )}
@@ -512,12 +523,14 @@ export function PublicShell({
                   )}
                 </span>
                 <span
-                  className={`text-[10px] font-medium tracking-tight truncate max-w-full px-0.5 ${
-                    hasLive && !tab.active
-                      ? 'text-rose-600 dark:text-rose-400 font-bold'
-                      : hasUnreadNews && !tab.active
-                        ? 'text-[#B45309] dark:text-[#F5C518] font-bold'
-                        : ''
+                  className={`text-[10px] tracking-tight truncate max-w-full px-0.5 ${
+                    tab.active
+                      ? 'font-bold text-white'
+                      : hasLive
+                        ? 'text-rose-600 dark:text-rose-400 font-bold'
+                        : hasUnreadNews
+                          ? 'text-[#B45309] dark:text-[#F5C518] font-bold'
+                          : 'font-medium'
                   }`}
                 >
                   {tab.label}
@@ -582,16 +595,37 @@ export function PublicShell({
                 { label: `${content.navLabels.seasons || 'Seasons'} Archive`, path: '/seasons', icon: History },
               ].map((item) => {
                 const Icon = item.icon;
+                const active = isActive(item.path);
                 const isNewsItem = item.path === '/news' && unreadNewsCount > 0;
                 return (
                   <button
                     key={item.path}
                     type="button"
+                    aria-current={active ? 'page' : undefined}
                     onClick={() => navTo(item.path)}
-                    className="min-h-[52px] px-4 py-3 rounded-xl bg-slate-50 dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] hover:border-[#1D6FF2] text-left flex items-center gap-2.5"
+                    style={
+                      active
+                        ? { backgroundColor: branding.accentColor || '#1D6FF2' }
+                        : undefined
+                    }
+                    className={`min-h-[52px] px-4 py-3 rounded-xl border text-left flex items-center gap-2.5 transition-colors ${
+                      active
+                        ? 'border-transparent text-white shadow-sm'
+                        : 'bg-slate-50 dark:bg-[#0E2242] border-slate-200 dark:border-[#1B335C] hover:border-[#1D6FF2]'
+                    }`}
                   >
-                    <Icon className="w-5 h-5 text-[#1D6FF2] dark:text-[#F5C518] shrink-0" />
-                    <span className="text-sm font-semibold text-slate-900 dark:text-white flex-1">{item.label}</span>
+                    <Icon
+                      className={`w-5 h-5 shrink-0 ${
+                        active ? 'text-white' : 'text-[#1D6FF2] dark:text-[#F5C518]'
+                      }`}
+                    />
+                    <span
+                      className={`text-sm flex-1 ${
+                        active ? 'font-bold text-white' : 'font-semibold text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      {item.label}
+                    </span>
                     {isNewsItem && (
                       <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#F5C518] text-[#071428] text-[10px] font-extrabold font-mono-tabular inline-flex items-center justify-center">
                         {unreadNewsCount > 9 ? '9+' : unreadNewsCount}

@@ -866,7 +866,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
       {/* Flashscore-Style 6-Tab Navigation Strip */}
       <nav
         aria-label="Match Center Sections"
-        className="flex items-center bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-xl overflow-x-auto"
+        className="flex items-center gap-1 p-1 bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] rounded-xl overflow-x-auto"
       >
         {(
           [
@@ -880,28 +880,42 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
             { key: 'standings', label: 'Standings' },
             { key: 'h2h', label: 'H2H' },
           ] as Array<{ key: MatchTab; label: string; badge?: number }>
-        ).map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            onClick={() => setActiveTab(tab.key)}
-            className={`min-h-[44px] px-2.5 sm:px-4 flex-1 whitespace-nowrap text-[11px] sm:text-sm font-bold border-b-2 transition-colors inline-flex items-center justify-center gap-1 ${
-              activeTab === tab.key
-                ? 'border-[#1D6FF2] dark:border-[#F5C518] text-[#1D6FF2] dark:text-[#F5C518] bg-slate-50 dark:bg-[#132C56]'
-                : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-[#11274C]'
-            }`}
-          >
-            {tab.key === 'chat' && isLive && (
-              <span className="w-1.5 h-1.5 rounded-full bg-[#FF0000] animate-pulse" />
-            )}
-            <span>{tab.label}</span>
-            {tab.key === 'chat' && typeof tab.badge === 'number' && tab.badge > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-[#1D6FF2]/15 dark:bg-[#F5C518]/20 text-[10px] font-mono-tabular font-extrabold text-[#1D6FF2] dark:text-[#F5C518]">
-                {tab.badge}
-              </span>
-            )}
-          </button>
-        ))}
+        ).map((tab) => {
+          const isTabActive = activeTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              aria-current={isTabActive ? 'page' : undefined}
+              onClick={() => setActiveTab(tab.key)}
+              className={`min-h-[40px] px-3 sm:px-4 flex-1 whitespace-nowrap rounded-lg text-[11px] sm:text-sm font-bold transition-colors inline-flex items-center justify-center gap-1 ${
+                isTabActive
+                  ? 'bg-[#1D6FF2] text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-[#1D6FF2] dark:hover:text-white hover:bg-blue-50 dark:hover:bg-[#15315E]'
+              }`}
+            >
+              {tab.key === 'chat' && isLive && (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+                    isTabActive ? 'bg-white' : 'bg-[#FF0000]'
+                  }`}
+                />
+              )}
+              <span>{tab.label}</span>
+              {tab.key === 'chat' && typeof tab.badge === 'number' && tab.badge > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular font-extrabold ${
+                    isTabActive
+                      ? 'bg-white/25 text-white'
+                      : 'bg-[#1D6FF2]/15 dark:bg-[#F5C518]/20 text-[#1D6FF2] dark:text-[#F5C518]'
+                  }`}
+                >
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </nav>
 
       {/* TAB 1: SUMMARY (Goals/Assists/Penalties Strip + 1st Half / 2nd Half Breakdown) */}
