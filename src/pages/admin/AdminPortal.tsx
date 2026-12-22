@@ -175,6 +175,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
       }
     >
   >([]);
+  const [allLiveFixtures, setAllLiveFixtures] = useState<typeof adminFixtures>([]);
   const [adminSeasons, setAdminSeasons] = useState<Array<Season & { registeredTeamIds: number[] }>>([]);
   const [adminNews, setAdminNews] = useState<NewsItem[]>([]);
   const [adminMedia, setAdminMedia] = useState<{
@@ -288,8 +289,11 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
           const fxQs = resolvedSeason ? `?seasonId=${resolvedSeason}` : '';
           requests.push(
             authFetch(`/api/admin/fixtures${fxQs}`)
-              .then((r) => (r.ok ? r.json() : { fixtures: [] }))
-              .then((d) => setAdminFixtures(d.fixtures || [])),
+              .then((r) => (r.ok ? r.json() : { fixtures: [], allLiveFixtures: [] }))
+              .then((d) => {
+                setAdminFixtures(d.fixtures || []);
+                setAllLiveFixtures(d.allLiveFixtures || []);
+              }),
             authFetch('/api/admin/logs')
               .then((r) => (r.ok ? r.json() : { logs: [] }))
               .then((d) => setAdminLogs(d.logs || [])),
@@ -353,6 +357,14 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
           ? prev.map((fx) => (fx.id === patched.id ? { ...fx, ...patched } : fx))
           : prev
       );
+      setAllLiveFixtures((prev) => {
+        if (patched.status === 'live') {
+          return prev.some((fx) => fx.id === patched.id)
+            ? prev.map((fx) => (fx.id === patched.id ? { ...fx, ...patched } : fx))
+            : [...prev, patched];
+        }
+        return prev.filter((fx) => fx.id !== patched.id);
+      });
     },
     []
   );
@@ -491,7 +503,10 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
     }
   };
 
-  const openLiveUpdater = (fixtureId?: number) => {
+  const openLiveUpdater = (fixtureId?: number, seasonId?: number) => {
+    if (seasonId && seasonId !== selectedSeasonId) {
+      setSelectedSeasonId(seasonId);
+    }
     if (fixtureId) setLiveTargetFixtureId(fixtureId);
     setTab('live');
   };
@@ -983,10 +998,10 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
   const activeContent = siteConfigs.content?.published ?? DEFAULT_CONTENT_CONFIG;
 
   return (
-    <div className="min-h-screen bg-[#071428] text-white flex flex-col md:flex-row">
+    <div className="min-h-screen md:h-screen md:overflow-hidden bg-[#071428] text-white flex flex-col md:flex-row">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex w-64 shrink-0 bg-[#050E1E] border-r border-[#162C50] flex-col justify-between p-4">
-        <div className="space-y-5 overflow-y-auto pr-1">
+      <aside className="hidden md:flex w-64 shrink-0 h-full overflow-hidden bg-[#050E1E] border-r border-[#162C50] flex-col justify-between p-4">
+        <div className="space-y-5 overflow-y-auto overscroll-contain pr-1 flex-1 min-h-0">
           <div className="flex items-center gap-2.5 px-2">
             <ItexLogo size={34} branding={activeBranding} />
             <div>
@@ -1008,7 +1023,10 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
                   </p>
                   {items.map((item) => {
                     const Icon = item.icon;
-                    const liveCount = item.key === 'live' ? (overview?.stats.liveMatches ?? 0) : 0;
+                    const liveCount =
+                      item.key === 'live'
+                        ? Math.max(overview?.stats.liveMatches ?? 0, allLiveFixtures.length)
+                        : 0;
                     const reviewCount = item.key === 'reviews' ? reviewSummary.totalReviews : 0;
                     return (
                       <button
@@ -1078,9 +1096,9 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
       </aside>
 
       {/* Main Workspace */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 md:min-h-0 md:h-full">
         {/* Top Bar (Mobile + Desktop context) */}
-        <header className="sticky top-0 z-30 bg-[#071428]/95 backdrop-blur-md border-b border-[#162C50] px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+        <header className="sticky md:static top-0 shrink-0 z-30 bg-[#071428]/95 backdrop-blur-md border-b border-[#162C50] px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -1121,7 +1139,10 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
         {/* Mobile Tab Scroller */}
         <div className="md:hidden flex items-center gap-1.5 px-4 py-2.5 bg-[#050E1E] border-b border-[#162C50] overflow-x-auto">
           {navItems.map((item) => {
-            const liveCount = item.key === 'live' ? (overview?.stats.liveMatches ?? 0) : 0;
+            const liveCount =
+              item.key === 'live'
+                ? Math.max(overview?.stats.liveMatches ?? 0, allLiveFixtures.length)
+                : 0;
             const reviewCount = item.key === 'reviews' ? reviewSummary.totalReviews : 0;
             return (
               <button
@@ -1150,7 +1171,18 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
           })}
         </div>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+        <main
+          className={`flex-1 min-h-0 p-4 sm:p-6 ${
+            tab === 'fixtures'
+              ? 'md:overflow-y-auto lg:overflow-hidden'
+              : 'md:overflow-y-auto'
+          }`}
+        >
+          <div
+            className={`max-w-7xl w-full mx-auto ${
+              tab === 'fixtures' ? 'lg:h-full lg:flex lg:flex-col lg:min-h-0' : ''
+            }`}
+          >
           {tab === 'overview' && overview && (
             <div className="space-y-6">
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -1174,34 +1206,39 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
                 ))}
               </div>
 
-              {/* Live Matches Quick Spotlight */}
-              {adminFixtures.some((fx) => fx.status === 'live') && (
-                <div className="bg-[#091833] border border-emerald-700/70 rounded-2xl p-5 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
-                      <h2 className="font-display text-xl font-bold text-white">
-                        Live Matches In Progress
-                      </h2>
+              {/* Live Matches Quick Spotlight (All Competitions) */}
+              {(() => {
+                const overviewLiveMatches =
+                  allLiveFixtures.length > 0
+                    ? allLiveFixtures
+                    : adminFixtures.filter((fx) => fx.status === 'live');
+                if (overviewLiveMatches.length === 0) return null;
+                return (
+                  <div className="bg-[#091833] border border-emerald-700/70 rounded-2xl p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
+                        <h2 className="font-display text-xl font-bold text-white">
+                          Live Matches In Progress ({overviewLiveMatches.length} Across Competitions)
+                        </h2>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTab('live')}
+                        className="text-xs font-bold text-emerald-300 hover:text-white"
+                      >
+                        Open Live Center →
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setTab('live')}
-                      className="text-xs font-bold text-emerald-300 hover:text-white"
-                    >
-                      Open Live Center →
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {adminFixtures
-                      .filter((fx) => fx.status === 'live')
-                      .map((fx) => (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {overviewLiveMatches.map((fx) => (
                         <div
                           key={fx.id}
                           className="bg-[#0E2242] border border-[#1E3A6B] rounded-xl p-3.5 flex items-center justify-between gap-3"
                         >
                           <div className="min-w-0">
-                            <p className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">
+                            <p className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider truncate">
+                              {fx.seasonName ? `${fx.seasonName} · ` : ''}
                               {formatStageLabel(fx.stage, fx.matchweek)} · {fx.livePeriod || 'In Play'} ({fx.liveMinute ?? 1}&apos;)
                             </p>
                             <p className="text-sm font-bold text-white truncate mt-0.5">
@@ -1211,16 +1248,17 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
                           </div>
                           <button
                             type="button"
-                            onClick={() => openLiveUpdater(fx.id)}
+                            onClick={() => openLiveUpdater(fx.id, fx.seasonId)}
                             className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shrink-0"
                           >
                             Control Match
                           </button>
                         </div>
                       ))}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Guided Workflow Cards */}
               <div className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-4">
@@ -1379,6 +1417,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               mode="live"
               initialFixtureId={liveTargetFixtureId}
               fixtures={adminFixtures}
+              allLiveFixtures={allLiveFixtures}
               teams={adminTeams}
               playersByTeam={playersByTeam}
               seasons={adminSeasons}
@@ -1393,6 +1432,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
             <AdminResultsTab
               mode="results"
               fixtures={adminFixtures}
+              allLiveFixtures={allLiveFixtures}
               teams={adminTeams}
               playersByTeam={playersByTeam}
               seasons={adminSeasons}
@@ -1468,6 +1508,7 @@ export function AdminPortal({ onExitAdmin, syncVersion, branding }: AdminPortalP
               onRefresh={handleSilentRefresh}
             />
           )}
+          </div>
         </main>
         <footer className="md:hidden px-4 py-3 border-t border-[#162C50] text-left">
           <p className="text-[10px] text-slate-500">

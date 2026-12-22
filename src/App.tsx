@@ -208,7 +208,8 @@ export default function App() {
     const clean = nextPath.startsWith('/') ? nextPath : `/${nextPath}`;
     const currentFull = `${window.location.pathname}${window.location.search}`;
     if (currentFull !== clean) {
-      window.history.pushState({}, '', clean);
+      const currentDepth = Number((window.history.state as { itexDepth?: number } | null)?.itexDepth || 0);
+      window.history.pushState({ itexDepth: currentDepth + 1 }, '', clean);
     }
     const cleanPathname = clean.split('?')[0] || '/';
     setPath(cleanPathname);
@@ -217,7 +218,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onPop = () => setPath(window.location.pathname || '/');
+    const curState = (window.history.state || {}) as { itexDepth?: number };
+    if (typeof curState.itexDepth !== 'number') {
+      window.history.replaceState({ ...curState, itexDepth: 0 }, '');
+    }
+    const onPop = () => {
+      setPath(window.location.pathname || '/');
+      setSyncVersion((v) => v + 1);
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
@@ -257,25 +265,83 @@ export default function App() {
     const tagline = branding.tagline ? ` · ${branding.tagline}` : '';
     document.title = `${titleBase}${tagline}`;
 
-    if (branding.faviconUrl) {
-      let iconEl = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-      if (!iconEl) {
-        iconEl = document.createElement('link');
-        iconEl.rel = 'icon';
-        document.head.appendChild(iconEl);
+    const setFaviconHref = (href: string, type = 'image/png') => {
+      for (const rel of ['icon', 'shortcut icon'] as const) {
+        let el = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+        if (!el) {
+          el = document.createElement('link');
+          el.rel = rel;
+          document.head.appendChild(el);
+        }
+        el.type = type;
+        el.href = href;
       }
-      iconEl.href = branding.faviconUrl;
+    };
+
+    const rawFavicon = (branding.faviconUrl || '').trim();
+    const isDefaultLogo =
+      !rawFavicon ||
+      rawFavicon.includes('EAL_ITEX_LOGO_438f4501.png') ||
+      rawFavicon.includes('favicon-circle.png');
+
+    let cancelled = false;
+    if (isDefaultLogo) {
+      setFaviconHref('/favicon-circle.png', 'image/png');
+    } else {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (cancelled) return;
+        try {
+          const size = 128;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            setFaviconHref(rawFavicon);
+            return;
+          }
+          ctx.clearRect(0, 0, size, size);
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+          ctx.closePath();
+          ctx.clip();
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, size, size);
+          const iw = img.naturalWidth || size;
+          const ih = img.naturalHeight || size;
+          const scale = Math.max(size / iw, size / ih);
+          const dw = iw * scale;
+          const dh = ih * scale;
+          ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
+          ctx.restore();
+          setFaviconHref(canvas.toDataURL('image/png'), 'image/png');
+        } catch {
+          setFaviconHref(rawFavicon);
+        }
+      };
+      img.onerror = () => {
+        if (!cancelled) setFaviconHref('/favicon-circle.png', 'image/png');
+      };
+      img.src = rawFavicon;
     }
 
-    if (branding.appIconUrl) {
-      let appleEl = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
-      if (!appleEl) {
-        appleEl = document.createElement('link');
-        appleEl.rel = 'apple-touch-icon';
-        document.head.appendChild(appleEl);
-      }
-      appleEl.href = branding.appIconUrl;
+    const rawAppIcon = (branding.appIconUrl || '').trim();
+    const isDefaultAppIcon =
+      !rawAppIcon || rawAppIcon.includes('EAL_ITEX_LOGO_438f4501.png');
+    let appleEl = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+    if (!appleEl) {
+      appleEl = document.createElement('link');
+      appleEl.rel = 'apple-touch-icon';
+      document.head.appendChild(appleEl);
     }
+    appleEl.href = isDefaultAppIcon ? '/favicon-circle.png' : rawAppIcon;
+
+    return () => {
+      cancelled = true;
+    };
   }, [siteConfig]);
 
   // Load bootstrap config (seasons, active season, notifications, VAPID key, siteConfig)
@@ -625,6 +691,11 @@ export default function App() {
   })();
 
   const handleBack = () => {
+    const depth = Number((window.history.state as { itexDepth?: number } | null)?.itexDepth || 0);
+    if (depth > 0) {
+      window.history.back();
+      return;
+    }
     if (matchMatch) navigate('/fixtures');
     else if (teamMatch) navigate('/teams');
     else if (playerMatch) navigate('/teams');

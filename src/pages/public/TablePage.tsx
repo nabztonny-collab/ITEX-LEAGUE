@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Radio } from 'lucide-react';
+import { ArrowRight, Crown, Radio } from 'lucide-react';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
 import { PlayerAvatar } from '../../components/PlayerAvatar.tsx';
 import { FormBadges } from '../../components/FormBadges.tsx';
@@ -89,30 +89,37 @@ export function TablePage({
 
   const renderStandingsTableRows = (rows: StandingRow[], isGroupTable = false) =>
     rows.map((row) => {
-      const isFirst = !isGroupTable && row.position === 1;
+      const isLeader = row.position === 1;
       const isQualifying = isGroupTable && Boolean(row.qualifies);
       return (
         <tr
           key={row.teamId}
           onClick={() => onNavigate(`/team/${row.teamId}`)}
           className={`cursor-pointer transition-colors ${
-            isFirst
-              ? 'bg-[#15803D] hover:bg-[#166534] text-white'
+            isLeader
+              ? 'bg-[#1D6FF2] hover:bg-[#155AD0] text-white'
               : isQualifying
-                ? 'bg-emerald-50/60 dark:bg-emerald-950/25 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/35'
+                ? 'bg-emerald-50/70 dark:bg-emerald-950/35 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/45'
                 : 'hover:bg-slate-50 dark:hover:bg-[#13294E]'
           }`}
         >
           <td
             className={`py-2.5 sm:py-3.5 pl-1.5 sm:pl-4 pr-0.5 sm:pr-1.5 font-mono-tabular font-bold ${
-              isFirst
-                ? 'border-l-2 border-[#F5C518] text-white'
+              isLeader
+                ? 'border-l-4 border-[#F5C518] text-white'
                 : isQualifying
-                  ? 'border-l-3 border-emerald-500 text-emerald-700 dark:text-emerald-300'
+                  ? 'border-l-4 border-emerald-500 text-emerald-700 dark:text-emerald-300'
                   : 'text-slate-900 dark:text-white'
             }`}
           >
-            {row.position}
+            {isLeader ? (
+              <span className="inline-flex flex-col items-center justify-center leading-tight">
+                <Crown className="w-3 h-3 text-[#F5C518] fill-[#F5C518] mb-0.5" aria-hidden="true" />
+                <span>{row.position}</span>
+              </span>
+            ) : (
+              row.position
+            )}
           </td>
           <td className="py-2.5 sm:py-3.5 px-1 sm:px-2">
             <div className="flex items-center gap-1 sm:gap-2.5 min-w-0 flex-wrap">
@@ -129,66 +136,74 @@ export function TablePage({
               </span>
               <span
                 className={`font-bold leading-tight break-words ${
-                  isFirst ? 'text-white' : 'text-slate-900 dark:text-white'
+                  isLeader ? 'text-white' : 'text-slate-900 dark:text-white'
                 }`}
               >
                 {row.teamName}
               </span>
+              {isGroupTable && isLeader && isQualifying && (
+                <span
+                  title="Table Leader & Qualifying Spot"
+                  className="px-1.5 py-0.5 rounded bg-emerald-500 text-white text-[9px] font-extrabold uppercase tracking-wider shrink-0"
+                >
+                  Q
+                </span>
+              )}
               {row.liveTag && <LiveScoreChip liveTag={row.liveTag} />}
             </div>
           </td>
           <td
             className={`py-2.5 sm:py-3.5 px-0.5 sm:px-2 text-center font-mono-tabular ${
-              isFirst ? 'text-white' : 'text-slate-700 dark:text-slate-100'
+              isLeader ? 'text-white' : 'text-slate-700 dark:text-slate-100'
             }`}
           >
             {row.played}
           </td>
           <td
             className={`py-2.5 sm:py-3.5 px-0.5 sm:px-2 text-center font-mono-tabular font-semibold ${
-              isFirst ? 'text-white' : 'text-slate-900 dark:text-white'
+              isLeader ? 'text-white' : 'text-slate-900 dark:text-white'
             }`}
           >
             {row.won}
           </td>
           <td
             className={`py-2.5 sm:py-3.5 px-0.5 sm:px-2 text-center font-mono-tabular ${
-              isFirst ? 'text-white' : 'text-slate-700 dark:text-slate-100'
+              isLeader ? 'text-white' : 'text-slate-700 dark:text-slate-100'
             }`}
           >
             {row.drawn}
           </td>
           <td
             className={`py-2.5 sm:py-3.5 px-0.5 sm:px-2 text-center font-mono-tabular ${
-              isFirst ? 'text-white' : 'text-slate-700 dark:text-slate-100'
+              isLeader ? 'text-white' : 'text-slate-700 dark:text-slate-100'
             }`}
           >
             {row.lost}
           </td>
           <td
             className={`py-2.5 sm:py-3.5 px-0.5 sm:px-2 text-center font-mono-tabular ${
-              isFirst ? 'text-white' : 'text-slate-600 dark:text-slate-200'
+              isLeader ? 'text-white' : 'text-slate-600 dark:text-slate-200'
             }`}
           >
             {row.goalsFor}
           </td>
           <td
             className={`py-2.5 sm:py-3.5 px-0.5 sm:px-2 text-center font-mono-tabular ${
-              isFirst ? 'text-white' : 'text-slate-600 dark:text-slate-200'
+              isLeader ? 'text-white' : 'text-slate-600 dark:text-slate-200'
             }`}
           >
             {row.goalsAgainst}
           </td>
           <td
             className={`py-2.5 sm:py-3.5 px-0.5 sm:px-2 text-center font-mono-tabular ${
-              isFirst ? 'text-white' : 'text-slate-700 dark:text-slate-100'
+              isLeader ? 'text-white' : 'text-slate-700 dark:text-slate-100'
             }`}
           >
             {row.goalDifference > 0 ? `+${row.goalDifference}` : row.goalDifference}
           </td>
           <td
             className={`py-2.5 sm:py-3.5 px-1 sm:px-2.5 text-center font-mono-tabular font-extrabold ${
-              isFirst ? 'text-white' : 'text-slate-900 dark:text-white'
+              isLeader ? 'text-white' : 'text-slate-900 dark:text-white'
             }`}
           >
             {row.points}
@@ -312,7 +327,7 @@ export function TablePage({
               Group Stage Tables
             </h2>
             <span className="text-xs text-slate-600 dark:text-slate-300">
-              Highlighted rows indicate knockout stage qualification spots.
+              Blue &amp; Gold Crown (#1): Table Leader · Emerald: Qualifying spots.
             </span>
           </div>
 

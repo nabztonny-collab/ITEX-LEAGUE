@@ -92,20 +92,54 @@ export function AdminAccountsTab({
       if (body.emailSent) {
         setFeedback({
           type: 'ok',
-          text: body.message || 'Co-admin invitation and 6-digit verification code sent by email.',
+          text:
+            body.message ||
+            'Unique random 6-digit verification code sent from itexleague@gmail.com.',
         });
       } else {
         setFeedback({
           type: 'warn',
           text:
             body.message ||
-            'Invitation created in the database, but automatic email delivery requires setting RESEND_API_KEY in environment settings.',
+            'Invitation saved, but email delivery failed. Configure GMAIL_APP_PASSWORD (for itexleague@gmail.com) or RESEND_API_KEY in server secrets.',
         });
       }
       await loadInvitations();
       onRefresh();
     } catch (err: unknown) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Invitation failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendCode = async (inv: AdminInvitationItem) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/admin/invitations', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: inv.email,
+          displayName: inv.displayName || '',
+          roleName: inv.roleName,
+          managedTeamId: inv.managedTeamId ?? null,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Failed to send a new code.');
+      setFeedback({
+        type: body.emailSent ? 'ok' : 'warn',
+        text:
+          body.message ||
+          (body.emailSent
+            ? `New random 6-digit code sent to ${inv.email} from itexleague@gmail.com.`
+            : `Fresh random code generated for ${inv.email}, but email delivery needs GMAIL_APP_PASSWORD or RESEND_API_KEY.`),
+      });
+      await loadInvitations();
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Failed to resend code.' });
     } finally {
       setBusy(false);
     }
@@ -190,7 +224,7 @@ export function AdminAccountsTab({
                   Invite Co-Administrator
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Issue a 6-digit email verification code so a co-admin can activate their password.
+                  Sends a unique random 6-digit code per invite from <span className="text-[#F5C518] font-semibold">itexleague@gmail.com</span> so a co-admin can register.
                 </p>
               </div>
             </div>
@@ -259,7 +293,7 @@ export function AdminAccountsTab({
                 className="w-full sm:w-auto min-h-[40px] px-4 rounded-xl bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
               >
                 <MailPlus className="w-3.5 h-3.5" />
-                Send Invite
+                {busy ? 'Sending...' : 'Send Code'}
               </button>
             </div>
           </form>
@@ -298,6 +332,16 @@ export function AdminAccountsTab({
                       >
                         {displayStatus}
                       </span>
+                      {inv.status !== 'accepted' && inv.status !== 'revoked' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleResendCode(inv)}
+                          className="min-h-[30px] px-2.5 rounded-lg bg-[#15315E] border border-[#2B579A] text-sky-100 hover:bg-[#1D407A] inline-flex items-center gap-1 text-[11px] font-semibold"
+                        >
+                          <MailPlus className="w-3 h-3" /> Send New Code
+                        </button>
+                      )}
                       {(inv.status === 'pending' || inv.status === 'verified') && !isExpired && (
                         <button
                           type="button"

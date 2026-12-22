@@ -36,6 +36,7 @@ import {
   isValidFormation,
   normalizePlayerPosition,
   resolveShortJerseyName,
+  sortAdminFixtures,
   sortCommentaryNewestFirst,
 } from '../../utils/matchHelpers.ts';
 
@@ -81,6 +82,7 @@ interface AdminResultsTabProps {
   mode?: 'live' | 'results';
   initialFixtureId?: number | null;
   fixtures: AdminFixtureWithDetails[];
+  allLiveFixtures?: AdminFixtureWithDetails[];
   teams?: TeamDetail[];
   playersByTeam: Map<number, PlayerItem[]>;
   seasons: Season[];
@@ -151,6 +153,7 @@ export function AdminResultsTab({
   mode = 'results',
   initialFixtureId = null,
   fixtures,
+  allLiveFixtures = [],
   teams = [],
   playersByTeam,
   seasons,
@@ -159,12 +162,13 @@ export function AdminResultsTab({
   onFixturePatched,
   onRefresh,
 }: AdminResultsTabProps) {
-  const orderedFixtures = useMemo(() => {
-    if (mode !== 'live') return fixtures;
-    const rank = (s: string) => (s === 'live' ? 0 : s === 'scheduled' ? 1 : 2);
-    return [...fixtures].sort((a, b) => rank(a.status) - rank(b.status));
-  }, [fixtures, mode]);
+  const orderedFixtures = useMemo(() => sortAdminFixtures(fixtures), [fixtures]);
+  const globalLiveList = useMemo(() => {
+    const source = allLiveFixtures.length > 0 ? allLiveFixtures : fixtures.filter((f) => f.status === 'live');
+    return sortAdminFixtures(source.filter((f) => f.status === 'live'));
+  }, [allLiveFixtures, fixtures]);
 
+  const pendingFixtureIdRef = useRef<number | null>(null);
   const [selectedFixtureId, setSelectedFixtureId] = useState<number>(() => {
     if (initialFixtureId) return initialFixtureId;
     const liveFirst = orderedFixtures.find((f) => f.status === 'live');
@@ -172,22 +176,39 @@ export function AdminResultsTab({
   });
 
   useEffect(() => {
-    if (initialFixtureId && orderedFixtures.some((f) => f.id === initialFixtureId)) {
-      setSelectedFixtureId(initialFixtureId);
+    if (initialFixtureId) {
+      if (orderedFixtures.some((f) => f.id === initialFixtureId)) {
+        setSelectedFixtureId(initialFixtureId);
+        pendingFixtureIdRef.current = null;
+      } else {
+        pendingFixtureIdRef.current = initialFixtureId;
+      }
     }
   }, [initialFixtureId, orderedFixtures]);
 
   useEffect(() => {
-    if (mode === 'live' && !initialFixtureId) {
+    if (pendingFixtureIdRef.current && orderedFixtures.some((f) => f.id === pendingFixtureIdRef.current)) {
+      setSelectedFixtureId(pendingFixtureIdRef.current);
+      pendingFixtureIdRef.current = null;
+      return;
+    }
+    if (mode === 'live' && !initialFixtureId && !pendingFixtureIdRef.current) {
       const hasLive = orderedFixtures.find((f) => f.status === 'live');
-      if (hasLive && !orderedFixtures.some((f) => f.id === selectedFixtureId && f.status === 'live')) {
+      if (
+        hasLive &&
+        !orderedFixtures.some((f) => f.id === selectedFixtureId && f.status === 'live') &&
+        !globalLiveList.some((f) => f.id === selectedFixtureId)
+      ) {
         setSelectedFixtureId(hasLive.id);
       }
     }
-  }, [mode, initialFixtureId, orderedFixtures, selectedFixtureId]);
+  }, [mode, initialFixtureId, orderedFixtures, globalLiveList, selectedFixtureId]);
 
   const selectedFixture =
-    orderedFixtures.find((f) => f.id === selectedFixtureId) ?? orderedFixtures[0] ?? null;
+    orderedFixtures.find((f) => f.id === selectedFixtureId) ??
+    globalLiveList.find((f) => f.id === selectedFixtureId) ??
+    orderedFixtures[0] ??
+    null;
   const halfDur = Math.max(5, Math.min(60, selectedFixture?.halfDurationMinutes || 45));
   const fullDur = halfDur * 2;
   const shStartMin = halfDur + 1;
@@ -251,8 +272,18 @@ export function AdminResultsTab({
   const [quickCommentary, setQuickCommentary] = useState<string>('');
   const [disallowReason, setDisallowReason] = useState<string>('Disallowed (Offside)');
   const [eventPlayerSearch, setEventPlayerSearch] = useState<string>('');
-  const [editingAssistEventId, setEditingAssistEventId] = useState<number | null>(null);
-  const [editingAssistName, setEditingAssistName] = useState<string>('');
+  const [editingEventId, setEditingEventId] = useState<number | null>(null);
+  const [editingEventPlayerId, setEditingEventPlayerId] = useState<string>('');
+  const [editingEventPlayerName, setEditingEventPlayerName] = useState<string>('');
+  const [editingEventAssistName, setEditingEventAssistName] = useState<string>('');
+
+  const [lineupsDirty, setLineupsDirty] = useState(false);
+  const lineupsDirtyRef = useRef(false);
+  const lastSyncedLineupsJsonRef = useRef<string>('');
+  const markLineupsDirty = (dirty: boolean) => {
+    lineupsDirtyRef.current = dirty;
+    setLineupsDirty(dirty);
+  };
 
   const prevSyncedFixtureIdRef = useRef<number | null>(null);
 
@@ -337,78 +368,121 @@ export function AdminResultsTab({
     );
     setStats({ ...DEFAULT_STATS, ...parsedStats });
 
-    const parsedLineups = safeParseJson<Partial<MatchLineups>>(
-      selectedFixture.resultDetail?.lineupsJson,
-      {}
-    );
-    setHomeFormation(parsedLineups.homeFormation || '4-3-3');
-    setAwayFormation(parsedLineups.awayFormation || '4-2-3-1');
-    const resolveCoachList = (
-      teamId: number | null | undefined,
-      summary?: { managerName?: string; assistantManagers?: string[] } | null
-    ) => {
-      const matchedTeam = teamId ? teams.find((t) => t.id === teamId) : undefined;
-      const headCoach = (matchedTeam?.managerName || summary?.managerName || '').trim();
-      const headKey = headCoach.toLowerCase();
-      const rawAssistants = Array.isArray(matchedTeam?.assistantManagers)
-        ? matchedTeam.assistantManagers
-        : Array.isArray(summary?.assistantManagers)
-          ? summary.assistantManagers
-          : [];
-      const seen = new Set<string>();
-      const assistants: string[] = [];
-      for (const item of rawAssistants) {
-        const clean = (item || '').trim();
-        if (!clean) continue;
-        const key = clean.toLowerCase();
-        if ((headKey && key === headKey) || seen.has(key)) continue;
-        seen.add(key);
-        assistants.push(clean);
+    const rawLineupsStr = selectedFixture.resultDetail?.lineupsJson || '';
+    const parsedLineups = safeParseJson<Partial<MatchLineups>>(rawLineupsStr, {});
+    const draftKey = `itex_lineup_draft_${selectedFixture.id}`;
+    let restoredLocalDraft: Partial<MatchLineups> | null = null;
+    if (fixtureChanged && typeof window !== 'undefined') {
+      try {
+        const storedDraft = window.sessionStorage.getItem(draftKey);
+        if (storedDraft) {
+          const parsedDraft = JSON.parse(storedDraft) as Partial<MatchLineups>;
+          if (parsedDraft && typeof parsedDraft === 'object') {
+            restoredLocalDraft = parsedDraft;
+          }
+        }
+      } catch {
+        // ignore storage parse failure
       }
-      return { headCoach, assistants };
-    };
-    const initHomeCoaches = resolveCoachList(selectedFixture.homeTeamId, selectedFixture.homeTeam);
-    const initAwayCoaches = resolveCoachList(selectedFixture.awayTeamId, selectedFixture.awayTeam);
-    const savedHomeMgr = (parsedLineups.homeManager || '').trim();
-    const savedAwayMgr = (parsedLineups.awayManager || '').trim();
-    if (!savedHomeMgr || (initHomeCoaches.headCoach && savedHomeMgr.toLowerCase() === initHomeCoaches.headCoach.toLowerCase())) {
-      setHomeManager('');
-      setHomeManagerCustom(false);
-    } else {
-      const matchedHomeAsst = initHomeCoaches.assistants.find(
-        (a) => a.toLowerCase() === savedHomeMgr.toLowerCase()
-      );
-      setHomeManager(matchedHomeAsst ?? savedHomeMgr);
-      setHomeManagerCustom(!matchedHomeAsst);
     }
-    if (!savedAwayMgr || (initAwayCoaches.headCoach && savedAwayMgr.toLowerCase() === initAwayCoaches.headCoach.toLowerCase())) {
-      setAwayManager('');
-      setAwayManagerCustom(false);
-    } else {
-      const matchedAwayAsst = initAwayCoaches.assistants.find(
-        (a) => a.toLowerCase() === savedAwayMgr.toLowerCase()
+
+    const shouldApplyServerLineups =
+      fixtureChanged || (!lineupsDirtyRef.current && rawLineupsStr !== lastSyncedLineupsJsonRef.current);
+
+    if (shouldApplyServerLineups) {
+      const effectiveLineupSource = restoredLocalDraft ?? parsedLineups;
+      lastSyncedLineupsJsonRef.current = rawLineupsStr;
+      if (restoredLocalDraft) {
+        lineupsDirtyRef.current = true;
+        setLineupsDirty(true);
+      } else {
+        lineupsDirtyRef.current = false;
+        setLineupsDirty(false);
+      }
+
+      setHomeFormation(effectiveLineupSource.homeFormation || '4-3-3');
+      setAwayFormation(effectiveLineupSource.awayFormation || '4-2-3-1');
+      const resolveCoachList = (
+        teamId: number | null | undefined,
+        summary?: { managerName?: string; assistantManagers?: string[] } | null
+      ) => {
+        const matchedTeam = teamId ? teams.find((t) => t.id === teamId) : undefined;
+        const headCoach = (matchedTeam?.managerName || summary?.managerName || '').trim();
+        const headKey = headCoach.toLowerCase();
+        const rawAssistants = Array.isArray(matchedTeam?.assistantManagers)
+          ? matchedTeam.assistantManagers
+          : Array.isArray(summary?.assistantManagers)
+            ? summary.assistantManagers
+            : [];
+        const seen = new Set<string>();
+        const assistants: string[] = [];
+        for (const item of rawAssistants) {
+          const clean = (item || '').trim();
+          if (!clean) continue;
+          const key = clean.toLowerCase();
+          if ((headKey && key === headKey) || seen.has(key)) continue;
+          seen.add(key);
+          assistants.push(clean);
+        }
+        return { headCoach, assistants };
+      };
+      const initHomeCoaches = resolveCoachList(selectedFixture.homeTeamId, selectedFixture.homeTeam);
+      const initAwayCoaches = resolveCoachList(selectedFixture.awayTeamId, selectedFixture.awayTeam);
+      const savedHomeMgr = (effectiveLineupSource.homeManager || '').trim();
+      const savedAwayMgr = (effectiveLineupSource.awayManager || '').trim();
+      if (!savedHomeMgr || (initHomeCoaches.headCoach && savedHomeMgr.toLowerCase() === initHomeCoaches.headCoach.toLowerCase())) {
+        setHomeManager('');
+        setHomeManagerCustom(false);
+      } else {
+        const matchedHomeAsst = initHomeCoaches.assistants.find(
+          (a) => a.toLowerCase() === savedHomeMgr.toLowerCase()
+        );
+        setHomeManager(matchedHomeAsst ?? savedHomeMgr);
+        setHomeManagerCustom(!matchedHomeAsst);
+      }
+      if (!savedAwayMgr || (initAwayCoaches.headCoach && savedAwayMgr.toLowerCase() === initAwayCoaches.headCoach.toLowerCase())) {
+        setAwayManager('');
+        setAwayManagerCustom(false);
+      } else {
+        const matchedAwayAsst = initAwayCoaches.assistants.find(
+          (a) => a.toLowerCase() === savedAwayMgr.toLowerCase()
+        );
+        setAwayManager(matchedAwayAsst ?? savedAwayMgr);
+        setAwayManagerCustom(!matchedAwayAsst);
+      }
+      setHomeStarting(
+        Array.isArray(effectiveLineupSource.homeStarting) ? effectiveLineupSource.homeStarting : []
       );
-      setAwayManager(matchedAwayAsst ?? savedAwayMgr);
-      setAwayManagerCustom(!matchedAwayAsst);
+      setHomeSubs(Array.isArray(effectiveLineupSource.homeSubs) ? effectiveLineupSource.homeSubs : []);
+      setAwayStarting(
+        Array.isArray(effectiveLineupSource.awayStarting) ? effectiveLineupSource.awayStarting : []
+      );
+      setAwaySubs(Array.isArray(effectiveLineupSource.awaySubs) ? effectiveLineupSource.awaySubs : []);
+      setLineupsPublished(Boolean(parsedLineups.published));
+      setLineupsPublishedAt(parsedLineups.publishedAt || '');
+      const defaultHomeKit =
+        effectiveLineupSource.homeKitColor || selectedFixture.homeTeam?.primaryColor || '#1D6FF2';
+      const defaultHomeGkKit = effectiveLineupSource.homeGkKitColor || '#F59E0B';
+      const defaultAwayKit =
+        effectiveLineupSource.awayKitColor || selectedFixture.awayTeam?.primaryColor || '#DC2626';
+      const defaultAwayGkKit = effectiveLineupSource.awayGkKitColor || '#0D9488';
+      setHomeKitColor(defaultHomeKit);
+      setHomeNumberColor(
+        effectiveLineupSource.homeNumberColor || getContrastingTextColor(defaultHomeKit)
+      );
+      setHomeGkKitColor(defaultHomeGkKit);
+      setHomeGkNumberColor(
+        effectiveLineupSource.homeGkNumberColor || getContrastingTextColor(defaultHomeGkKit)
+      );
+      setAwayKitColor(defaultAwayKit);
+      setAwayNumberColor(
+        effectiveLineupSource.awayNumberColor || getContrastingTextColor(defaultAwayKit)
+      );
+      setAwayGkKitColor(defaultAwayGkKit);
+      setAwayGkNumberColor(
+        effectiveLineupSource.awayGkNumberColor || getContrastingTextColor(defaultAwayGkKit)
+      );
     }
-    setHomeStarting(Array.isArray(parsedLineups.homeStarting) ? parsedLineups.homeStarting : []);
-    setHomeSubs(Array.isArray(parsedLineups.homeSubs) ? parsedLineups.homeSubs : []);
-    setAwayStarting(Array.isArray(parsedLineups.awayStarting) ? parsedLineups.awayStarting : []);
-    setAwaySubs(Array.isArray(parsedLineups.awaySubs) ? parsedLineups.awaySubs : []);
-    setLineupsPublished(Boolean(parsedLineups.published));
-    setLineupsPublishedAt(parsedLineups.publishedAt || '');
-    const defaultHomeKit = parsedLineups.homeKitColor || selectedFixture.homeTeam?.primaryColor || '#1D6FF2';
-    const defaultHomeGkKit = parsedLineups.homeGkKitColor || '#F59E0B';
-    const defaultAwayKit = parsedLineups.awayKitColor || selectedFixture.awayTeam?.primaryColor || '#DC2626';
-    const defaultAwayGkKit = parsedLineups.awayGkKitColor || '#0D9488';
-    setHomeKitColor(defaultHomeKit);
-    setHomeNumberColor(parsedLineups.homeNumberColor || getContrastingTextColor(defaultHomeKit));
-    setHomeGkKitColor(defaultHomeGkKit);
-    setHomeGkNumberColor(parsedLineups.homeGkNumberColor || getContrastingTextColor(defaultHomeGkKit));
-    setAwayKitColor(defaultAwayKit);
-    setAwayNumberColor(parsedLineups.awayNumberColor || getContrastingTextColor(defaultAwayKit));
-    setAwayGkKitColor(defaultAwayGkKit);
-    setAwayGkNumberColor(parsedLineups.awayGkNumberColor || getContrastingTextColor(defaultAwayGkKit));
 
     const parsedCommentary = safeParseJson<MatchCommentaryItem[]>(
       selectedFixture.resultDetail?.commentaryJson,
@@ -432,8 +506,10 @@ export function AdminResultsTab({
       setQuickMinute('');
       setQuickCommentary('');
       setEventPlayerSearch('');
-      setEditingAssistEventId(null);
-      setEditingAssistName('');
+      setEditingEventId(null);
+      setEditingEventPlayerId('');
+      setEditingEventPlayerName('');
+      setEditingEventAssistName('');
     }
   }, [
     selectedFixture?.id,
@@ -449,6 +525,53 @@ export function AdminResultsTab({
     selectedFixture?.resultDetail?.commentaryJson,
     selectedFixture?.resultDetail?.statsJson,
     selectedFixture?.resultDetail?.lineupsJson,
+  ]);
+
+  // Keep mobile/desktop lineup selections backed up safely in sessionStorage until saved/published
+  useEffect(() => {
+    if (!selectedFixture?.id || !lineupsDirtyRef.current || typeof window === 'undefined') return;
+    try {
+      const draft: Partial<MatchLineups> = {
+        homeFormation,
+        awayFormation,
+        homeManager,
+        awayManager,
+        homeKitColor,
+        homeNumberColor,
+        homeGkKitColor,
+        homeGkNumberColor,
+        awayKitColor,
+        awayNumberColor,
+        awayGkKitColor,
+        awayGkNumberColor,
+        homeStarting,
+        homeSubs,
+        awayStarting,
+        awaySubs,
+      };
+      window.sessionStorage.setItem(`itex_lineup_draft_${selectedFixture.id}`, JSON.stringify(draft));
+    } catch {
+      // ignore quota error
+    }
+  }, [
+    selectedFixture?.id,
+    lineupsDirty,
+    homeFormation,
+    awayFormation,
+    homeManager,
+    awayManager,
+    homeKitColor,
+    homeNumberColor,
+    homeGkKitColor,
+    homeGkNumberColor,
+    awayKitColor,
+    awayNumberColor,
+    awayGkKitColor,
+    awayGkNumberColor,
+    homeStarting,
+    homeSubs,
+    awayStarting,
+    awaySubs,
   ]);
 
   const homePlayers = selectedFixture?.homeTeamId
@@ -621,7 +744,32 @@ export function AdminResultsTab({
     ]);
   };
 
+  const discardUnsavedLineupEdits = () => {
+    if (!selectedFixture) return;
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem(`itex_lineup_draft_${selectedFixture.id}`);
+      } catch {
+        // ignore
+      }
+    }
+    const parsedLineups = safeParseJson<Partial<MatchLineups>>(
+      selectedFixture.resultDetail?.lineupsJson,
+      {}
+    );
+    lastSyncedLineupsJsonRef.current = selectedFixture.resultDetail?.lineupsJson || '';
+    markLineupsDirty(false);
+    setHomeFormation(parsedLineups.homeFormation || '4-3-3');
+    setAwayFormation(parsedLineups.awayFormation || '4-2-3-1');
+    setHomeStarting(Array.isArray(parsedLineups.homeStarting) ? parsedLineups.homeStarting : []);
+    setHomeSubs(Array.isArray(parsedLineups.homeSubs) ? parsedLineups.homeSubs : []);
+    setAwayStarting(Array.isArray(parsedLineups.awayStarting) ? parsedLineups.awayStarting : []);
+    setAwaySubs(Array.isArray(parsedLineups.awaySubs) ? parsedLineups.awaySubs : []);
+    setFeedback({ type: 'ok', text: 'Reverted unsaved lineup edits back to saved match lineups.' });
+  };
+
   const populateLineupsFromRoster = () => {
+    markLineupsDirty(true);
     setHomeStarting(
       homePlayers.slice(0, 11).map((p, idx) => ({
         playerId: p.id,
@@ -752,6 +900,15 @@ export function AdminResultsTab({
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Failed to save result.');
+      markLineupsDirty(false);
+      lastSyncedLineupsJsonRef.current = JSON.stringify(lineupsPayload);
+      if (typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.removeItem(`itex_lineup_draft_${selectedFixture.id}`);
+        } catch {
+          // ignore
+        }
+      }
       if (body.fixture) onFixturePatched?.(body.fixture);
       setLiveMinuteEdited(false);
 
@@ -819,6 +976,15 @@ export function AdminResultsTab({
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Failed to publish lineups.');
+      markLineupsDirty(false);
+      lastSyncedLineupsJsonRef.current = JSON.stringify(lineupsPayload);
+      if (typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.removeItem(`itex_lineup_draft_${selectedFixture.id}`);
+        } catch {
+          // ignore
+        }
+      }
       if (body.fixture) onFixturePatched?.(body.fixture);
       setLineupsPublished(true);
       setLineupsPublishedAt(lineupsPayload.publishedAt || '');
@@ -884,8 +1050,10 @@ export function AdminResultsTab({
         setQuickMinute('');
         setQuickCommentary('');
       } else if (actionType === 'edit_event') {
-        setEditingAssistEventId(null);
-        setEditingAssistName('');
+        setEditingEventId(null);
+        setEditingEventPlayerId('');
+        setEditingEventPlayerName('');
+        setEditingEventAssistName('');
       }
       setFeedback({
         type: 'ok',
@@ -938,7 +1106,7 @@ export function AdminResultsTab({
                         : actionType === 'remove_event'
                           ? `Event removed/disallowed. Match score automatically recounted to ${body.nextHomeGoals}-${body.nextAwayGoals}.`
                           : actionType === 'edit_event'
-                            ? 'Goal assistor updated and assist commentary automatically placed right after the goal!'
+                            ? 'Goal scorer & assistor updated cleanly!'
                             : body.escalatedSecondYellow
                               ? `2nd Yellow Card automatically triggered a Red Card dismissal (${body.nextHomeGoals}-${body.nextAwayGoals}, ${body.nextMinute}')!`
                               : `Live update published (${body.nextHomeGoals}-${body.nextAwayGoals}, ${body.nextMinute}') and pushed to supporters!`,
@@ -968,6 +1136,7 @@ export function AdminResultsTab({
       return;
     }
 
+    markLineupsDirty(true);
     const entry: MatchLineupPlayer = {
       playerId: player.id,
       name: player.fullName,
@@ -994,6 +1163,7 @@ export function AdminResultsTab({
     player: PlayerItem,
     newPos: string
   ) => {
+    markLineupsDirty(true);
     const updater = (prev: MatchLineupPlayer[]) =>
       prev.map((item) =>
         item.playerId === player.id || item.name === player.fullName
@@ -1010,6 +1180,7 @@ export function AdminResultsTab({
   };
 
   const toggleCaptain = (side: 'home' | 'away', playerName: string) => {
+    markLineupsDirty(true);
     const setter = side === 'home' ? setHomeStarting : setAwayStarting;
     setter((prev) =>
       prev.map((p) => ({
@@ -1019,8 +1190,6 @@ export function AdminResultsTab({
     );
   };
 
-  const liveList = orderedFixtures.filter((f) => f.status === 'live');
-
   return (
     <div className="space-y-5">
       {mode === 'live' && (
@@ -1029,20 +1198,26 @@ export function AdminResultsTab({
             <div className="flex items-center gap-2">
               <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
               <h2 className="font-display text-lg font-extrabold text-white tracking-wide">
-                Live Match Center ({liveList.length} Live Now)
+                Live Match Center ({globalLiveList.length} Live Across All Competitions)
               </h2>
             </div>
             <span className="text-xs text-slate-300">
-              Select any live or upcoming fixture below to start the clock, enter goals/cards/subs, and update lineups.
+              All active live matches from every competition appear here—tap any match to manage it immediately without switching competitions manually.
             </span>
           </div>
-          {liveList.length > 0 && (
+          {globalLiveList.length > 0 && (
             <div className="flex flex-wrap gap-2">
-              {liveList.map((lf) => (
+              {globalLiveList.map((lf) => (
                 <button
                   key={lf.id}
                   type="button"
-                  onClick={() => setSelectedFixtureId(lf.id)}
+                  onClick={() => {
+                    if (lf.seasonId && lf.seasonId !== selectedSeasonId) {
+                      pendingFixtureIdRef.current = lf.id;
+                      onSelectSeason(lf.seasonId);
+                    }
+                    setSelectedFixtureId(lf.id);
+                  }}
                   className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-2 border transition-colors ${
                     selectedFixture?.id === lf.id
                       ? 'bg-emerald-600 border-emerald-400 text-white'
@@ -1055,6 +1230,11 @@ export function AdminResultsTab({
                     {lf.awayTeam?.shortName}
                   </span>
                   <span className="font-mono-tabular text-[#F5C518]">{formatLiveClockBadge(lf)}</span>
+                  {lf.seasonName && (
+                    <span className="px-1.5 py-0.5 rounded bg-[#071428]/75 text-[10px] text-sky-300 font-semibold max-w-[140px] truncate">
+                      {lf.seasonName}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -1661,8 +1841,17 @@ export function AdminResultsTab({
                     quickPlayerName
                   );
 
+                const isGoalScorerOptional =
+                  quickEventType === 'goal' ||
+                  quickEventType === 'penalty_goal' ||
+                  quickEventType === 'own_goal';
                 const missingPlayer =
-                  !isNoEvent && !isCommentary && !isTeamEvent && quickEventType !== 'save' && !hasPrimaryInput;
+                  !isNoEvent &&
+                  !isCommentary &&
+                  !isTeamEvent &&
+                  quickEventType !== 'save' &&
+                  !isGoalScorerOptional &&
+                  !hasPrimaryInput;
                 const missingCommentary = isCommentary && !quickCommentary.trim();
                 const canPushLive =
                   !busy && !isNoEvent && !missingPlayer && !missingCommentary && !quickValidationWarning;
@@ -1860,7 +2049,9 @@ export function AdminResultsTab({
                                       ? quickPlayerStates.activeGk
                                         ? `Active GK: #${quickPlayerStates.activeGk.shirtNumber ?? '-'} ${resolveShortJerseyName(quickPlayerStates.activeGk.fullName, quickPlayerStates.activeGk.jerseyName)}`
                                         : 'Blank = Auto-Select Active GK'
-                                      : `Select ${selectedTeamShort} Player...`}
+                                      : isGoalScorerOptional
+                                        ? 'Scorer Pending (Optional — identify later)'
+                                        : `Select ${selectedTeamShort} Player...`}
                             </option>
                             {isSecondYellowEvent ? (
                               bookedYellowOpts.length > 0 && (
@@ -1959,7 +2150,9 @@ export function AdminResultsTab({
                                   ? 'Player On (Jersey)'
                                   : quickEventType === 'save'
                                     ? 'GK jersey name (or blank)'
-                                    : 'Jersey name'
+                                    : isGoalScorerOptional
+                                      ? 'Scorer jersey name (optional — can edit later)'
+                                      : 'Jersey name'
                             }
                             className="sm:col-span-3 min-h-[38px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white disabled:opacity-45 disabled:cursor-not-allowed"
                           />
@@ -2131,10 +2324,12 @@ export function AdminResultsTab({
                         ev.eventType === 'goal' ||
                         ev.eventType === 'penalty_goal' ||
                         ev.eventType === 'own_goal';
+                      const canEditScorerOrAssist = isGoalEv;
                       const canEditAssist =
                         ev.eventType === 'goal' || ev.eventType === 'penalty_goal';
                       const evRoster = playersByTeam.get(ev.teamId) ?? [];
-                      const isEditingThis = editingAssistEventId === ev.id;
+                      const isEditingThis = editingEventId === ev.id;
+                      const hasScorer = Boolean((ev.playerName || '').trim());
                       return (
                         <div
                           key={ev.id}
@@ -2149,9 +2344,13 @@ export function AdminResultsTab({
                               <span className={`font-bold ${isGoalEv ? 'text-emerald-300' : 'text-white'}`}>
                                 {EVENT_TYPE_LABELS[ev.eventType] ?? ev.eventType}
                               </span>
-                              {ev.playerName && (
+                              {hasScorer ? (
                                 <span className="text-slate-200 ml-1.5">— {ev.playerName}</span>
-                              )}
+                              ) : isGoalEv ? (
+                                <span className="text-amber-300 ml-1.5 italic">
+                                  — Scorer pending (tap Edit)
+                                </span>
+                              ) : null}
                               {ev.assistPlayerName && (
                                 <span className="text-sky-300 ml-1">
                                   (Assist: {ev.assistPlayerName})
@@ -2159,22 +2358,30 @@ export function AdminResultsTab({
                               )}
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
-                              {canEditAssist && (
+                              {canEditScorerOrAssist && (
                                 <button
                                   type="button"
                                   disabled={busy}
                                   onClick={() => {
                                     if (isEditingThis) {
-                                      setEditingAssistEventId(null);
-                                      setEditingAssistName('');
+                                      setEditingEventId(null);
+                                      setEditingEventPlayerId('');
+                                      setEditingEventPlayerName('');
+                                      setEditingEventAssistName('');
                                     } else {
-                                      setEditingAssistEventId(ev.id);
-                                      setEditingAssistName(ev.assistPlayerName || '');
+                                      setEditingEventId(ev.id);
+                                      setEditingEventPlayerId(ev.playerId ? String(ev.playerId) : '');
+                                      setEditingEventPlayerName(ev.playerName || '');
+                                      setEditingEventAssistName(ev.assistPlayerName || '');
                                     }
                                   }}
                                   className="min-h-[30px] px-2.5 rounded-lg bg-[#15315E] border border-[#2B579A] text-sky-100 hover:bg-[#1D407A] text-[11px] font-bold"
                                 >
-                                  {ev.assistPlayerName ? 'Edit Assist' : 'Add Assist'}
+                                  {!hasScorer
+                                    ? 'Assign Scorer'
+                                    : canEditAssist
+                                      ? 'Edit Scorer / Assist'
+                                      : 'Edit Scorer'}
                                 </button>
                               )}
                               <button
@@ -2196,50 +2403,88 @@ export function AdminResultsTab({
                           {isEditingThis && (
                             <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[#172D52]">
                               <select
-                                value={editingAssistName}
-                                onChange={(e) => setEditingAssistName(e.target.value)}
-                                className="flex-1 min-w-[180px] min-h-[32px] px-2 rounded-lg bg-[#091833] border border-[#1E3A6B] text-xs text-white"
+                                aria-label="Edit goal scorer"
+                                value={editingEventPlayerId}
+                                onChange={(e) => {
+                                  const pid = e.target.value;
+                                  const found = evRoster.find((p) => String(p.id) === pid);
+                                  setEditingEventPlayerId(pid);
+                                  setEditingEventPlayerName(
+                                    found ? resolveShortJerseyName(found.fullName, found.jerseyName) : ''
+                                  );
+                                }}
+                                className="flex-1 min-w-[170px] min-h-[32px] px-2 rounded-lg bg-[#091833] border border-amber-500/60 text-xs text-white"
                               >
-                                <option value="">No Assist (Clear Assist)</option>
-                                {evRoster
-                                  .filter(
-                                    (p) =>
-                                      p.id !== ev.playerId &&
-                                      p.fullName.trim().toLowerCase() !== (ev.playerName || '').trim().toLowerCase()
-                                  )
-                                  .map((p) => {
-                                    const shortNm = resolveShortJerseyName(p.fullName, p.jerseyName);
-                                    return (
-                                      <option key={p.id} value={shortNm}>
-                                        #{p.shirtNumber ?? '-'} {shortNm} ({p.fullName})
-                                      </option>
-                                    );
-                                  })}
+                                <option value="">Scorer Pending (Unidentified)</option>
+                                {evRoster.map((p) => {
+                                  const shortNm = resolveShortJerseyName(p.fullName, p.jerseyName);
+                                  return (
+                                    <option key={`sc-${p.id}`} value={p.id}>
+                                      #{p.shirtNumber ?? '-'} {shortNm} ({p.fullName})
+                                    </option>
+                                  );
+                                })}
                               </select>
+                              {canEditAssist && (
+                                <select
+                                  aria-label="Edit goal assist"
+                                  value={editingEventAssistName}
+                                  onChange={(e) => setEditingEventAssistName(e.target.value)}
+                                  className="flex-1 min-w-[170px] min-h-[32px] px-2 rounded-lg bg-[#091833] border border-[#1E3A6B] text-xs text-white"
+                                >
+                                  <option value="">No Assist (Clear Assist)</option>
+                                  {evRoster
+                                    .filter(
+                                      (p) =>
+                                        String(p.id) !== editingEventPlayerId &&
+                                        p.fullName.trim().toLowerCase() !==
+                                          editingEventPlayerName.trim().toLowerCase()
+                                    )
+                                    .map((p) => {
+                                      const shortNm = resolveShortJerseyName(p.fullName, p.jerseyName);
+                                      return (
+                                        <option key={`as-${p.id}`} value={shortNm}>
+                                          Assist: #{p.shirtNumber ?? '-'} {shortNm} ({p.fullName})
+                                        </option>
+                                      );
+                                    })}
+                                </select>
+                              )}
                               <button
                                 type="button"
                                 disabled={busy}
                                 onClick={() => {
+                                  const matchedScorer = editingEventPlayerId
+                                    ? evRoster.find((p) => String(p.id) === editingEventPlayerId)
+                                    : undefined;
                                   const matchedAssist = evRoster.find(
                                     (p) =>
-                                      p.fullName === editingAssistName ||
-                                      resolveShortJerseyName(p.fullName, p.jerseyName) === editingAssistName
+                                      p.fullName === editingEventAssistName ||
+                                      resolveShortJerseyName(p.fullName, p.jerseyName) === editingEventAssistName
                                   );
                                   void applyLiveAction('edit_event', {
                                     eventId: ev.id,
-                                    assistPlayerId: matchedAssist ? matchedAssist.id : null,
-                                    assistPlayerName: editingAssistName,
+                                    playerId: matchedScorer ? matchedScorer.id : null,
+                                    playerName: matchedScorer ? matchedScorer.fullName : editingEventPlayerName,
+                                    ...(canEditAssist
+                                      ? {
+                                          assistPlayerId: matchedAssist ? matchedAssist.id : null,
+                                          assistPlayerName: editingEventAssistName,
+                                        }
+                                      : {}),
                                   });
                                 }}
                                 className="min-h-[32px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold"
                               >
-                                Save Assist
+                                Save Changes
                               </button>
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setEditingAssistEventId(null);
-                                  setEditingAssistName('');
+                                  setEditingEventId(null);
+                                  setEditingEventPlayerId('');
+                                  setEditingEventPlayerName('');
+                                  setEditingEventAssistName('');
                                 }}
                                 className="min-h-[32px] px-2.5 rounded-lg bg-[#091833] border border-[#1E3A6B] text-slate-300 text-[11px]"
                               >
@@ -2478,7 +2723,9 @@ export function AdminResultsTab({
                               playerId: pid,
                               playerName: found
                                 ? resolveShortJerseyName(found.fullName, found.jerseyName)
-                                : ev.playerName,
+                                : pid === ''
+                                  ? ''
+                                  : ev.playerName,
                             });
                           }}
                           className="sm:col-span-2 min-h-[38px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
@@ -2807,12 +3054,26 @@ export function AdminResultsTab({
                       >
                         {lineupsPublished ? 'Published Publicly' : 'Draft Lineups'}
                       </span>
+                      {lineupsDirty && (
+                        <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/50">
+                          Unsaved Picks Kept Safe
+                        </span>
+                      )}
                       <span className="text-xs text-slate-300">
                         System formation positions players cleanly. Drag or tap any teammate on the pitch to swap their slots (swapping with the GK automatically swaps kit colors).
                       </span>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    {lineupsDirty && (
+                      <button
+                        type="button"
+                        onClick={discardUnsavedLineupEdits}
+                        className="min-h-[34px] px-3 rounded-lg bg-[#071428] hover:bg-red-950/60 border border-amber-500/50 text-amber-300 text-xs font-semibold"
+                      >
+                        Discard Unsaved Picks
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={populateLineupsFromRoster}
@@ -2869,7 +3130,10 @@ export function AdminResultsTab({
                       <select
                         value={(COMMON_FORMATIONS as readonly string[]).includes(homeFormation) ? homeFormation : 'custom'}
                         onChange={(e) => {
-                          if (e.target.value !== 'custom') setHomeFormation(e.target.value);
+                          if (e.target.value !== 'custom') {
+                            markLineupsDirty(true);
+                            setHomeFormation(e.target.value);
+                          }
                         }}
                         aria-label="Home formation preset"
                         className="min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
@@ -2881,7 +3145,10 @@ export function AdminResultsTab({
                       </select>
                       <input
                         value={homeFormation}
-                        onChange={(e) => setHomeFormation(e.target.value)}
+                        onChange={(e) => {
+                          markLineupsDirty(true);
+                          setHomeFormation(e.target.value);
+                        }}
                         placeholder="e.g. 4-2-3-1"
                         aria-label="Home custom formation"
                         className={`min-h-[36px] px-2.5 rounded-lg bg-[#071428] border text-xs text-white font-mono-tabular ${
@@ -2899,6 +3166,7 @@ export function AdminResultsTab({
                         }
                         onChange={(e) => {
                           const val = e.target.value;
+                          markLineupsDirty(true);
                           if (val === '__custom__') {
                             setHomeManagerCustom(true);
                             if (!homeManager) setHomeManager(homeCoaches.headCoach || '');
@@ -2926,7 +3194,10 @@ export function AdminResultsTab({
                     {homeManagerCustom && (
                       <input
                         value={homeManager}
-                        onChange={(e) => setHomeManager(e.target.value)}
+                        onChange={(e) => {
+                          markLineupsDirty(true);
+                          setHomeManager(e.target.value);
+                        }}
                         placeholder="Enter custom coach name"
                         aria-label="Home custom coach name"
                         className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#F5C518]/60 text-xs text-white"
@@ -2945,6 +3216,7 @@ export function AdminResultsTab({
                           value={homeKitColor}
                           onChange={(e) => {
                             const c = e.target.value;
+                            markLineupsDirty(true);
                             setHomeKitColor(c);
                             setHomeNumberColor(getContrastingTextColor(c));
                           }}
@@ -2956,7 +3228,10 @@ export function AdminResultsTab({
                         <input
                           type="color"
                           value={homeNumberColor}
-                          onChange={(e) => setHomeNumberColor(e.target.value)}
+                          onChange={(e) => {
+                            markLineupsDirty(true);
+                            setHomeNumberColor(e.target.value);
+                          }}
                           className="w-7 h-6 rounded cursor-pointer bg-transparent border-0"
                         />
                       </label>
@@ -2967,6 +3242,7 @@ export function AdminResultsTab({
                           value={homeGkKitColor}
                           onChange={(e) => {
                             const c = e.target.value;
+                            markLineupsDirty(true);
                             setHomeGkKitColor(c);
                             setHomeGkNumberColor(getContrastingTextColor(c));
                           }}
@@ -2978,7 +3254,10 @@ export function AdminResultsTab({
                         <input
                           type="color"
                           value={homeGkNumberColor}
-                          onChange={(e) => setHomeGkNumberColor(e.target.value)}
+                          onChange={(e) => {
+                            markLineupsDirty(true);
+                            setHomeGkNumberColor(e.target.value);
+                          }}
                           className="w-7 h-6 rounded cursor-pointer bg-transparent border-0"
                         />
                       </label>
@@ -3103,7 +3382,10 @@ export function AdminResultsTab({
                       <select
                         value={(COMMON_FORMATIONS as readonly string[]).includes(awayFormation) ? awayFormation : 'custom'}
                         onChange={(e) => {
-                          if (e.target.value !== 'custom') setAwayFormation(e.target.value);
+                          if (e.target.value !== 'custom') {
+                            markLineupsDirty(true);
+                            setAwayFormation(e.target.value);
+                          }
                         }}
                         aria-label="Away formation preset"
                         className="min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white"
@@ -3115,7 +3397,10 @@ export function AdminResultsTab({
                       </select>
                       <input
                         value={awayFormation}
-                        onChange={(e) => setAwayFormation(e.target.value)}
+                        onChange={(e) => {
+                          markLineupsDirty(true);
+                          setAwayFormation(e.target.value);
+                        }}
                         placeholder="e.g. 4-2-3-1"
                         aria-label="Away custom formation"
                         className={`min-h-[36px] px-2.5 rounded-lg bg-[#071428] border text-xs text-white font-mono-tabular ${
@@ -3133,6 +3418,7 @@ export function AdminResultsTab({
                         }
                         onChange={(e) => {
                           const val = e.target.value;
+                          markLineupsDirty(true);
                           if (val === '__custom__') {
                             setAwayManagerCustom(true);
                             if (!awayManager) setAwayManager(awayCoaches.headCoach || '');
@@ -3160,7 +3446,10 @@ export function AdminResultsTab({
                     {awayManagerCustom && (
                       <input
                         value={awayManager}
-                        onChange={(e) => setAwayManager(e.target.value)}
+                        onChange={(e) => {
+                          markLineupsDirty(true);
+                          setAwayManager(e.target.value);
+                        }}
                         placeholder="Enter custom coach name"
                         aria-label="Away custom coach name"
                         className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#071428] border border-[#F5C518]/60 text-xs text-white"
@@ -3179,6 +3468,7 @@ export function AdminResultsTab({
                           value={awayKitColor}
                           onChange={(e) => {
                             const c = e.target.value;
+                            markLineupsDirty(true);
                             setAwayKitColor(c);
                             setAwayNumberColor(getContrastingTextColor(c));
                           }}
@@ -3190,7 +3480,10 @@ export function AdminResultsTab({
                         <input
                           type="color"
                           value={awayNumberColor}
-                          onChange={(e) => setAwayNumberColor(e.target.value)}
+                          onChange={(e) => {
+                            markLineupsDirty(true);
+                            setAwayNumberColor(e.target.value);
+                          }}
                           className="w-7 h-6 rounded cursor-pointer bg-transparent border-0"
                         />
                       </label>
@@ -3201,6 +3494,7 @@ export function AdminResultsTab({
                           value={awayGkKitColor}
                           onChange={(e) => {
                             const c = e.target.value;
+                            markLineupsDirty(true);
                             setAwayGkKitColor(c);
                             setAwayGkNumberColor(getContrastingTextColor(c));
                           }}
@@ -3212,7 +3506,10 @@ export function AdminResultsTab({
                         <input
                           type="color"
                           value={awayGkNumberColor}
-                          onChange={(e) => setAwayGkNumberColor(e.target.value)}
+                          onChange={(e) => {
+                            markLineupsDirty(true);
+                            setAwayGkNumberColor(e.target.value);
+                          }}
                           className="w-7 h-6 rounded cursor-pointer bg-transparent border-0"
                         />
                       </label>
@@ -3364,6 +3661,7 @@ export function AdminResultsTab({
                     }))}
                     editable
                     onSwapPlayers={(side, fromIndex, toIndex) => {
+                      markLineupsDirty(true);
                       const setter = side === 'home' ? setHomeStarting : setAwayStarting;
                       setter((prev) => {
                         if (

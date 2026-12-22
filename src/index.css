@@ -25,7 +25,7 @@
     font-family: var(--font-sans);
     background-color: var(--itex-bg-primary);
     color: var(--itex-text-primary);
-    overflow-x: hidden;
+    overflow-x: clip;
     line-height: 1.5;
   }
 
@@ -175,13 +175,13 @@
     opacity: 1;
     transform: scale(1) translate3d(0, 0, 0);
   }
-  26% {
+  38% {
     opacity: 1;
     transform: scale(1) translate3d(0, 0, 0);
   }
   100% {
     opacity: 1;
-    transform: scale(1.16) translate3d(0, 0, 0);
+    transform: scale(1.18) translate3d(0, 0, 0);
   }
 }
 

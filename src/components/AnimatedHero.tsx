@@ -293,7 +293,7 @@ export function AnimatedHero({
   const previousSlide = safePrevIndex !== null ? enabledSlides[safePrevIndex] : undefined;
 
   const incomingTransitionClass = !reducedMotion
-    ? hero.effects.cinematicZoom
+    ? hero.effects.cinematicZoom || isSlideshowMode
       ? 'animate-slide-full-zoom'
       : safePrevIndex !== null
         ? `animate-slide-${transitionEffect}`
@@ -318,15 +318,15 @@ export function AnimatedHero({
       >
         {isSlideshowMode ? (
           <>
-            {/* Always keep the instant-loading fallback stadium backdrop underneath while slides download */}
+            {/* Ambient blurred full-bleed backdrop matching active photograph so top-to-bottom framing fills cleanly */}
             <img
-              src={BUILTIN_FALLBACK_IMAGE}
+              src={currentSlide ? resolveSlideSrc(currentSlide) : BUILTIN_FALLBACK_IMAGE}
               alt=""
               aria-hidden="true"
               loading="eager"
               decoding="async"
-              fetchPriority="high"
-              className="absolute inset-0 z-0 w-full h-full object-cover opacity-100"
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 z-0 w-full h-full object-cover blur-2xl scale-110 opacity-45"
             />
             {previousSlide && (
               <img
@@ -335,7 +335,7 @@ export function AnimatedHero({
                 alt={previousSlide.title || 'ITEX League football action'}
                 referrerPolicy="no-referrer"
                 decoding="async"
-                className="absolute inset-0 z-[1] w-full h-full object-cover will-change-transform"
+                className="absolute inset-0 z-[1] w-full h-full object-contain object-center will-change-transform"
               />
             )}
             {currentSlide && (
@@ -359,7 +359,7 @@ export function AnimatedHero({
                     setFailedUrls((prev) => ({ ...prev, [badUrl]: true }));
                   }
                 }}
-                className={`absolute inset-0 z-[2] w-full h-full object-cover will-change-transform ${
+                className={`absolute inset-0 z-[2] w-full h-full object-contain object-center will-change-transform ${
                   loadedUrls[resolveSlideSrc(currentSlide)] ||
                   resolveSlideSrc(currentSlide) === BUILTIN_FALLBACK_IMAGE
                     ? 'opacity-100'
@@ -388,21 +388,34 @@ export function AnimatedHero({
             />
           </video>
         ) : (
-          <img
-            src={
-              forceStaticFallback
-                ? fallbackImg
-                : toFastHeroUrl(hero.activeImageUrl || fallbackImg, targetHeroWidth)
-            }
-            alt="ITEX League football stadium arena"
-            referrerPolicy="no-referrer"
-            loading="eager"
-            decoding="async"
-            fetchPriority="high"
-            className={`w-full h-full object-cover will-change-transform ${
-              animationsAllowed && hero.effects.cinematicZoom ? 'animate-itex-zoom' : ''
-            }`}
-          />
+          <>
+            <img
+              src={
+                forceStaticFallback
+                  ? fallbackImg
+                  : toFastHeroUrl(hero.activeImageUrl || fallbackImg, targetHeroWidth)
+              }
+              alt=""
+              aria-hidden="true"
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 z-0 w-full h-full object-cover blur-2xl scale-110 opacity-45"
+            />
+            <img
+              src={
+                forceStaticFallback
+                  ? fallbackImg
+                  : toFastHeroUrl(hero.activeImageUrl || fallbackImg, targetHeroWidth)
+              }
+              alt="ITEX League football stadium arena"
+              referrerPolicy="no-referrer"
+              loading="eager"
+              decoding="async"
+              fetchPriority="high"
+              className={`relative z-[1] w-full h-full object-contain object-center will-change-transform ${
+                animationsAllowed && hero.effects.cinematicZoom ? 'animate-slide-full-zoom' : ''
+              }`}
+            />
+          </>
         )}
       </div>
 

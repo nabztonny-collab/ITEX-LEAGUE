@@ -9,8 +9,6 @@ import {
 } from 'react';
 import {
   Camera,
-  Eye,
-  EyeOff,
   Lock,
   LogOut,
   Mail,
@@ -836,7 +834,7 @@ export function MatchChatPanel({
 }: MatchChatPanelProps) {
   const [participant, setParticipant] = useState<ChatParticipant | null>(() => cachedChatParticipant);
   const [authChecked, setAuthChecked] = useState<boolean>(() => cachedAuthChecked);
-  const [authMode, setAuthMode] = useState<'login' | 'signup' | 'forgot'>('login');
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState<string>(() => {
     try {
       return window.localStorage.getItem(LAST_CHAT_EMAIL_KEY) || '';
@@ -845,23 +843,10 @@ export function MatchChatPanel({
     }
   });
   const [displayName, setDisplayName] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [recoveryStep, setRecoveryStep] = useState<'request' | 'verify'>('request');
-  const [recoveryCode, setRecoveryCode] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmNewPassword, setConfirmNewPassword] = useState('');
-  const [showNewPassword, setShowNewPassword] = useState(false);
-  const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
-  const [recoveryNotice, setRecoveryNotice] = useState('');
-  const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [pendingAvatarDataUrl, setPendingAvatarDataUrl] = useState('');
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
-  const [unregisteredEmailPopup, setUnregisteredEmailPopup] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<MatchChatMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -1214,154 +1199,17 @@ export function MatchChatPanel({
     }
   };
 
-  const switchAuthMode = (nextMode: 'login' | 'signup' | 'forgot') => {
+  const switchAuthMode = (nextMode: 'login' | 'signup') => {
     setAuthMode(nextMode);
     setAuthError('');
-    setRecoveryNotice('');
-    setConfirmPassword('');
-    setShowPassword(false);
-    setShowConfirmPassword(false);
-    if (nextMode === 'forgot') {
-      setRecoveryStep('request');
-      setRecoveryCode('');
-      setNewPassword('');
-      setConfirmNewPassword('');
-      setShowNewPassword(false);
-      setShowConfirmNewPassword(false);
-    }
-  };
-
-  const handleRequestRecoveryCode = async (e?: FormEvent) => {
-    if (e) e.preventDefault();
-    setAuthError('');
-    setRecoveryNotice('');
-    const trimmedEmail = email.trim().toLowerCase();
-    if (!trimmedEmail) {
-      setAuthError('Please enter your account email address.');
-      return;
-    }
-    setRecoveryBusy(true);
-    try {
-      const res = await fetch('/api/public/chat/forgot-password', {
-        method: 'POST',
-        credentials: 'include',
-        headers: buildChatHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ email: trimmedEmail }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        emailSent?: boolean;
-        emailRegistered?: boolean;
-        message?: string;
-        error?: string;
-        requiresEmailProvider?: boolean;
-      };
-      if (res.status === 404 || data.emailRegistered === false) {
-        const msg = data.error || 'This email is not registered for any account.';
-        setAuthError(msg);
-        setUnregisteredEmailPopup(trimmedEmail);
-        return;
-      }
-      if (!res.ok || data.ok === false) {
-        setAuthError(data.error || data.message || 'Could not send a recovery code right now.');
-        return;
-      }
-      try {
-        window.localStorage.setItem(LAST_CHAT_EMAIL_KEY, trimmedEmail);
-      } catch {
-        // ignore storage restrictions
-      }
-      setRecoveryStep('verify');
-      setRecoveryCode('');
-      setRecoveryNotice(data.message || 'A 6-digit recovery code has been sent to your email.');
-    } catch {
-      setAuthError('Network error. Please check your connection and try again.');
-    } finally {
-      setRecoveryBusy(false);
-    }
-  };
-
-  const handleResetPasswordSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setAuthError('');
-    setRecoveryNotice('');
-    const trimmedEmail = email.trim().toLowerCase();
-    const cleanCode = recoveryCode.replace(/\D/g, '').slice(0, 6);
-    if (cleanCode.length !== 6) {
-      setAuthError('Please enter the 6-digit code sent to your email.');
-      return;
-    }
-    if (newPassword.length < 4) {
-      setAuthError('New password must be at least 4 characters.');
-      return;
-    }
-    if (newPassword !== confirmNewPassword) {
-      setAuthError('Passwords do not match. Please confirm your new password.');
-      return;
-    }
-    setRecoveryBusy(true);
-    try {
-      const res = await fetch('/api/public/chat/reset-password', {
-        method: 'POST',
-        credentials: 'include',
-        headers: buildChatHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          email: trimmedEmail,
-          code: cleanCode,
-          newPassword,
-          confirmPassword: confirmNewPassword,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        participant?: ChatParticipant;
-        sessionToken?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.participant) {
-        setAuthError(data.error || 'Could not reset your password. Please check the 6-digit code.');
-        return;
-      }
-      try {
-        window.localStorage.setItem(LAST_CHAT_EMAIL_KEY, trimmedEmail);
-      } catch {
-        // ignore storage restrictions
-      }
-      if (data.sessionToken) {
-        memoryChatToken = data.sessionToken;
-      }
-      cachedChatParticipant = data.participant;
-      cachedAuthChecked = true;
-      setParticipant(data.participant);
-      setAuthMode('login');
-      setRecoveryStep('request');
-      setRecoveryCode('');
-      setNewPassword('');
-      setConfirmNewPassword('');
-      setPassword('');
-      setConfirmPassword('');
-    } catch {
-      setAuthError('Network error. Please try again.');
-    } finally {
-      setRecoveryBusy(false);
-    }
   };
 
   const handleAccessSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    if (password.length < 4) {
-      setAuthError('Password must be at least 4 characters.');
+    if (authMode === 'signup' && displayName.trim().length < 2) {
+      setAuthError('Chat name must be at least 2 characters.');
       return;
-    }
-    if (authMode === 'signup') {
-      if (displayName.trim().length < 2) {
-        setAuthError('Chat name must be at least 2 characters.');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setAuthError('Passwords do not match. Please confirm your password.');
-        return;
-      }
     }
     setAuthBusy(true);
     try {
@@ -1371,14 +1219,11 @@ export function MatchChatPanel({
               mode: 'signup',
               email: email.trim(),
               displayName: displayName.trim(),
-              password,
-              confirmPassword,
               ...(pendingAvatarDataUrl ? { avatarDataUrl: pendingAvatarDataUrl } : {}),
             }
           : {
               mode: 'login',
               email: email.trim(),
-              password,
             };
 
       const res = await fetch('/api/public/chat/access', {
@@ -1397,7 +1242,7 @@ export function MatchChatPanel({
           data.error ||
             (authMode === 'signup'
               ? 'Could not create your Chat account. Please check your details.'
-              : 'Could not log in to Chat. Please check your email and password.')
+              : 'Could not log in to Chat. Please check your email address.')
         );
         return;
       }
@@ -1412,10 +1257,6 @@ export function MatchChatPanel({
       cachedChatParticipant = data.participant;
       cachedAuthChecked = true;
       setParticipant(data.participant);
-      setPassword('');
-      setConfirmPassword('');
-      setShowPassword(false);
-      setShowConfirmPassword(false);
       setPendingAvatarDataUrl('');
     } catch {
       setAuthError('Network error. Please try again.');
@@ -1448,8 +1289,6 @@ export function MatchChatPanel({
     avatarImageCache.clear();
     setParticipant(null);
     setAuthMode('login');
-    setPassword('');
-    setConfirmPassword('');
     setMessages([]);
     setInspectedAvatar(null);
     setChatError('');
@@ -1631,509 +1470,204 @@ export function MatchChatPanel({
               <Lock className="w-5 h-5 text-[#1D6FF2] dark:text-[#60A5FA]" />
             </div>
             <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
-              {authMode === 'login'
-                ? 'Log In to Live Chat'
-                : authMode === 'signup'
-                  ? 'Sign Up for Live Chat'
-                  : 'Recover Your Account'}
+              {authMode === 'login' ? 'Log In to Live Chat' : 'Sign Up for Live Chat'}
             </h3>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
               {authMode === 'login'
                 ? `Log in with your email to join and discuss ${matchLabel}.`
-                : authMode === 'signup'
-                  ? `Create your chat account to join and discuss ${matchLabel}. Your email is kept private.`
-                  : recoveryStep === 'request'
-                    ? 'Enter your email address and we will send a 6-digit recovery code.'
-                    : 'Enter the 6-digit code from your email and choose a new password.'}
+                : `Create your chat account to join and discuss ${matchLabel}. Your email is kept private.`}
             </p>
           </div>
 
-          {authMode !== 'forgot' && (
-            <div
-              role="tablist"
-              aria-label="Chat account options"
-              className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B]"
+          <div
+            role="tablist"
+            aria-label="Chat account options"
+            className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authMode === 'login'}
+              onClick={() => switchAuthMode('login')}
+              className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
+                authMode === 'login'
+                  ? 'bg-[#1D6FF2] text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={authMode === 'login'}
-                onClick={() => switchAuthMode('login')}
-                className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
-                  authMode === 'login'
-                    ? 'bg-[#1D6FF2] text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                Log In
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={authMode === 'signup'}
-                onClick={() => switchAuthMode('signup')}
-                className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
-                  authMode === 'signup'
-                    ? 'bg-[#1D6FF2] text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                Sign Up
-              </button>
-            </div>
-          )}
+              Log In
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authMode === 'signup'}
+              onClick={() => switchAuthMode('signup')}
+              className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
+                authMode === 'signup'
+                  ? 'bg-[#1D6FF2] text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Sign Up
+            </button>
+          </div>
 
-          {authMode === 'forgot' ? (
-            recoveryStep === 'request' ? (
-              <form onSubmit={(e) => void handleRequestRecoveryCode(e)} autoComplete="on" className="space-y-3">
-                <div className="space-y-1">
-                  <label
-                    htmlFor="chat-recovery-email"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-                  >
-                    Account Email Address
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="chat-recovery-email"
-                      name="email"
-                      type="email"
-                      required
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
+          <form
+            method="post"
+            autoComplete="on"
+            onSubmit={(e) => void handleAccessSubmit(e)}
+            className="space-y-3"
+          >
+            {authMode === 'signup' && (
+              <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B]">
+                <div className="relative w-12 h-12 rounded-full bg-[#1D6FF2]/15 dark:bg-[#1D6FF2]/25 border border-[#1D6FF2]/30 flex items-center justify-center overflow-hidden shrink-0">
+                  {pendingAvatarDataUrl ? (
+                    <img
+                      src={pendingAvatarDataUrl}
+                      alt="Selected profile preview"
+                      className="w-full h-full object-cover select-none"
+                      draggable={false}
+                      onContextMenu={(e) => e.preventDefault()}
                     />
-                  </div>
-                </div>
-
-                {authError && (
-                  <p className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/70 rounded-lg px-3 py-2">
-                    {authError}
-                  </p>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={recoveryBusy}
-                  className="w-full min-h-[44px] rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-white text-sm font-bold transition-colors disabled:opacity-60"
-                >
-                  {recoveryBusy ? 'Sending code...' : 'Send 6-Digit Code'}
-                </button>
-
-                <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-1">
-                  Remembered your password?{' '}
-                  <button
-                    type="button"
-                    onClick={() => switchAuthMode('login')}
-                    className="font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
-                  >
-                    Back to Log In
-                  </button>
-                </p>
-              </form>
-            ) : (
-              <form onSubmit={(e) => void handleResetPasswordSubmit(e)} autoComplete="on" className="space-y-3">
-                {recoveryNotice && (
-                  <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 rounded-lg px-3 py-2">
-                    {recoveryNotice}
-                  </p>
-                )}
-
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="chat-recovery-code"
-                      className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-                    >
-                      6-Digit Recovery Code
-                    </label>
-                    <button
-                      type="button"
-                      disabled={recoveryBusy}
-                      onClick={() => void handleRequestRecoveryCode()}
-                      className="text-[11px] font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline disabled:opacity-50"
-                    >
-                      Resend Code
-                    </button>
-                  </div>
-                  <input
-                    id="chat-recovery-code"
-                    name="one-time-code"
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    required
-                    maxLength={6}
-                    value={recoveryCode}
-                    onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="123456"
-                    className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-center font-mono-tabular tracking-[0.4em] text-base font-bold text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor="chat-new-password"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-                  >
-                    New Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="chat-new-password"
-                      name="new-password"
-                      type={showNewPassword ? 'text' : 'password'}
-                      required
-                      minLength={4}
-                      maxLength={128}
-                      autoComplete="new-password"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="At least 4 characters"
-                      className="w-full min-h-[42px] pl-3 pr-10 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowNewPassword((prev) => !prev)}
-                      aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
-                    >
-                      {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor="chat-confirm-new-password"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-                  >
-                    Confirm New Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="chat-confirm-new-password"
-                      name="confirm-new-password"
-                      type={showConfirmNewPassword ? 'text' : 'password'}
-                      required
-                      minLength={4}
-                      maxLength={128}
-                      autoComplete="new-password"
-                      value={confirmNewPassword}
-                      onChange={(e) => setConfirmNewPassword(e.target.value)}
-                      placeholder="Re-enter your new password"
-                      className={`w-full min-h-[42px] pl-3 pr-10 rounded-xl bg-slate-50 dark:bg-[#071428] border text-sm text-slate-900 dark:text-white focus:outline-none ${
-                        confirmNewPassword && confirmNewPassword !== newPassword
-                          ? 'border-red-500 focus:border-red-500'
-                          : 'border-slate-300 dark:border-[#1E3A6B] focus:border-[#1D6FF2]'
-                      }`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmNewPassword((prev) => !prev)}
-                      aria-label={
-                        showConfirmNewPassword ? 'Hide confirm new password' : 'Show confirm new password'
-                      }
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
-                    >
-                      {showConfirmNewPassword ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                  {confirmNewPassword && confirmNewPassword !== newPassword && (
-                    <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
-                      Passwords do not match.
-                    </p>
+                  ) : (
+                    <Camera className="w-5 h-5 text-[#1D6FF2] dark:text-[#60A5FA]" />
                   )}
                 </div>
-
-                {authError && (
-                  <p className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/70 rounded-lg px-3 py-2">
-                    {authError}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    Profile Picture{' '}
+                    <span className="font-normal text-slate-500 dark:text-slate-400">(Optional)</span>
                   </p>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={recoveryBusy}
-                  className="w-full min-h-[44px] rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-white text-sm font-bold transition-colors disabled:opacity-60"
-                >
-                  {recoveryBusy ? 'Resetting password...' : 'Reset Password & Log In'}
-                </button>
-
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRecoveryStep('request');
-                      setAuthError('');
-                    }}
-                    className="font-semibold hover:underline"
-                  >
-                    Change Email
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchAuthMode('login')}
-                    className="font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
-                  >
-                    Back to Log In
-                  </button>
-                </div>
-              </form>
-            )
-          ) : (
-            <form
-              method="post"
-              autoComplete="on"
-              onSubmit={(e) => void handleAccessSubmit(e)}
-              className="space-y-3"
-            >
-              {authMode === 'signup' && (
-                <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-200 dark:border-[#1E3A6B]">
-                  <div className="relative w-12 h-12 rounded-full bg-[#1D6FF2]/15 dark:bg-[#1D6FF2]/25 border border-[#1D6FF2]/30 flex items-center justify-center overflow-hidden shrink-0">
-                    {pendingAvatarDataUrl ? (
-                      <img
-                        src={pendingAvatarDataUrl}
-                        alt="Selected profile preview"
-                        className="w-full h-full object-cover select-none"
-                        draggable={false}
-                        onContextMenu={(e) => e.preventDefault()}
-                      />
-                    ) : (
-                      <Camera className="w-5 h-5 text-[#1D6FF2] dark:text-[#60A5FA]" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                      Profile Picture{' '}
-                      <span className="font-normal text-slate-500 dark:text-slate-400">(Optional)</span>
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
-                      Protected against downloads &amp; screenshots.
-                    </p>
-                    <div className="flex items-center gap-2 pt-0.5">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
+                    Protected against downloads &amp; screenshots.
+                  </p>
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      disabled={avatarBusy}
+                      onClick={() => registerFileInputRef.current?.click()}
+                      className="px-2.5 py-1 rounded-lg bg-[#1D6FF2]/10 hover:bg-[#1D6FF2]/20 dark:bg-[#1D6FF2]/25 dark:hover:bg-[#1D6FF2]/35 text-[11px] font-bold text-[#1D6FF2] dark:text-[#93C5FD] transition-colors disabled:opacity-60"
+                    >
+                      {avatarBusy
+                        ? 'Processing...'
+                        : pendingAvatarDataUrl
+                          ? 'Change Photo'
+                          : 'Add Photo'}
+                    </button>
+                    {pendingAvatarDataUrl && (
                       <button
                         type="button"
-                        disabled={avatarBusy}
-                        onClick={() => registerFileInputRef.current?.click()}
-                        className="px-2.5 py-1 rounded-lg bg-[#1D6FF2]/10 hover:bg-[#1D6FF2]/20 dark:bg-[#1D6FF2]/25 dark:hover:bg-[#1D6FF2]/35 text-[11px] font-bold text-[#1D6FF2] dark:text-[#93C5FD] transition-colors disabled:opacity-60"
+                        onClick={() => setPendingAvatarDataUrl('')}
+                        className="text-[11px] font-semibold text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400"
                       >
-                        {avatarBusy
-                          ? 'Processing...'
-                          : pendingAvatarDataUrl
-                            ? 'Change Photo'
-                            : 'Add Photo'}
+                        Remove
                       </button>
-                      {pendingAvatarDataUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setPendingAvatarDataUrl('')}
-                          className="text-[11px] font-semibold text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400"
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
+                    )}
                   </div>
-                  <input
-                    ref={registerFileInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    onChange={(e) => void handleRegisterAvatarPick(e)}
-                    className="sr-only"
-                  />
                 </div>
-              )}
+                <input
+                  ref={registerFileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => void handleRegisterAvatarPick(e)}
+                  className="sr-only"
+                />
+              </div>
+            )}
 
+            <div className="space-y-1">
+              <label
+                htmlFor="chat-email"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                Email Address
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="chat-email"
+                  name="email"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
+                />
+              </div>
+            </div>
+
+            {authMode === 'signup' && (
               <div className="space-y-1">
                 <label
-                  htmlFor="chat-email"
+                  htmlFor="chat-display-name"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
                 >
-                  Email Address
+                  Chat Name
                 </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="chat-email"
-                    name="email"
-                    type="email"
-                    required
-                    autoComplete={authMode === 'login' ? 'username' : 'email'}
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
-                  />
-                </div>
+                <input
+                  id="chat-display-name"
+                  name="nickname"
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={40}
+                  autoComplete="nickname"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="How your name appears in Chat"
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
+                />
               </div>
+            )}
 
-              {authMode === 'signup' && (
-                <div className="space-y-1">
-                  <label
-                    htmlFor="chat-display-name"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-                  >
-                    Chat Name
-                  </label>
-                  <input
-                    id="chat-display-name"
-                    name="nickname"
-                    type="text"
-                    required
-                    minLength={2}
-                    maxLength={40}
-                    autoComplete="nickname"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="How your name appears in Chat"
-                    className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
-                  />
-                </div>
-              )}
+            {authError && (
+              <p className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/70 rounded-lg px-3 py-2">
+                {authError}
+              </p>
+            )}
 
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="chat-password"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-                  >
-                    Password
-                  </label>
-                  {authMode === 'login' && (
-                    <button
-                      type="button"
-                      onClick={() => switchAuthMode('forgot')}
-                      className="text-[11px] font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
-                    >
-                      Forgot password?
-                    </button>
-                  )}
-                </div>
-                <div className="relative">
-                  <input
-                    id="chat-password"
-                    name="password"
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={4}
-                    maxLength={128}
-                    autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={authMode === 'signup' ? 'At least 4 characters' : 'Enter your password'}
-                    className="w-full min-h-[42px] pl-3 pr-10 rounded-xl bg-slate-50 dark:bg-[#071428] border border-slate-300 dark:border-[#1E3A6B] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#1D6FF2]"
-                  />
+            <button
+              type="submit"
+              disabled={authBusy || avatarBusy}
+              className="w-full min-h-[44px] rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-white text-sm font-bold transition-colors disabled:opacity-60"
+            >
+              {authMode === 'signup'
+                ? authBusy
+                  ? 'Creating account...'
+                  : 'Sign Up'
+                : authBusy
+                  ? 'Logging in...'
+                  : 'Log In'}
+            </button>
+
+            <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-1">
+              {authMode === 'login' ? (
+                <>
+                  New to Live Chat?{' '}
                   <button
                     type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    title={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
+                    onClick={() => switchAuthMode('signup')}
+                    className="font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
                   >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    Sign Up
                   </button>
-                </div>
-              </div>
-
-              {authMode === 'signup' && (
-                <div className="space-y-1">
-                  <label
-                    htmlFor="chat-confirm-password"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                </>
+              ) : (
+                <>
+                  Already have an account?{' '}
+                  <button
+                    type="button"
+                    onClick={() => switchAuthMode('login')}
+                    className="font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
                   >
-                    Confirm Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="chat-confirm-password"
-                      name="confirm-password"
-                      type={showConfirmPassword ? 'text' : 'password'}
-                      required
-                      minLength={4}
-                      maxLength={128}
-                      autoComplete="new-password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Re-enter your password"
-                      className={`w-full min-h-[42px] pl-3 pr-10 rounded-xl bg-slate-50 dark:bg-[#071428] border text-sm text-slate-900 dark:text-white focus:outline-none ${
-                        confirmPassword && confirmPassword !== password
-                          ? 'border-red-500 focus:border-red-500'
-                          : 'border-slate-300 dark:border-[#1E3A6B] focus:border-[#1D6FF2]'
-                      }`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmPassword((prev) => !prev)}
-                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                      title={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
-                    >
-                      {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  {confirmPassword && confirmPassword !== password && (
-                    <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
-                      Passwords do not match.
-                    </p>
-                  )}
-                </div>
+                    Log In
+                  </button>
+                </>
               )}
-
-              {authError && (
-                <p className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800/70 rounded-lg px-3 py-2">
-                  {authError}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                disabled={authBusy || avatarBusy}
-                className="w-full min-h-[44px] rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-white text-sm font-bold transition-colors disabled:opacity-60"
-              >
-                {authMode === 'signup'
-                  ? authBusy
-                    ? 'Creating account...'
-                    : 'Sign Up'
-                  : authBusy
-                    ? 'Logging in...'
-                    : 'Log In'}
-              </button>
-
-              <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-1">
-                {authMode === 'login' ? (
-                  <>
-                    New to Live Chat?{' '}
-                    <button
-                      type="button"
-                      onClick={() => switchAuthMode('signup')}
-                      className="font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
-                    >
-                      Sign Up
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    Already have an account?{' '}
-                    <button
-                      type="button"
-                      onClick={() => switchAuthMode('login')}
-                      className="font-bold text-[#1D6FF2] dark:text-[#60A5FA] hover:underline"
-                    >
-                      Log In
-                    </button>
-                  </>
-                )}
-              </p>
-            </form>
-          )}
+            </p>
+          </form>
         </div>
       ) : (
         /* Live Discussion Feed */
@@ -2489,58 +2023,6 @@ export function MatchChatPanel({
         avatarUrl={inspectedAvatar?.avatarUrl || ''}
         onClose={() => setInspectedAvatar(null)}
       />
-
-      {unregisteredEmailPopup && (
-        <div
-          role="alertdialog"
-          aria-modal="true"
-          aria-labelledby="unregistered-email-title"
-          aria-describedby="unregistered-email-desc"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setUnregisteredEmailPopup(null);
-          }}
-          className="fixed inset-0 z-[140] bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] shadow-2xl p-6 space-y-4 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 mx-auto flex items-center justify-center">
-              <ShieldAlert className="w-6 h-6 text-amber-500 dark:text-[#F5C518]" />
-            </div>
-            <div className="space-y-1.5">
-              <h4
-                id="unregistered-email-title"
-                className="text-base font-extrabold text-slate-900 dark:text-white"
-              >
-                Account Not Found
-              </h4>
-              <p
-                id="unregistered-email-desc"
-                className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed"
-              >
-                The email <span className="font-bold text-slate-900 dark:text-white break-all">{unregisteredEmailPopup}</span> is not registered for any account.
-              </p>
-            </div>
-            <div className="flex flex-col sm:flex-row gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setUnregisteredEmailPopup(null)}
-                className="flex-1 min-h-[42px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#071428] dark:hover:bg-[#13294E] border border-slate-200 dark:border-[#1E3A6B] text-xs font-bold text-slate-800 dark:text-slate-200 transition-colors"
-              >
-                Try Another Email
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setUnregisteredEmailPopup(null);
-                  switchAuthMode('signup');
-                }}
-                className="flex-1 min-h-[42px] px-4 rounded-xl bg-[#1D6FF2] hover:bg-[#1559C7] text-xs font-bold text-white transition-colors"
-              >
-                Sign Up
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </section>
   );
 }

@@ -91,14 +91,62 @@ function SubArrowsIcon() {
   );
 }
 
+const ALLOWED_MATCH_TABS: MatchTab[] = [
+  'summary',
+  'lineups',
+  'stats',
+  'commentary',
+  'chat',
+  'standings',
+  'h2h',
+];
+
+function parseTabFromUrl(): MatchTab {
+  if (typeof window === 'undefined') return 'summary';
+  const raw = new URLSearchParams(window.location.search).get('tab');
+  return raw && ALLOWED_MATCH_TABS.includes(raw as MatchTab) ? (raw as MatchTab) : 'summary';
+}
+
 export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetailPageProps) {
   const [data, setData] = useState<MatchDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<MatchTab>('summary');
+  const [activeTab, setActiveTab] = useState<MatchTab>(() => parseTabFromUrl());
   const [chatCount, setChatCount] = useState<number>(0);
   const [selectedClub, setSelectedClub] = useState<{ team: TeamSummary; seasonId: number } | null>(null);
+
+  const selectTab = useCallback(
+    (nextTab: MatchTab) => {
+      if (nextTab === activeTab) return;
+      const url = new URL(window.location.href);
+      if (nextTab === 'summary') {
+        url.searchParams.delete('tab');
+      } else {
+        url.searchParams.set('tab', nextTab);
+      }
+      const nextFull = `${url.pathname}${url.search}`;
+      const currentFull = `${window.location.pathname}${window.location.search}`;
+      if (nextFull !== currentFull) {
+        const currentDepth = Number((window.history.state as { itexDepth?: number } | null)?.itexDepth || 0);
+        window.history.pushState({ itexDepth: currentDepth + 1 }, '', nextFull);
+      }
+      setActiveTab(nextTab);
+    },
+    [activeTab]
+  );
+
+  useEffect(() => {
+    setActiveTab(parseTabFromUrl());
+  }, [matchId]);
+
+  useEffect(() => {
+    const onPop = () => {
+      setActiveTab(parseTabFromUrl());
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   const fetchMatch = useCallback(
     async (isManual = false) => {
@@ -685,11 +733,22 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
       <div className="flex items-center justify-between gap-3">
         <button
           type="button"
-          onClick={() => onNavigate(isCompleted ? '/results' : '/fixtures')}
+          onClick={() => {
+            const depth = Number((window.history.state as { itexDepth?: number } | null)?.itexDepth || 0);
+            if (depth > 0) {
+              window.history.back();
+              return;
+            }
+            onNavigate(isCompleted ? '/results' : '/fixtures');
+          }}
           className="inline-flex items-center gap-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-semibold min-h-[36px]"
         >
           <ChevronLeft className="w-4 h-4" />
-          Back to {isCompleted ? 'Results' : 'Fixtures'}
+          {activeTab !== 'summary'
+            ? 'Back to Match Details'
+            : Number((window.history.state as { itexDepth?: number } | null)?.itexDepth || 0) > 0
+              ? 'Back'
+              : `Back to ${isCompleted ? 'Results' : 'Fixtures'}`}
         </button>
 
         <div className="flex items-center gap-2.5">
@@ -887,7 +946,7 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
               key={tab.key}
               type="button"
               aria-current={isTabActive ? 'page' : undefined}
-              onClick={() => setActiveTab(tab.key)}
+              onClick={() => selectTab(tab.key)}
               className={`min-h-[40px] px-3 sm:px-4 flex-1 whitespace-nowrap rounded-lg text-[11px] sm:text-sm font-bold transition-colors inline-flex items-center justify-center gap-1 ${
                 isTabActive
                   ? 'bg-[#1D6FF2] text-white shadow-sm'

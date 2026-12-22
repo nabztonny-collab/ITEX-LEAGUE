@@ -110,6 +110,7 @@ import {
   normalizePlayerPosition,
   ON_PITCH_RESTRICTED_EVENT_TYPES,
   resolveShortJerseyName,
+  sortAdminFixtures,
   sortCommentaryNewestFirst,
   stageUsesMatchdayNumber,
 } from './src/utils/matchHelpers.ts';
@@ -265,18 +266,90 @@ interface LeaderSnapStandingRow {
   points: number;
   teamName: string;
   shortName: string;
+  badgeUrl?: string | null;
   primaryColor: string;
   liveTag?: { score: string; minuteDisplay: string } | null;
 }
 
-function buildTopTwoLeadersSnapDataUrl(
+async function resolveInlineBadgeDataUrl(
+  tx: TxLike,
+  rawBadgeUrl?: string | null
+): Promise<string | null> {
+  const url = (rawBadgeUrl || '').trim();
+  if (!url) return null;
+  if (url.startsWith('data:image/')) return url;
+
+  try {
+    const mediaMatch = url.match(/\/api\/public\/media\/(\d+)/);
+    if (mediaMatch) {
+      const mediaId = Number(mediaMatch[1]);
+      if (Number.isInteger(mediaId) && mediaId > 0) {
+        const [asset] = await tx
+          .select({ mimeType: mediaAssets.mimeType, dataBase64: mediaAssets.dataBase64 })
+          .from(mediaAssets)
+          .where(eq(mediaAssets.id, mediaId))
+          .limit(1);
+        if (asset?.dataBase64) {
+          const rawBuf = Buffer.from(asset.dataBase64, 'base64');
+          if (asset.mimeType === 'image/svg+xml') {
+            return `data:image/svg+xml;base64,${rawBuf.toString('base64')}`;
+          }
+          const resized = await resizeImageForDelivery(rawBuf, asset.mimeType, 96, true);
+          return `data:${resized.mimeType};base64,${resized.buffer.toString('base64')}`;
+        }
+      }
+      return null;
+    }
+
+    if (url.startsWith('/')) {
+      const publicDir = path.resolve(__dirname, 'public');
+      const cleanRel = url.split('?')[0].replace(/^\/+/, '');
+      const fullPath = path.resolve(publicDir, cleanRel);
+      if (!fullPath.startsWith(publicDir + path.sep) && fullPath !== publicDir) return null;
+      if (!fs.existsSync(fullPath)) return null;
+      const ext = path.extname(fullPath).toLowerCase();
+      const rawBuf = fs.readFileSync(fullPath);
+      if (ext === '.svg') {
+        return `data:image/svg+xml;base64,${rawBuf.toString('base64')}`;
+      }
+      const mime =
+        ext === '.png'
+          ? 'image/png'
+          : ext === '.webp'
+            ? 'image/webp'
+            : ext === '.jpg' || ext === '.jpeg'
+              ? 'image/jpeg'
+              : '';
+      if (!mime) return null;
+      const resized = await resizeImageForDelivery(rawBuf, mime, 96, true);
+      return `data:${resized.mimeType};base64,${resized.buffer.toString('base64')}`;
+    }
+  } catch (err) {
+    console.warn('Could not inline team badge in snapshot:', url, err);
+  }
+  return null;
+}
+
+async function buildTopTwoLeadersSnapDataUrl(
+  tx: TxLike,
   topTwo: LeaderSnapStandingRow[],
   reasonText: string,
   seasonName: string,
   headingText = 'NEW TABLE LEADERS SNAPSHOT'
-): string {
-  const rowsSvg = topTwo
-    .slice(0, 2)
+): Promise<string> {
+  const sliced = topTwo.slice(0, 2);
+  const badgeDataUrls = await Promise.all(
+    sliced.map((row) => resolveInlineBadgeDataUrl(tx, row.badgeUrl))
+  );
+
+  const defsSvg = sliced
+    .map((_, idx) => {
+      const y = 72 + idx * 62;
+      return `<clipPath id="snap-badge-clip-${idx}"><circle cx="82" cy="${y + 26}" r="13"/></clipPath>`;
+    })
+    .join('');
+
+  const rowsSvg = sliced
     .map((row, idx) => {
       const y = 72 + idx * 62;
       const bg = idx === 0 ? '#112B54' : '#0B1E3E';
@@ -284,6 +357,12 @@ function buildTopTwoLeadersSnapDataUrl(
       const accent = /^#[0-9A-Fa-f]{6}$/.test(row.primaryColor) ? row.primaryColor : '#1D6FF2';
       const initials = (row.shortName || row.teamName || 'FC').slice(0, 3).toUpperCase();
       const gdText = `${row.goalDifference >= 0 ? '+' : ''}${row.goalDifference}`;
+      const badgeHref = badgeDataUrls[idx];
+      const badgeMarkup = badgeHref
+        ? `<circle cx="82" cy="${y + 26}" r="14" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-opacity="0.5" stroke-width="1.2"/>
+  <image href="${escapeXml(badgeHref)}" x="69" y="${y + 13}" width="26" height="26" preserveAspectRatio="xMidYMid meet" clip-path="url(#snap-badge-clip-${idx})"/>`
+        : `<circle cx="82" cy="${y + 26}" r="13" fill="${accent}" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="1.5"/>
+  <text x="82" y="${y + 30}" text-anchor="middle" fill="#FFFFFF" font-family="sans-serif" font-size="8" font-weight="bold">${escapeXml(initials)}</text>`;
       const liveBadge = row.liveTag
         ? `<rect x="328" y="${y + 15}" width="80" height="22" rx="6" fill="#065F46"/><text x="368" y="${y + 30}" text-anchor="middle" fill="#6EE7B7" font-family="sans-serif" font-size="11" font-weight="bold">LIVE ${escapeXml(row.liveTag.score)}</text>`
         : '';
@@ -291,8 +370,7 @@ function buildTopTwoLeadersSnapDataUrl(
   <rect x="20" y="${y}" width="680" height="52" rx="10" fill="${bg}" stroke="${border}" stroke-width="1.5"/>
   <rect x="32" y="${y + 14}" width="26" height="24" rx="6" fill="${idx === 0 ? '#F5C518' : '#1D6FF2'}"/>
   <text x="45" y="${y + 31}" text-anchor="middle" fill="${idx === 0 ? '#071428' : '#FFFFFF'}" font-family="monospace" font-size="13" font-weight="bold">${row.position}</text>
-  <circle cx="82" cy="${y + 26}" r="13" fill="${accent}" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="1.5"/>
-  <text x="82" y="${y + 30}" text-anchor="middle" fill="#FFFFFF" font-family="sans-serif" font-size="8" font-weight="bold">${escapeXml(initials)}</text>
+  ${badgeMarkup}
   <text x="104" y="${y + 31}" fill="#FFFFFF" font-family="sans-serif" font-size="15" font-weight="bold">${escapeXml(row.teamName.slice(0, 22))}</text>
   ${liveBadge}
   <text x="448" y="${y + 31}" text-anchor="middle" fill="#CBD5E1" font-family="monospace" font-size="13">${row.played}</text>
@@ -306,6 +384,7 @@ function buildTopTwoLeadersSnapDataUrl(
 
   const trimmedReason = reasonText.length > 96 ? `${reasonText.slice(0, 93)}...` : reasonText;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 246" width="720" height="246">
+  <defs>${defsSvg}</defs>
   <rect width="720" height="246" rx="16" fill="#071428"/>
   <rect x="0" y="0" width="720" height="44" rx="16" fill="#0D2B6B"/>
   <text x="22" y="27" fill="#F5C518" font-family="sans-serif" font-size="14" font-weight="bold">${escapeXml(headingText)} · ${escapeXml(seasonName.toUpperCase())}</text>
@@ -547,7 +626,7 @@ async function checkAndNotifyTableLeaderChange(
   }
 
   const topTwo = afterStandings.slice(0, 2);
-  const snapUrl = buildTopTwoLeadersSnapDataUrl(topTwo, reasonText, seasonName, headingSvg);
+  const snapUrl = await buildTopTwoLeadersSnapDataUrl(tx, topTwo, reasonText, seasonName, headingSvg);
   const second = topTwo[1];
 
   const movementLines = movers
@@ -1138,13 +1217,15 @@ async function evaluateCompetitionProgression(
   qualNotifs: Array<Awaited<ReturnType<typeof dispatchNotification>>>;
   bracketNotifs: Array<Awaited<ReturnType<typeof dispatchNotification>>>;
   newsCreated: boolean;
+  seasonCompleted: boolean;
 }> {
   const qualNotifs: Array<Awaited<ReturnType<typeof dispatchNotification>>> = [];
   const bracketNotifs: Array<Awaited<ReturnType<typeof dispatchNotification>>> = [];
   let newsCreated = false;
+  let seasonCompleted = false;
 
   const [season] = await tx.select().from(seasons).where(eq(seasons.id, seasonId)).limit(1);
-  if (!season) return { qualNotifs, bracketNotifs, newsCreated };
+  if (!season) return { qualNotifs, bracketNotifs, newsCreated, seasonCompleted };
 
   const groupTables = await getCompetitionGroupTables(tx, seasonId);
   const allTeams = await tx.select().from(teams);
@@ -1212,6 +1293,33 @@ async function evaluateCompetitionProgression(
     if (fx.bracketKey) byBracketKey.set(fx.bracketKey, fx);
   }
 
+  const resolveFixtureWinnerTeamId = (feeder: typeof fixtures.$inferSelect): number | null => {
+    if (feeder.status !== 'full_time' || !feeder.homeTeamId || !feeder.awayTeamId) {
+      return null;
+    }
+    const hg = feeder.homeScore ?? 0;
+    const ag = feeder.awayScore ?? 0;
+    if (hg > ag) return feeder.homeTeamId;
+    if (ag > hg) return feeder.awayTeamId;
+    if (
+      feeder.penaltiesHomeScore !== null &&
+      feeder.penaltiesHomeScore !== undefined &&
+      feeder.penaltiesAwayScore !== null &&
+      feeder.penaltiesAwayScore !== undefined
+    ) {
+      if (feeder.penaltiesHomeScore > feeder.penaltiesAwayScore) return feeder.homeTeamId;
+      if (feeder.penaltiesAwayScore > feeder.penaltiesHomeScore) return feeder.awayTeamId;
+    }
+    const penMatch = (feeder.notes || '').match(/\[PEN_WINNER:(\d+)\]/);
+    if (penMatch) {
+      const penWinnerId = Number(penMatch[1]);
+      if (penWinnerId === feeder.homeTeamId || penWinnerId === feeder.awayTeamId) {
+        return penWinnerId;
+      }
+    }
+    return null;
+  };
+
   const resolveSlotTeamId = (rawRule: string): number | null => {
     const src = safeParseKnockoutSource(rawRule);
     if (!src) return null;
@@ -1234,30 +1342,7 @@ async function evaluateCompetitionProgression(
     }
     if (src.type === 'match_winner') {
       const feeder = src.bracketKey ? byBracketKey.get(src.bracketKey) : undefined;
-      if (!feeder || feeder.status !== 'full_time' || !feeder.homeTeamId || !feeder.awayTeamId) {
-        return null;
-      }
-      const hg = feeder.homeScore ?? 0;
-      const ag = feeder.awayScore ?? 0;
-      if (hg > ag) return feeder.homeTeamId;
-      if (ag > hg) return feeder.awayTeamId;
-      if (
-        feeder.penaltiesHomeScore !== null &&
-        feeder.penaltiesHomeScore !== undefined &&
-        feeder.penaltiesAwayScore !== null &&
-        feeder.penaltiesAwayScore !== undefined
-      ) {
-        if (feeder.penaltiesHomeScore > feeder.penaltiesAwayScore) return feeder.homeTeamId;
-        if (feeder.penaltiesAwayScore > feeder.penaltiesHomeScore) return feeder.awayTeamId;
-      }
-      const penMatch = (feeder.notes || '').match(/\[PEN_WINNER:(\d+)\]/);
-      if (penMatch) {
-        const penWinnerId = Number(penMatch[1]);
-        if (penWinnerId === feeder.homeTeamId || penWinnerId === feeder.awayTeamId) {
-          return penWinnerId;
-        }
-      }
-      return null;
+      return feeder ? resolveFixtureWinnerTeamId(feeder) : null;
     }
     return null;
   };
@@ -1303,7 +1388,508 @@ async function evaluateCompetitionProgression(
     }
   }
 
-  return { qualNotifs, bracketNotifs, newsCreated };
+  // Reload season fixtures cleanly to evaluate completed stages & overall competition completion
+  const latestSeasonFx = await tx
+    .select()
+    .from(fixtures)
+    .where(eq(fixtures.seasonId, seasonId))
+    .orderBy(asc(fixtures.id));
+
+  // Helper to get Top Scorer(s) & Top Assister(s) for this season (ignoring unidentified pending goals)
+  const getSeasonScorerAndAssistLeaders = async () => {
+    const seasonClubPlayers = await tx.select().from(players);
+    const scorerEvRows = await tx
+      .select({
+        playerId: matchEvents.playerId,
+        playerName: matchEvents.playerName,
+        teamId: matchEvents.teamId,
+        teamName: teams.name,
+        goals: sql<number>`count(*)::int`,
+      })
+      .from(matchEvents)
+      .innerJoin(fixtures, eq(matchEvents.fixtureId, fixtures.id))
+      .innerJoin(teams, eq(matchEvents.teamId, teams.id))
+      .where(
+        and(
+          eq(fixtures.seasonId, seasonId),
+          inArray(fixtures.status, ['full_time', 'live']),
+          inArray(matchEvents.eventType, ['goal', 'penalty_goal']),
+          sql`trim(${matchEvents.playerName}) <> ''`,
+          sql`lower(trim(${matchEvents.playerName})) not in ('scorer pending', 'unidentified', 'player')`
+        )
+      )
+      .groupBy(matchEvents.playerId, matchEvents.playerName, matchEvents.teamId, teams.name);
+
+    const assistEvRows = await tx
+      .select({
+        playerId: matchEvents.assistPlayerId,
+        playerName: matchEvents.assistPlayerName,
+        teamId: matchEvents.teamId,
+        teamName: teams.name,
+        assists: sql<number>`count(*)::int`,
+      })
+      .from(matchEvents)
+      .innerJoin(fixtures, eq(matchEvents.fixtureId, fixtures.id))
+      .innerJoin(teams, eq(matchEvents.teamId, teams.id))
+      .where(
+        and(
+          eq(fixtures.seasonId, seasonId),
+          inArray(fixtures.status, ['full_time', 'live']),
+          inArray(matchEvents.eventType, ['goal', 'penalty_goal']),
+          sql`trim(${matchEvents.assistPlayerName}) <> ''`
+        )
+      )
+      .groupBy(
+        matchEvents.assistPlayerId,
+        matchEvents.assistPlayerName,
+        matchEvents.teamId,
+        teams.name
+      );
+
+    type StatAgg = {
+      playerId: number | null;
+      playerName: string;
+      teamId: number;
+      teamName: string;
+      count: number;
+    };
+
+    const mergeLeaders = (
+      rawRows: Array<{
+        playerId: number | null;
+        playerName: string;
+        teamId: number;
+        teamName: string;
+        count: number;
+      }>
+    ): StatAgg[] => {
+      const merged = new Map<string, StatAgg>();
+      for (const r of rawRows) {
+        const matched = seasonClubPlayers.find(
+          (p) =>
+            (r.playerId && p.id === r.playerId) ||
+            (p.teamId === r.teamId &&
+              (p.fullName.trim().toLowerCase() === r.playerName.trim().toLowerCase() ||
+                (p.jerseyName || '').trim().toLowerCase() === r.playerName.trim().toLowerCase()))
+        );
+        const resolvedId = r.playerId ?? matched?.id ?? null;
+        const resolvedName = (matched?.fullName || r.playerName || '').trim();
+        if (!resolvedName) continue;
+        const key = resolvedId
+          ? `id:${resolvedId}:${r.teamId}`
+          : `name:${r.teamId}:${resolvedName.toLowerCase()}`;
+        const prev = merged.get(key);
+        if (prev) {
+          prev.count += r.count;
+        } else {
+          merged.set(key, {
+            playerId: resolvedId,
+            playerName: resolvedName,
+            teamId: r.teamId,
+            teamName: r.teamName,
+            count: r.count,
+          });
+        }
+      }
+      return Array.from(merged.values()).sort(
+        (a, b) => b.count - a.count || a.playerName.localeCompare(b.playerName)
+      );
+    };
+
+    const scorersSorted = mergeLeaders(
+      scorerEvRows.map((s) => ({
+        playerId: s.playerId,
+        playerName: s.playerName,
+        teamId: s.teamId,
+        teamName: s.teamName,
+        count: s.goals,
+      }))
+    );
+    const assistsSorted = mergeLeaders(
+      assistEvRows.map((a) => ({
+        playerId: a.playerId,
+        playerName: a.playerName,
+        teamId: a.teamId,
+        teamName: a.teamName,
+        count: a.assists,
+      }))
+    );
+
+    const maxGoals = scorersSorted[0]?.count ?? 0;
+    const maxAssists = assistsSorted[0]?.count ?? 0;
+    return {
+      topScorers: maxGoals > 0 ? scorersSorted.filter((s) => s.count === maxGoals) : [],
+      topAssisters: maxAssists > 0 ? assistsSorted.filter((a) => a.count === maxAssists) : [],
+    };
+  };
+
+  // 3. Auto-publish Group Stage Complete & Group Winner News
+  for (const gt of groupTables) {
+    const groupKey = (gt.groupName || '').trim().toLowerCase();
+    const grpFx = latestSeasonFx.filter(
+      (f) => (f.groupName || '').trim().toLowerCase() === groupKey && f.status !== 'cancelled'
+    );
+    if (grpFx.length === 0 || !grpFx.every((f) => f.status === 'full_time')) continue;
+    const winner = gt.standings[0];
+    if (!winner) continue;
+
+    const grpDoneSlug = `stage-done-s${seasonId}-grp-${slugify(gt.groupName || 'grp') || 'grp'}`;
+    const existingGrpNews = await tx
+      .select({ id: newsAnnouncements.id })
+      .from(newsAnnouncements)
+      .where(eq(newsAnnouncements.slug, grpDoneSlug))
+      .limit(1);
+    if (existingGrpNews.length > 0) continue;
+
+    const qualifiers = gt.standings.slice(0, Math.max(1, gt.qualifiersCount));
+    const qualNames = qualifiers.map((q, i) => `#${i + 1} ${q.teamName} (${q.points} pts)`).join(', ');
+    const summary = `${gt.groupName} matches are all complete in ${season.name}. ${winner.teamName} finish top of the group with ${winner.points} pts! Advancing: ${qualNames}.`;
+    const standLines = gt.standings.map(
+      (r) =>
+        `${r.position}. ${r.teamName} — ${r.points} pts (P ${r.played}, W ${r.won}, D ${r.drawn}, L ${r.lost}, GD ${r.goalDifference >= 0 ? '+' : ''}${r.goalDifference})${r.qualifies ? ' [Qualified]' : ''}`
+    );
+    const content = `${summary}\n\nFinal ${gt.groupName} Standings:\n${standLines.join('\n')}`;
+    const snapUrl = await buildTopTwoLeadersSnapDataUrl(
+      tx,
+      gt.standings.slice(0, 2),
+      `${winner.teamName} win ${gt.groupName} (${winner.points} pts).`,
+      season.name,
+      `${gt.groupName.toUpperCase()} WINNERS & RUNNERS-UP`
+    );
+
+    const [createdArticle] = await tx
+      .insert(newsAnnouncements)
+      .values({
+        title: `${gt.groupName} Complete: ${winner.teamName} Finish Top!`,
+        slug: grpDoneSlug,
+        category: 'tournament_news',
+        summary,
+        content,
+        imageUrl: snapUrl,
+        seasonId,
+        status: 'published',
+        isImportant: true,
+        authorId: actorUserId,
+        publishedAt: new Date(),
+      })
+      .returning();
+
+    newsCreated = true;
+    const notif = await dispatchNotification(tx, {
+      type: 'announcement',
+      title: `${gt.groupName} Winner: ${winner.teamName}`,
+      message: summary,
+      linkUrl: `/news?article=${createdArticle.id}`,
+      seasonId,
+      isImportant: true,
+    });
+    bracketNotifs.push(notif);
+  }
+
+  // 4. Auto-publish Knockout Round Completion News (R16, QF, SF, 3rd Place)
+  const intermediateKnockoutStages = ['round_of_16', 'quarter_final', 'semi_final', 'third_place'] as const;
+  for (const st of intermediateKnockoutStages) {
+    const stFx = latestSeasonFx.filter((f) => f.stage === st && f.status !== 'cancelled');
+    if (stFx.length === 0 || !stFx.every((f) => f.status === 'full_time')) continue;
+
+    const stDoneSlug = `stage-done-s${seasonId}-${slugify(st)}`;
+    const existingStNews = await tx
+      .select({ id: newsAnnouncements.id })
+      .from(newsAnnouncements)
+      .where(eq(newsAnnouncements.slug, stDoneSlug))
+      .limit(1);
+    if (existingStNews.length > 0) continue;
+
+    const stageName = formatStageLabel(st, 0);
+    const matchSummaries: string[] = [];
+    const winnerNames: string[] = [];
+    for (const f of stFx) {
+      const hName = teamMap.get(f.homeTeamId ?? 0)?.name ?? 'Home';
+      const aName = teamMap.get(f.awayTeamId ?? 0)?.name ?? 'Away';
+      const wId = resolveFixtureWinnerTeamId(f);
+      const wName = wId ? teamMap.get(wId)?.name : null;
+      if (wName) winnerNames.push(wName);
+      const penSuffix = formatPenaltySuffix(f.penaltiesHomeScore, f.penaltiesAwayScore);
+      matchSummaries.push(
+        `• ${hName} ${f.homeScore ?? 0} - ${f.awayScore ?? 0} ${aName}${penSuffix}${wName ? ` — ${wName} advance` : ''}`
+      );
+    }
+
+    const summary = `All ${stageName} matches in ${season.name} are complete${winnerNames.length > 0 ? `. Winners: ${winnerNames.join(', ')}.` : '.'}`;
+    const content = `${summary}\n\n${stageName} Results:\n${matchSummaries.join('\n')}`;
+    const [createdArticle] = await tx
+      .insert(newsAnnouncements)
+      .values({
+        title: `${stageName} Complete — ${season.name}`,
+        slug: stDoneSlug,
+        category: 'tournament_news',
+        summary,
+        content,
+        imageUrl: QUALIFICATION_ARTICLE_IMAGE,
+        seasonId,
+        status: 'published',
+        isImportant: true,
+        authorId: actorUserId,
+        publishedAt: new Date(),
+      })
+      .returning();
+
+    newsCreated = true;
+    const notif = await dispatchNotification(tx, {
+      type: 'announcement',
+      title: `${stageName} Complete (${season.name})`,
+      message: summary,
+      linkUrl: `/news?article=${createdArticle.id}`,
+      seasonId,
+      isImportant: true,
+    });
+    bracketNotifs.push(notif);
+  }
+
+  // 5. Auto-declare Season Champions, Top Scorers & Top Assisters when ALL games in competition are over
+  const activeCompFx = latestSeasonFx.filter((f) => f.status !== 'cancelled');
+  const allActiveMatchesFinished =
+    activeCompFx.length > 0 && activeCompFx.every((f) => f.status === 'full_time');
+
+  if (allActiveMatchesFinished) {
+    const compType = (season.competitionType || 'league').trim();
+    const finalFx = latestSeasonFx.find((f) => f.stage === 'final' && f.status === 'full_time') ?? null;
+    const hasPendingKnockout =
+      (compType === 'cup_groups_knockout' || compType === 'knockout') && !finalFx;
+
+    if (!hasPendingKnockout) {
+      const champNewsSlug = `champ-declared-s${seasonId}`;
+      const existingChampNews = await tx
+        .select({ id: newsAnnouncements.id })
+        .from(newsAnnouncements)
+        .where(eq(newsAnnouncements.slug, champNewsSlug))
+        .limit(1);
+
+      const effStandings = await getEffectiveSeasonStandingsWithLive(tx, seasonId);
+      let championId: number | null = null;
+      let runnerUpId: number | null = null;
+
+      if (finalFx) {
+        championId = resolveFixtureWinnerTeamId(finalFx);
+        if (championId && finalFx.homeTeamId && finalFx.awayTeamId) {
+          runnerUpId = championId === finalFx.homeTeamId ? finalFx.awayTeamId : finalFx.homeTeamId;
+        }
+      } else if (effStandings.standings.length > 0) {
+        championId = effStandings.standings[0].teamId;
+        runnerUpId = effStandings.standings[1]?.teamId ?? null;
+      }
+
+      if (championId) {
+        const champTeam = teamMap.get(championId);
+        const runnerTeam = runnerUpId ? teamMap.get(runnerUpId) : undefined;
+        const { topScorers, topAssisters } = await getSeasonScorerAndAssistLeaders();
+
+        if (season.championTeamId !== championId) {
+          await tx
+            .update(seasons)
+            .set({ championTeamId: championId, updatedAt: new Date() })
+            .where(eq(seasons.id, seasonId));
+        }
+
+        // Persist official season awards (Champion, Top Scorer / Golden Boot, Top Assister / Playmaker)
+        const existingAwards = await tx
+          .select()
+          .from(awards)
+          .where(eq(awards.seasonId, seasonId));
+
+        if (
+          champTeam &&
+          !existingAwards.some((a) => a.category === 'champion')
+        ) {
+          const champMetric = finalFx
+            ? `Final ${finalFx.homeScore ?? 0}-${finalFx.awayScore ?? 0}${formatPenaltySuffix(finalFx.penaltiesHomeScore, finalFx.penaltiesAwayScore)}`
+            : effStandings.standings[0]
+              ? `${effStandings.standings[0].points} pts`
+              : 'Champions';
+          await tx.insert(awards).values({
+            seasonId,
+            title: `${season.name} Champions`,
+            category: 'champion',
+            teamId: champTeam.id,
+            playerId: null,
+            recipientName: champTeam.name,
+            metricValue: champMetric,
+            notes: `Auto-declared after completing all ${activeCompFx.length} fixtures in ${season.name}.`,
+          });
+        }
+
+        if (
+          topScorers.length > 0 &&
+          !existingAwards.some((a) => a.category === 'golden_boot')
+        ) {
+          for (const sc of topScorers) {
+            await tx.insert(awards).values({
+              seasonId,
+              title: `${season.name} Top Scorer (Golden Boot)`,
+              category: 'golden_boot',
+              teamId: sc.teamId,
+              playerId: sc.playerId,
+              recipientName: sc.playerName,
+              metricValue: `${sc.count} goal${sc.count === 1 ? '' : 's'}`,
+              notes: `Club: ${sc.teamName}`,
+            });
+          }
+        }
+
+        if (
+          topAssisters.length > 0 &&
+          !existingAwards.some((a) => a.category === 'playmaker')
+        ) {
+          for (const asst of topAssisters) {
+            await tx.insert(awards).values({
+              seasonId,
+              title: `${season.name} Top Assister (Playmaker)`,
+              category: 'playmaker',
+              teamId: asst.teamId,
+              playerId: asst.playerId,
+              recipientName: asst.playerName,
+              metricValue: `${asst.count} assist${asst.count === 1 ? '' : 's'}`,
+              notes: `Club: ${asst.teamName}`,
+            });
+          }
+        }
+
+        if (existingChampNews.length === 0 && champTeam) {
+          const scorerLine =
+            topScorers.length > 0
+              ? topScorers
+                  .map((s) => `${s.playerName} (${s.teamName}) — ${s.count} goal${s.count === 1 ? '' : 's'}`)
+                  .join(', ')
+              : 'No individual goal scorers recorded';
+          const assistLine =
+            topAssisters.length > 0
+              ? topAssisters
+                  .map((a) => `${a.playerName} (${a.teamName}) — ${a.count} assist${a.count === 1 ? '' : 's'}`)
+                  .join(', ')
+              : 'No individual assists recorded';
+
+          const finalDetailText = finalFx
+            ? ` after winning the Final (${teamMap.get(finalFx.homeTeamId ?? 0)?.name ?? 'Home'} ${finalFx.homeScore ?? 0}-${finalFx.awayScore ?? 0} ${teamMap.get(finalFx.awayTeamId ?? 0)?.name ?? 'Away'}${formatPenaltySuffix(finalFx.penaltiesHomeScore, finalFx.penaltiesAwayScore)})`
+            : effStandings.standings[0]
+              ? ` finishing #1 with ${effStandings.standings[0].points} points (GD ${effStandings.standings[0].goalDifference >= 0 ? '+' : ''}${effStandings.standings[0].goalDifference})`
+              : '';
+
+          const summary = `All ${activeCompFx.length} fixtures in ${season.name} are complete! ${champTeam.name} are officially crowned Champions${finalDetailText}. Top Scorer: ${scorerLine}. Top Assister: ${assistLine}.`;
+          const contentParts = [
+            `${champTeam.name} have officially lifted the ${season.name} title${finalDetailText}!`,
+            ...(runnerTeam ? [`Runners-Up: ${runnerTeam.name}`] : []),
+            '',
+            'Official Season Awards:',
+            `• Champions: ${champTeam.name}`,
+            `• Golden Boot (Top Scorer${topScorers.length > 1 ? 's' : ''}): ${scorerLine}`,
+            `• Playmaker (Top Assister${topAssisters.length > 1 ? 's' : ''}): ${assistLine}`,
+          ];
+          if (effStandings.standings.length > 0 && !finalFx) {
+            contentParts.push(
+              '',
+              'Final Top 3 Standings:',
+              ...effStandings.standings
+                .slice(0, 3)
+                .map(
+                  (r) =>
+                    `${r.position}. ${r.teamName} — ${r.points} pts (P ${r.played}, W ${r.won}, D ${r.drawn}, L ${r.lost}, GD ${r.goalDifference >= 0 ? '+' : ''}${r.goalDifference})`
+                )
+            );
+          }
+
+          let snapRows: LeaderSnapStandingRow[] = effStandings.standings.slice(0, 2);
+          if (snapRows.length === 0 || finalFx) {
+            const list: LeaderSnapStandingRow[] = [];
+            list.push({
+              position: 1,
+              teamId: champTeam.id,
+              played: effStandings.standings.find((s) => s.teamId === champTeam.id)?.played ?? 1,
+              won: effStandings.standings.find((s) => s.teamId === champTeam.id)?.won ?? 1,
+              drawn: effStandings.standings.find((s) => s.teamId === champTeam.id)?.drawn ?? 0,
+              lost: effStandings.standings.find((s) => s.teamId === champTeam.id)?.lost ?? 0,
+              goalDifference:
+                effStandings.standings.find((s) => s.teamId === champTeam.id)?.goalDifference ?? 0,
+              points: effStandings.standings.find((s) => s.teamId === champTeam.id)?.points ?? 3,
+              teamName: champTeam.name,
+              shortName: champTeam.shortName,
+              badgeUrl: champTeam.badgeUrl,
+              primaryColor: champTeam.primaryColor,
+            });
+            if (runnerTeam) {
+              list.push({
+                position: 2,
+                teamId: runnerTeam.id,
+                played: effStandings.standings.find((s) => s.teamId === runnerTeam.id)?.played ?? 1,
+                won: effStandings.standings.find((s) => s.teamId === runnerTeam.id)?.won ?? 0,
+                drawn: effStandings.standings.find((s) => s.teamId === runnerTeam.id)?.drawn ?? 0,
+                lost: effStandings.standings.find((s) => s.teamId === runnerTeam.id)?.lost ?? 1,
+                goalDifference:
+                  effStandings.standings.find((s) => s.teamId === runnerTeam.id)?.goalDifference ?? 0,
+                points: effStandings.standings.find((s) => s.teamId === runnerTeam.id)?.points ?? 0,
+                teamName: runnerTeam.name,
+                shortName: runnerTeam.shortName,
+                badgeUrl: runnerTeam.badgeUrl,
+                primaryColor: runnerTeam.primaryColor,
+              });
+            }
+            snapRows = list;
+          }
+
+          const snapImg =
+            snapRows.length > 0
+              ? await buildTopTwoLeadersSnapDataUrl(
+                  tx,
+                  snapRows,
+                  `${champTeam.name} crowned ${season.name} Champions! Golden Boot: ${topScorers[0]?.playerName ?? 'N/A'}`,
+                  season.name,
+                  'CHAMPIONS & RUNNERS-UP'
+                )
+              : QUALIFICATION_ARTICLE_IMAGE;
+
+          const [createdChampArticle] = await tx
+            .insert(newsAnnouncements)
+            .values({
+              title: `CHAMPIONS! ${champTeam.name} Win ${season.name}!`,
+              slug: champNewsSlug,
+              category: 'tournament_news',
+              summary,
+              content: contentParts.join('\n'),
+              imageUrl: snapImg,
+              seasonId,
+              status: 'published',
+              isImportant: true,
+              authorId: actorUserId,
+              publishedAt: new Date(),
+            })
+            .returning();
+
+          await tx.insert(adminActivityLogs).values({
+            userId: actorUserId,
+            actorEmail: 'system',
+            actorRole: 'SYSTEM',
+            action: 'AUTO_DECLARE_CHAMPION',
+            entityType: 'season',
+            entityId: String(seasonId),
+            summary: `Auto-declared ${champTeam.name} as ${season.name} Champions (Top Scorer: ${scorerLine}; Top Assister: ${assistLine}).`,
+          });
+
+          newsCreated = true;
+          seasonCompleted = true;
+          const notif = await dispatchNotification(tx, {
+            type: 'announcement',
+            title: `Champions Crowned: ${champTeam.name}!`,
+            message: summary,
+            linkUrl: `/news?article=${createdChampArticle.id}`,
+            seasonId,
+            isImportant: true,
+          });
+          bracketNotifs.push(notif);
+        }
+      }
+    }
+  }
+
+  return { qualNotifs, bracketNotifs, newsCreated, seasonCompleted };
 }
 
 async function resolveSeasonId(requestedSeasonId?: unknown): Promise<number | null> {
@@ -2019,14 +2605,11 @@ async function startServer() {
       );
       const isDefaultActiveFeed = season?.status === 'active';
 
+      // Always show all active LIVE matches across every competition (selected edition prioritized first)
       const liveRowsRaw = await db
         .select()
         .from(fixtures)
-        .where(
-          isDefaultActiveFeed
-            ? and(inArray(fixtures.seasonId, currentFeedSeasonIds), eq(fixtures.status, 'live'))
-            : and(eq(fixtures.seasonId, seasonId), eq(fixtures.status, 'live'))
-        )
+        .where(eq(fixtures.status, 'live'))
         .orderBy(desc(fixtures.matchDate), desc(fixtures.kickoffTime), desc(fixtures.id));
       const liveRows = [...liveRowsRaw].sort(
         (a, b) => (b.seasonId === seasonId ? 1 : 0) - (a.seasonId === seasonId ? 1 : 0)
@@ -2089,7 +2672,9 @@ async function startServer() {
           and(
             eq(fixtures.seasonId, seasonId),
             inArray(fixtures.status, ['full_time', 'live']),
-            inArray(matchEvents.eventType, ['goal', 'penalty_goal'])
+            inArray(matchEvents.eventType, ['goal', 'penalty_goal']),
+            sql`trim(${matchEvents.playerName}) <> ''`,
+            sql`lower(trim(${matchEvents.playerName})) not in ('scorer pending', 'unidentified', 'player')`
           )
         )
         .groupBy(
@@ -2209,15 +2794,20 @@ async function startServer() {
 
   app.get('/api/public/fixtures', async (req, res) => {
     try {
-      const seasonId = await resolveSeasonId(req.query.seasonId);
-      if (!seasonId) {
+      const statusParam = req.query.status ? String(req.query.status) : '';
+      const isGlobalLiveQuery = statusParam === 'live' && req.query.seasonOnly !== '1';
+      const seasonId = isGlobalLiveQuery ? null : await resolveSeasonId(req.query.seasonId);
+      if (!isGlobalLiveQuery && !seasonId) {
         res.json({ fixtures: [] });
         return;
       }
 
-      const conditions = [eq(fixtures.seasonId, seasonId)];
-      if (req.query.status && req.query.status !== 'all') {
-        conditions.push(eq(fixtures.status, String(req.query.status)));
+      const conditions = [];
+      if (seasonId) {
+        conditions.push(eq(fixtures.seasonId, seasonId));
+      }
+      if (statusParam && statusParam !== 'all') {
+        conditions.push(eq(fixtures.status, statusParam));
       }
       if (req.query.matchweek && Number(req.query.matchweek) > 0) {
         conditions.push(eq(fixtures.matchweek, Number(req.query.matchweek)));
@@ -2233,7 +2823,7 @@ async function startServer() {
       const rows = await db
         .select()
         .from(fixtures)
-        .where(and(...conditions))
+        .where(conditions.length > 0 ? and(...conditions) : undefined)
         .orderBy(desc(fixtures.matchDate), desc(fixtures.kickoffTime), desc(fixtures.id));
 
       res.json({ fixtures: await enrichFixtures(rows) });
@@ -2948,19 +3538,13 @@ async function startServer() {
 
   app.post('/api/public/chat/access', async (req, res) => {
     try {
-      const { mode, email, password, confirmPassword, displayName, avatarDataUrl } = req.body ?? {};
+      const { mode, email, displayName, avatarDataUrl } = req.body ?? {};
       const authMode = mode === 'signup' ? 'signup' : 'login';
       const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
-      const rawPassword = typeof password === 'string' ? password : '';
-      const rawConfirmPassword = typeof confirmPassword === 'string' ? confirmPassword : '';
       const rawDisplayName = typeof displayName === 'string' ? displayName.trim() : '';
 
       if (!normalizedEmail || normalizedEmail.length > 160 || !EMAIL_REGEX.test(normalizedEmail)) {
         res.status(400).json({ error: 'Please enter a valid email address.' });
-        return;
-      }
-      if (rawPassword.length < 4 || rawPassword.length > 128) {
-        res.status(400).json({ error: 'Password must be at least 4 characters.' });
         return;
       }
 
@@ -2977,8 +3561,6 @@ async function startServer() {
           id: chatParticipants.id,
           email: chatParticipants.email,
           displayName: chatParticipants.displayName,
-          passwordHash: chatParticipants.passwordHash,
-          passwordSalt: chatParticipants.passwordSalt,
           avatarColor: chatParticipants.avatarColor,
           avatarMime: chatParticipants.avatarMime,
           avatarUpdatedAt: chatParticipants.avatarUpdatedAt,
@@ -2992,12 +3574,6 @@ async function startServer() {
           const nextCount = attempt && attempt.resetAt > now ? attempt.count + 1 : 1;
           chatAuthAttempts.set(ipKey, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
           res.status(404).json({ error: 'No account found for this email. Please use Sign Up to create one.' });
-          return;
-        }
-        if (!verifyPassword(rawPassword, existing.passwordHash, existing.passwordSalt)) {
-          const nextCount = attempt && attempt.resetAt > now ? attempt.count + 1 : 1;
-          chatAuthAttempts.set(ipKey, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
-          res.status(401).json({ error: 'Incorrect password for this email address.' });
           return;
         }
 
@@ -3019,10 +3595,6 @@ async function startServer() {
       }
 
       // Sign up mode: create a brand-new chat account
-      if (!rawConfirmPassword || rawConfirmPassword !== rawPassword) {
-        res.status(400).json({ error: 'Passwords do not match. Please confirm your password.' });
-        return;
-      }
       if (existing) {
         res.status(409).json({ error: 'An account with this email already exists. Please use Log In instead.' });
         return;
@@ -3048,7 +3620,6 @@ async function startServer() {
         signupAvatarData = opt.buffer.toString('base64');
         signupAvatarMime = opt.mimeType;
       }
-      const { hash, salt } = hashPassword(rawPassword);
       const colorIdx = crypto.createHash('sha256').update(normalizedEmail).digest()[0] % CHAT_AVATAR_COLORS.length;
       const avatarColor = CHAT_AVATAR_COLORS[colorIdx];
       const avatarUpdatedAt = signupAvatarMime ? new Date() : null;
@@ -3057,8 +3628,8 @@ async function startServer() {
         .values({
           email: normalizedEmail,
           displayName: safeName,
-          passwordHash: hash,
-          passwordSalt: salt,
+          passwordHash: '',
+          passwordSalt: '',
           avatarColor,
           avatarData: signupAvatarData,
           avatarMime: signupAvatarMime,
@@ -3718,7 +4289,9 @@ async function startServer() {
           and(
             eq(fixtures.seasonId, seasonId),
             inArray(fixtures.status, ['full_time', 'live']),
-            inArray(matchEvents.eventType, ['goal', 'penalty_goal'])
+            inArray(matchEvents.eventType, ['goal', 'penalty_goal']),
+            sql`trim(${matchEvents.playerName}) <> ''`,
+            sql`lower(trim(${matchEvents.playerName})) not in ('scorer pending', 'unidentified', 'player')`
           )
         )
         .groupBy(
@@ -4210,7 +4783,9 @@ async function startServer() {
           and(
             eq(fixtures.seasonId, seasonId),
             inArray(fixtures.status, ['full_time', 'live']),
-            inArray(matchEvents.eventType, ['goal', 'penalty_goal'])
+            inArray(matchEvents.eventType, ['goal', 'penalty_goal']),
+            sql`trim(${matchEvents.playerName}) <> ''`,
+            sql`lower(trim(${matchEvents.playerName})) not in ('scorer pending', 'unidentified', 'player')`
           )
         )
         .groupBy(
@@ -5123,6 +5698,13 @@ async function startServer() {
             )[0]?.count ?? 0
           : 0;
 
+        const allLiveCountRow = (
+          await db
+            .select({ count: sql<number>`count(*)::int` })
+            .from(fixtures)
+            .where(eq(fixtures.status, 'live'))
+        )[0];
+
         res.json({
           activeSeason: activeSeason ?? null,
           seasons: allSeasons,
@@ -5134,7 +5716,8 @@ async function startServer() {
             totalMatches: seasonFixtures.length,
             completedMatches: seasonFixtures.filter((f) => f.status === 'full_time').length,
             upcomingMatches: seasonFixtures.filter((f) => f.status === 'scheduled').length,
-            liveMatches: seasonFixtures.filter((f) => f.status === 'live').length,
+            liveMatches: allLiveCountRow?.count ?? seasonFixtures.filter((f) => f.status === 'live').length,
+            seasonLiveMatches: seasonFixtures.filter((f) => f.status === 'live').length,
             pendingResults:
               seasonFixtures.filter((f) => f.status === 'scheduled' || f.status === 'live').length +
               draftResults.length,
@@ -6674,7 +7257,14 @@ async function startServer() {
           .where(eq(fixtures.seasonId, seasonId))
           .orderBy(asc(fixtures.matchweek), asc(fixtures.matchDate), asc(fixtures.kickoffTime));
 
-        const enriched = await enrichFixtures(rows);
+        const enriched = sortAdminFixtures(await enrichFixtures(rows));
+        const liveRowsAllSeasons = await db
+          .select()
+          .from(fixtures)
+          .where(eq(fixtures.status, 'live'))
+          .orderBy(desc(fixtures.matchDate), desc(fixtures.kickoffTime), desc(fixtures.id));
+        const enrichedAllLive = sortAdminFixtures(await enrichFixtures(liveRowsAllSeasons));
+
         const resultRows = await db.select().from(matchResults);
         const resultMap = new Map(resultRows.map((r) => [r.fixtureId, r]));
         const eventRowsRaw = await db.select().from(matchEvents).orderBy(asc(matchEvents.minute), asc(matchEvents.id));
@@ -6706,12 +7296,16 @@ async function startServer() {
             '',
         }));
 
-        res.json({
-          fixtures: enriched.map((fx) => ({
+        const attachDetails = (fxList: typeof enriched) =>
+          fxList.map((fx) => ({
             ...fx,
             resultDetail: resultMap.get(fx.id) ?? null,
             events: eventRows.filter((e) => e.fixtureId === fx.id),
-          })),
+          }));
+
+        res.json({
+          fixtures: attachDetails(enriched),
+          allLiveFixtures: attachDetails(enrichedAllLive),
         });
       } catch (err) {
         console.error('Admin fixtures list error:', err);
@@ -7272,6 +7866,7 @@ async function startServer() {
 
         const { insertedCount, notif } = await db.transaction(async (tx) => {
           const inserted = await tx.insert(fixtures).values(toInsert).returning();
+          const fixtureNoun = inserted.length === 1 ? 'fixture' : 'fixtures';
           await tx.insert(adminActivityLogs).values({
             userId: user.id,
             actorEmail: user.email,
@@ -7279,12 +7874,12 @@ async function startServer() {
             action: 'GENERATE_FIXTURES',
             entityType: 'season',
             entityId: String(sId),
-            summary: `Generated ${inserted.length} ${season.competitionFormat.replace(/_/g, ' ')} fixtures for ${season.name}.`,
+            summary: `Published ${inserted.length} ${season.competitionFormat.replace(/_/g, ' ')} ${fixtureNoun} for ${season.name}.`,
           });
           const n = await dispatchNotification(tx, {
             type: 'new_fixture',
             title: `${season.name} Schedule Released`,
-            message: `${inserted.length} new fixtures generated for ${season.name}.`,
+            message: `${inserted.length} new ${fixtureNoun} published for ${season.name}.`,
             linkUrl: '/fixtures',
             seasonId: sId,
           });
@@ -7999,7 +8594,16 @@ async function startServer() {
             }
           }
 
-          return { notif, extraNotifs, newsPublished };
+          let seasonCompleted = false;
+          if (isConfirm) {
+            const prog = await evaluateCompetitionProgression(tx, fx.seasonId, user.id);
+            if (prog.newsCreated) newsPublished = true;
+            if (prog.seasonCompleted) seasonCompleted = true;
+            for (const qn of prog.qualNotifs) extraNotifs.push(qn);
+            for (const bn of prog.bracketNotifs) extraNotifs.push(bn);
+          }
+
+          return { notif, extraNotifs, newsPublished, seasonCompleted };
         });
 
         broadcastSyncEvent('sync', {
@@ -8009,6 +8613,9 @@ async function startServer() {
         });
         if (txOutcome.newsPublished) {
           broadcastSyncEvent('sync', { scope: 'news', action: 'created', seasonId: fx.seasonId });
+        }
+        if (txOutcome.seasonCompleted) {
+          broadcastSyncEvent('sync', { scope: 'seasons', action: 'champion_declared', seasonId: fx.seasonId });
         }
 
         if (txOutcome.notif) {
@@ -8649,63 +9256,133 @@ async function startServer() {
               return null;
             }
 
-            const rawAssistName =
-              typeof body.assistPlayerName === 'string' ? body.assistPlayerName.trim().slice(0, 120) : '';
-            let nextAssistId = Number(body.assistPlayerId) > 0 ? Number(body.assistPlayerId) : null;
             const teamSquad = squadRows.filter((p) => p.teamId === targetEv.teamId);
-            const matchedSquadAssist = rawAssistName
+            const eventsBeforeGoal = await tx
+              .select()
+              .from(matchEvents)
+              .where(eq(matchEvents.fixtureId, fId));
+            const priorAtMinute = eventsBeforeGoal.filter(
+              (e) => e.id !== eventId && (e.minute < targetEv.minute || (e.minute === targetEv.minute && e.id < eventId))
+            );
+            const statesAtGoal = getFixturePlayerStates({
+              lineups: parsedLineups as unknown as Parameters<typeof getFixturePlayerStates>[0]['lineups'],
+              events: priorAtMinute,
+              squadPlayers: teamSquad,
+              teamId: targetEv.teamId,
+              isHome: targetEv.teamId === fx.homeTeamId,
+            });
+
+            // 1. Optional scorer edit (allows assigning a previously unidentified goal scorer)
+            const hasScorerPatch = body.playerName !== undefined || body.playerId !== undefined;
+            let nextScorerId = targetEv.playerId;
+            let nextScorerName = targetEv.playerName;
+            let matchedSquadScorer = teamSquad.find(
+              (p) =>
+                (targetEv.playerId && p.id === targetEv.playerId) ||
+                (targetEv.playerName &&
+                  (p.fullName.trim().toLowerCase() === targetEv.playerName.trim().toLowerCase() ||
+                    (p.jerseyName || '').trim().toLowerCase() === targetEv.playerName.trim().toLowerCase()))
+            );
+
+            if (hasScorerPatch) {
+              const rawScorerName =
+                typeof body.playerName === 'string' ? body.playerName.trim().slice(0, 120) : '';
+              let candScorerId = Number(body.playerId) > 0 ? Number(body.playerId) : null;
+              matchedSquadScorer =
+                rawScorerName || candScorerId
+                  ? teamSquad.find(
+                      (p) =>
+                        (candScorerId && p.id === candScorerId) ||
+                        (rawScorerName &&
+                          (p.fullName.trim().toLowerCase() === rawScorerName.toLowerCase() ||
+                            (p.jerseyName || '').trim().toLowerCase() === rawScorerName.toLowerCase()))
+                    )
+                  : undefined;
+              if (matchedSquadScorer) candScorerId = matchedSquadScorer.id;
+              const resolvedScorerName = matchedSquadScorer?.fullName || rawScorerName;
+
+              if (resolvedScorerName) {
+                if (statesAtGoal.isSentOff(candScorerId, resolvedScorerName)) {
+                  validationError = `${resolvedScorerName} had already been sent off before this event.`;
+                  return null;
+                }
+                if (
+                  (ON_PITCH_RESTRICTED_EVENT_TYPES as string[]).includes(targetEv.eventType) &&
+                  statesAtGoal.hasConfirmedLineup &&
+                  !statesAtGoal.isOnPitch(candScorerId, resolvedScorerName)
+                ) {
+                  validationError = `${resolvedScorerName} is on the substitute bench and cannot record this on-pitch event.`;
+                  return null;
+                }
+                nextScorerId = candScorerId;
+                nextScorerName = resolvedScorerName;
+              } else {
+                nextScorerId = null;
+                nextScorerName = '';
+              }
+            }
+
+            // 2. Assister edit (default keep existing if assistPlayerName wasn't sent, or update if sent)
+            const hasAssistPatch =
+              body.assistPlayerName !== undefined || body.assistPlayerId !== undefined;
+            const rawAssistName = hasAssistPatch
+              ? typeof body.assistPlayerName === 'string'
+                ? body.assistPlayerName.trim().slice(0, 120)
+                : ''
+              : (targetEv.assistPlayerName || '').trim();
+            let nextAssistId = hasAssistPatch
+              ? Number(body.assistPlayerId) > 0
+                ? Number(body.assistPlayerId)
+                : null
+              : targetEv.assistPlayerId;
+
+            const matchedSquadAssist = rawAssistName || nextAssistId
               ? teamSquad.find(
                   (p) =>
                     (nextAssistId && p.id === nextAssistId) ||
-                    p.fullName.trim().toLowerCase() === rawAssistName.toLowerCase() ||
-                    (p.jerseyName || '').trim().toLowerCase() === rawAssistName.toLowerCase()
+                    (rawAssistName &&
+                      (p.fullName.trim().toLowerCase() === rawAssistName.toLowerCase() ||
+                        (p.jerseyName || '').trim().toLowerCase() === rawAssistName.toLowerCase()))
                 )
               : undefined;
             if (matchedSquadAssist) nextAssistId = matchedSquadAssist.id;
 
             const finalAssistDisplay = rawAssistName
               ? resolveShortJerseyName(matchedSquadAssist?.fullName || rawAssistName, matchedSquadAssist?.jerseyName)
-              : '';
+              : matchedSquadAssist
+                ? resolveShortJerseyName(matchedSquadAssist.fullName, matchedSquadAssist.jerseyName)
+                : '';
 
             if (finalAssistDisplay) {
               if (
-                (nextAssistId && targetEv.playerId && nextAssistId === targetEv.playerId) ||
-                (targetEv.playerName &&
-                  finalAssistDisplay.toLowerCase() === targetEv.playerName.trim().toLowerCase())
+                (nextAssistId && nextScorerId && nextAssistId === nextScorerId) ||
+                (nextScorerName &&
+                  finalAssistDisplay.toLowerCase() ===
+                    resolveShortJerseyName(nextScorerName, matchedSquadScorer?.jerseyName).toLowerCase())
               ) {
                 validationError = 'A player cannot assist their own goal.';
                 return null;
               }
-              const eventsBeforeGoal = await tx
-                .select()
-                .from(matchEvents)
-                .where(eq(matchEvents.fixtureId, fId));
-              const priorAtMinute = eventsBeforeGoal.filter(
-                (e) => e.id !== eventId && (e.minute < targetEv.minute || (e.minute === targetEv.minute && e.id < eventId))
-              );
-              const statesAtGoal = getFixturePlayerStates({
-                lineups: parsedLineups as unknown as Parameters<typeof getFixturePlayerStates>[0]['lineups'],
-                events: priorAtMinute,
-                squadPlayers: teamSquad,
-                teamId: targetEv.teamId,
-                isHome: targetEv.teamId === fx.homeTeamId,
-              });
-              if (statesAtGoal.isSentOff(nextAssistId, matchedSquadAssist?.fullName || rawAssistName)) {
-                validationError = `${rawAssistName} had already been sent off before this goal.`;
-                return null;
-              }
-              if (
-                statesAtGoal.hasConfirmedLineup &&
-                !statesAtGoal.isOnPitch(nextAssistId, matchedSquadAssist?.fullName || rawAssistName)
-              ) {
-                validationError = `${rawAssistName} is on the substitute bench and cannot record an assist.`;
-                return null;
+              if (hasAssistPatch) {
+                if (statesAtGoal.isSentOff(nextAssistId, matchedSquadAssist?.fullName || finalAssistDisplay)) {
+                  validationError = `${finalAssistDisplay} had already been sent off before this goal.`;
+                  return null;
+                }
+                if (
+                  statesAtGoal.hasConfirmedLineup &&
+                  !statesAtGoal.isOnPitch(nextAssistId, matchedSquadAssist?.fullName || finalAssistDisplay)
+                ) {
+                  validationError = `${finalAssistDisplay} is on the substitute bench and cannot record an assist.`;
+                  return null;
+                }
               }
             }
 
             await tx
               .update(matchEvents)
               .set({
+                playerId: nextScorerId,
+                playerName: nextScorerName,
                 assistPlayerId: finalAssistDisplay ? nextAssistId : null,
                 assistPlayerName: finalAssistDisplay,
               })
@@ -8717,11 +9394,9 @@ async function startServer() {
 
             const teamObj = targetEv.teamId === fx.homeTeamId ? homeTeam : awayTeam;
             const oppObj = targetEv.teamId === fx.homeTeamId ? awayTeam : homeTeam;
-            const matchedScorer = teamSquad.find(
-              (p) =>
-                (targetEv.playerId && p.id === targetEv.playerId) ||
-                p.fullName.trim().toLowerCase() === (targetEv.playerName || '').trim().toLowerCase()
-            );
+            const scorerJerseyDisplay = nextScorerName
+              ? resolveShortJerseyName(nextScorerName, matchedSquadScorer?.jerseyName)
+              : '';
             const builtPair = buildAutoCommentaryItems({
               id: goalCommId,
               eventType: targetEv.eventType,
@@ -8730,9 +9405,9 @@ async function startServer() {
               teamId: targetEv.teamId,
               teamName: teamObj?.name ?? 'Team',
               opponentTeamName: oppObj?.name ?? 'Opponent',
-              playerId: targetEv.playerId,
-              playerName: targetEv.playerName,
-              shirtNumber: matchedScorer?.shirtNumber ?? null,
+              playerId: nextScorerId,
+              playerName: scorerJerseyDisplay,
+              shirtNumber: matchedSquadScorer?.shirtNumber ?? null,
               assistPlayerName: finalAssistDisplay,
               assistShirtNumber: matchedSquadAssist?.shirtNumber ?? null,
               subReason:
@@ -8749,7 +9424,7 @@ async function startServer() {
                 (c) =>
                   Number(c.minute) === targetEv.minute &&
                   Number(c.teamId) === targetEv.teamId &&
-                  (c.type === 'goal' || c.type === 'penalty_goal')
+                  (c.type === 'goal' || c.type === 'penalty_goal' || c.type === 'own_goal')
               );
               if (goalIdx >= 0) {
                 existingComm[goalIdx] = { ...existingComm[goalIdx], id: goalCommId };
@@ -8757,6 +9432,9 @@ async function startServer() {
             }
 
             if (goalIdx >= 0) {
+              if (builtPair[0]) {
+                existingComm[goalIdx] = builtPair[0] as unknown as Record<string, unknown>;
+              }
               if (builtPair[1]) {
                 existingComm.splice(goalIdx, 0, builtPair[1] as unknown as Record<string, unknown>);
               }
@@ -8769,9 +9447,10 @@ async function startServer() {
 
             nextMinute = fx.status === 'live' ? currentMinute : (fx.liveMinute ?? nextMinute);
             nextPeriod = fx.livePeriod || nextPeriod;
+            const labelScorer = nextScorerName || 'Scorer Pending';
             summary = finalAssistDisplay
-              ? `Added/updated assist by ${finalAssistDisplay} on ${targetEv.playerName || 'goal'} (${targetEv.displayMinute || targetEv.minute + "'"}).`
-              : `Cleared assist on ${targetEv.playerName || 'goal'} (${targetEv.displayMinute || targetEv.minute + "'"}).`;
+              ? `Updated event details: ${labelScorer} (Assist: ${finalAssistDisplay}) at ${targetEv.displayMinute || targetEv.minute + "'"}.`
+              : `Updated event details: ${labelScorer} at ${targetEv.displayMinute || targetEv.minute + "'"}.`;
           } else if (actionType === 'remove_event') {
             const eventIdToRemove = Number(body.eventId);
             if (!Number.isInteger(eventIdToRemove) || eventIdToRemove <= 0) {
@@ -9058,7 +9737,7 @@ async function startServer() {
 
             const playerJerseyDisplay = playerName
               ? resolveShortJerseyName(playerName, matchedSquadPlayer?.jerseyName || matchedStatePlayer?.jerseyName)
-              : teamObj?.shortName || 'Player';
+              : '';
             const assistJerseyDisplay = assistPlayerName
               ? resolveShortJerseyName(assistPlayerName, matchedSquadAssist?.jerseyName || matchedStateAssist?.jerseyName)
               : '';
@@ -9258,6 +9937,7 @@ async function startServer() {
                   : null;
 
           let leaderNewsCreated = false;
+          let seasonCompleted = false;
           if (beforeStandingsState && isEndMatch) {
             const afterStandingsState = await getEffectiveSeasonStandingsWithLive(tx, fx.seasonId);
             const leaderRes = await checkAndNotifyTableLeaderChange(tx, {
@@ -9278,10 +9958,19 @@ async function startServer() {
             }
           }
 
+          if (isEndMatch || isEditOnFullTime) {
+            const prog = await evaluateCompetitionProgression(tx, fx.seasonId, user.id);
+            if (prog.newsCreated) leaderNewsCreated = true;
+            if (prog.seasonCompleted) seasonCompleted = true;
+            for (const qn of prog.qualNotifs) extraNotifs.push(qn);
+            for (const bn of prog.bracketNotifs) extraNotifs.push(bn);
+          }
+
           return {
             notif,
             extraNotifs,
             leaderNewsCreated,
+            seasonCompleted,
             isEditOnFullTime,
             nextMinute,
             nextPeriod,
@@ -9309,6 +9998,9 @@ async function startServer() {
         });
         if (outcome.leaderNewsCreated) {
           broadcastSyncEvent('sync', { scope: 'news', action: 'created', seasonId: fx.seasonId });
+        }
+        if (outcome.seasonCompleted) {
+          broadcastSyncEvent('sync', { scope: 'seasons', action: 'champion_declared', seasonId: fx.seasonId });
         }
         if (outcome.notif) {
           void sendWebPushBroadcast(outcome.notif);
@@ -10506,6 +11198,8 @@ async function startServer() {
           invitation: created,
           emailSent: emailResult.emailSent,
           requiresEmailProvider: emailResult.requiresEmailProvider,
+          provider: emailResult.provider,
+          senderEmail: emailResult.senderEmail,
           message: emailResult.message,
         });
       } catch (err) {

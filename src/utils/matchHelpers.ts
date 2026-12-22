@@ -1022,9 +1022,48 @@ function formatCommentaryPlayerTag(name?: string, shirtNumber?: number | null): 
   return trimmed;
 }
 
+export function sortAdminFixtures<
+  T extends { status: string; matchDate: string; kickoffTime?: string | null; id?: number }
+>(list: T[]): T[] {
+  const statusRank: Record<string, number> = {
+    live: 0,
+    scheduled: 1,
+    full_time: 2,
+    postponed: 3,
+    cancelled: 4,
+  };
+  return [...list].sort((a, b) => {
+    const rankA = statusRank[a.status] ?? 5;
+    const rankB = statusRank[b.status] ?? 5;
+    if (rankA !== rankB) return rankA - rankB;
+
+    const dateA = String(a.matchDate || '');
+    const dateB = String(b.matchDate || '');
+    const timeA = String(a.kickoffTime || '');
+    const timeB = String(b.kickoffTime || '');
+
+    // Latest played first for full_time (and cancelled)
+    if (a.status === 'full_time' || a.status === 'cancelled') {
+      if (dateA !== dateB) return dateB.localeCompare(dateA);
+      if (timeA !== timeB) return timeB.localeCompare(timeA);
+      return Number(b.id ?? 0) - Number(a.id ?? 0);
+    }
+
+    // Live and Scheduled: earliest/active first
+    if (dateA !== dateB) return dateA.localeCompare(dateB);
+    if (timeA !== timeB) return timeA.localeCompare(timeB);
+    return Number(a.id ?? 0) - Number(b.id ?? 0);
+  });
+}
+
 export function buildAutoCommentaryItems(params: AutoCommentaryParams): MatchCommentaryItem[] {
   const rawPlayer = (params.playerName || '').trim();
-  const player = rawPlayer ? formatCommentaryPlayerTag(rawPlayer, params.shirtNumber) : 'Player';
+  const hasNamedPlayer =
+    Boolean(rawPlayer) &&
+    rawPlayer.toLowerCase() !== 'scorer pending' &&
+    rawPlayer.toLowerCase() !== 'unidentified' &&
+    rawPlayer.toLowerCase() !== 'player';
+  const player = hasNamedPlayer ? formatCommentaryPlayerTag(rawPlayer, params.shirtNumber) : 'Player';
   const team = (params.teamName || '').trim() || 'Team';
   const oppTeam = (params.opponentTeamName || '').trim() || 'the opposition';
   const rawAssist = (params.assistPlayerName || '').trim();
@@ -1045,7 +1084,9 @@ export function buildAutoCommentaryItems(params: AutoCommentaryParams): MatchCom
         {
           ...base,
           type: 'goal',
-          text: `GOAL!! ${player} scores for ${team}.`,
+          text: hasNamedPlayer
+            ? `GOAL!! ${player} scores for ${team}.`
+            : `GOAL!! ${team} score! (Scorer to be confirmed)`,
         },
       ];
       if (assist) {
@@ -1064,7 +1105,9 @@ export function buildAutoCommentaryItems(params: AutoCommentaryParams): MatchCom
         {
           ...base,
           type: 'penalty_goal',
-          text: `GOAL!! ${player} converts from the penalty spot for ${team}.`,
+          text: hasNamedPlayer
+            ? `GOAL!! ${player} converts from the penalty spot for ${team}.`
+            : `GOAL!! ${team} convert from the penalty spot! (Scorer to be confirmed)`,
         },
       ];
       if (assist) {
@@ -1091,7 +1134,9 @@ export function buildAutoCommentaryItems(params: AutoCommentaryParams): MatchCom
         {
           ...base,
           type: 'own_goal',
-          text: `OWN GOAL! ${player} inadvertently turns the ball into his own net (${team}).`,
+          text: hasNamedPlayer
+            ? `OWN GOAL! ${player} inadvertently turns the ball into his own net (${team}).`
+            : `OWN GOAL! ${team} concede an own goal. (Player to be confirmed)`,
         },
       ];
     case 'yellow_card':

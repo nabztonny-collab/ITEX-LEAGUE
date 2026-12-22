@@ -40,7 +40,7 @@ export function ItexLogo({ size = 40, branding, variant = 'default', zoomable = 
                 }
               : undefined
           }
-          className={`inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 shadow-sm ${
+          className={`inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 bg-white shadow-sm ring-1 ring-white/20 ${
             zoomable ? 'cursor-zoom-in' : ''
           }`}
         >
@@ -52,7 +52,7 @@ export function ItexLogo({ size = 40, branding, variant = 'default', zoomable = 
             decoding="async"
             fetchPriority="high"
             onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover scale-[1.04]"
+            className="w-full h-full object-cover object-center rounded-full scale-[1.03]"
           />
         </span>
         {zoomable && (

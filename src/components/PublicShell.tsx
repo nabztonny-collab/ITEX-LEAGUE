@@ -145,29 +145,34 @@ export function PublicShell({
       style={isDark ? { backgroundColor: branding.primaryBg || '#071428' } : undefined}
       className="itex-public-site min-h-screen bg-[#c8cfc9] dark:bg-[#071428] text-slate-900 dark:text-white flex flex-col pb-20 md:pb-0 transition-colors"
     >
-      {/* Desktop Header (3-zone contract) */}
+      {/* Desktop / Tablet Header (always keeps Logo, Nav, Season, Theme, Alerts & Menu visible) */}
       <header
         style={isDark ? { backgroundColor: `${branding.primaryBg || '#071428'}F2` } : undefined}
-        className="hidden md:block sticky top-0 z-40 bg-white/95 dark:bg-[#071428]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#162C50]"
+        className="hidden md:block sticky top-0 z-40 w-full bg-white/95 dark:bg-[#071428]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#162C50]"
       >
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Brand wordmark */}
+        <div className="w-full max-w-[1440px] mx-auto px-4 lg:px-6 h-16 flex items-center justify-between gap-2 lg:gap-4">
+          {/* Zone 1: Brand badge + wordmark */}
           <button
             type="button"
             onClick={() => navTo('/')}
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left group"
           >
-            <ItexLogo size={36} branding={branding} variant={isDark ? 'dark' : 'light'} />
+            <span className="inline-flex items-center justify-center w-9 h-9 rounded-full overflow-hidden shrink-0">
+              <ItexLogo size={36} branding={branding} variant={isDark ? 'dark' : 'light'} />
+            </span>
             <span
               style={isDark ? { color: branding.highlightColor || '#F5C518' } : undefined}
-              className="font-display text-2xl font-extrabold tracking-wide text-[#0A2558] dark:text-[#F5C518] group-hover:text-[#1D6FF2] dark:group-hover:text-white transition-colors"
+              className="font-display text-xl xl:text-2xl font-extrabold tracking-wide text-[#0A2558] dark:text-[#F5C518] group-hover:text-[#1D6FF2] dark:group-hover:text-white transition-colors"
             >
               {branding.leagueName || 'ITEX LEAGUE'}
             </span>
           </button>
 
-          {/* Zone 2: Concise single-line navigation links */}
-          <nav className="flex items-center gap-1 lg:gap-1.5 text-sm font-medium">
+          {/* Zone 2: Concise single-line navigation links (scrollable if space tight so Zone 3 never clips) */}
+          <nav
+            aria-label="Primary Navigation"
+            className="hidden lg:flex min-w-0 flex-1 items-center justify-center gap-0.5 xl:gap-1.5 text-[13px] xl:text-sm font-medium overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
             {navItems.map((item) => {
               const isLiveLink = item.path === '/live';
               const isNewsLink = item.path === '/news';
@@ -184,7 +189,7 @@ export function PublicShell({
                       ? { backgroundColor: branding.accentColor || '#1D6FF2' }
                       : undefined
                   }
-                  className={`whitespace-nowrap shrink-0 px-3 py-1.5 rounded-lg transition-colors inline-flex items-center gap-1.5 ${
+                  className={`whitespace-nowrap shrink-0 px-2 xl:px-3 py-1.5 rounded-lg transition-colors inline-flex items-center gap-1 ${
                     active
                       ? 'font-bold text-white shadow-sm'
                       : 'text-slate-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-[#13294E] hover:text-[#1D6FF2] dark:hover:text-white'
@@ -212,15 +217,15 @@ export function PublicShell({
             })}
           </nav>
 
-          {/* Zone 3: Season + Theme Toggle + Alerts */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Zone 3: Season + Theme Toggle + Alerts + Menu (never hidden or clipped in any desktop/fullscreen view) */}
+          <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
             {seasons.length > 0 && (
               <select
                 aria-label="Select Season"
                 value={selectedSeasonId ?? ''}
                 onChange={(e) => onSelectSeason(Number(e.target.value))}
                 style={isDark ? { backgroundColor: branding.secondaryBg || '#0E2242' } : undefined}
-                className="bg-slate-100 dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] text-slate-900 dark:text-white text-xs font-semibold rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[#1D6FF2]"
+                className="max-w-[132px] xl:max-w-[168px] truncate bg-slate-100 dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] text-slate-900 dark:text-white text-xs font-semibold rounded-lg px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-[#1D6FF2]"
               >
                 {seasons.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -235,7 +240,7 @@ export function PublicShell({
               aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
               title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
               style={isDark ? { backgroundColor: branding.secondaryBg || '#0E2242' } : undefined}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg bg-slate-100 dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] text-slate-700 dark:text-amber-300 hover:text-[#1D6FF2] dark:hover:text-white hover:border-[#1D6FF2] transition-colors"
+              className="min-h-[38px] min-w-[38px] shrink-0 flex items-center justify-center rounded-lg bg-slate-100 dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] text-slate-700 dark:text-amber-300 hover:text-[#1D6FF2] dark:hover:text-white hover:border-[#1D6FF2] transition-colors"
             >
               {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -243,8 +248,9 @@ export function PublicShell({
               type="button"
               onClick={onOpenNotifications}
               aria-label="League alerts"
+              title="League alerts"
               style={isDark ? { backgroundColor: branding.secondaryBg || '#0E2242' } : undefined}
-              className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg bg-slate-100 dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] text-slate-700 dark:text-slate-200 hover:text-[#1D6FF2] dark:hover:text-white hover:border-[#1D6FF2] transition-colors"
+              className="relative min-h-[38px] min-w-[38px] shrink-0 flex items-center justify-center rounded-lg bg-slate-100 dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] text-slate-700 dark:text-slate-200 hover:text-[#1D6FF2] dark:hover:text-white hover:border-[#1D6FF2] transition-colors"
             >
               <Bell className="w-4 h-4" />
               {unreadCount > 0 && (
@@ -255,6 +261,16 @@ export function PublicShell({
                   {unreadCount > 9 ? '9+' : unreadCount}
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMoreOpen(true)}
+              aria-label="Open menu"
+              title="Open menu"
+              style={isDark ? { backgroundColor: branding.secondaryBg || '#0E2242' } : undefined}
+              className="min-h-[38px] min-w-[38px] shrink-0 flex items-center justify-center rounded-lg bg-slate-100 dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] text-slate-700 dark:text-slate-200 hover:text-[#1D6FF2] dark:hover:text-white hover:border-[#1D6FF2] transition-colors"
+            >
+              <Menu className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -281,7 +297,9 @@ export function PublicShell({
               onClick={() => navTo('/')}
               className="flex items-center gap-2 min-h-[44px]"
             >
-              <ItexLogo size={30} branding={branding} variant={isDark ? 'dark' : 'light'} />
+              <span className="inline-flex items-center justify-center w-[30px] h-[30px] rounded-full overflow-hidden shrink-0">
+                <ItexLogo size={30} branding={branding} variant={isDark ? 'dark' : 'light'} />
+              </span>
             </button>
           )}
           <span className="font-display text-lg font-extrabold tracking-wide text-slate-900 dark:text-white truncate">
@@ -541,13 +559,21 @@ export function PublicShell({
         </div>
       </nav>
 
-      {/* Mobile "More" Sheet / Drawer */}
+      {/* Unified Menu Sheet / Drawer (available across mobile, tablet, desktop & fullscreen) */}
       {moreOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end md:items-center justify-center">
-          <div className="w-full max-w-md bg-white dark:bg-[#0A1A36] border-t md:border border-slate-200 dark:border-[#1C355E] rounded-t-2xl md:rounded-2xl p-5 pb-8">
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end md:items-center justify-center p-0 md:p-4"
+          onClick={() => setMoreOpen(false)}
+        >
+          <div
+            className="w-full max-w-md max-h-[88vh] overflow-y-auto bg-white dark:bg-[#0A1A36] border-t md:border border-slate-200 dark:border-[#1C355E] rounded-t-2xl md:rounded-2xl p-5 pb-8"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <ItexLogo size={28} branding={branding} variant={isDark ? 'dark' : 'light'} />
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex items-center justify-center w-7 h-7 rounded-full overflow-hidden shrink-0">
+                  <ItexLogo size={28} branding={branding} variant={isDark ? 'dark' : 'light'} />
+                </span>
                 <span
                   style={isDark ? { color: branding.highlightColor || '#F5C518' } : undefined}
                   className="font-display text-lg font-bold text-[#0A2558] dark:text-[#F5C518]"
@@ -558,7 +584,8 @@ export function PublicShell({
               <button
                 type="button"
                 onClick={() => setMoreOpen(false)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#13294E]"
+                aria-label="Close menu"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#13294E]"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -586,16 +613,61 @@ export function PublicShell({
               </div>
             )}
 
+            <div className="grid grid-cols-2 gap-2.5 mb-3">
+              <button
+                type="button"
+                onClick={() => {
+                  toggleTheme();
+                }}
+                className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] hover:border-[#1D6FF2] flex items-center gap-2 text-left transition-colors"
+              >
+                {isDark ? (
+                  <Sun className="w-4 h-4 text-amber-400 shrink-0" />
+                ) : (
+                  <Moon className="w-4 h-4 text-[#1D6FF2] shrink-0" />
+                )}
+                <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                  {isDark ? 'Light Mode' : 'Dark Mode'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onOpenNotifications();
+                }}
+                className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0E2242] border border-slate-200 dark:border-[#1B335C] hover:border-[#1D6FF2] flex items-center gap-2 text-left transition-colors"
+              >
+                <Bell className="w-4 h-4 text-[#1D6FF2] dark:text-[#F5C518] shrink-0" />
+                <span className="text-xs font-bold text-slate-900 dark:text-white flex-1 truncate">
+                  Alerts
+                </span>
+                {unreadCount > 0 && (
+                  <span
+                    style={{ backgroundColor: branding.highlightColor || '#F5C518' }}
+                    className="min-w-[18px] h-[18px] px-1 rounded-full text-[#071428] text-[10px] font-extrabold font-mono-tabular inline-flex items-center justify-center"
+                  >
+                    {unreadCount > 9 ? '9+' : unreadCount}
+                  </span>
+                )}
+              </button>
+            </div>
+
             <div className="grid grid-cols-2 gap-2.5">
               {[
+                { label: content.navLabels.home || 'Home', path: '/', icon: Home },
+                { label: content.navLabels.fixtures || 'Fixtures', path: '/fixtures', icon: Calendar },
                 { label: 'Live Matches', path: '/live', icon: Radio },
                 { label: `Match ${content.navLabels.results || 'Results'}`, path: '/results', icon: Award },
+                { label: `${content.navLabels.table || 'Table'}`, path: '/table', icon: ModernTrophyIcon },
+                { label: `${content.navLabels.teams || 'Teams'}`, path: '/teams', icon: Users },
                 { label: 'Statistics Centre', path: '/stats', icon: BarChart3 },
                 { label: `${content.navLabels.news || 'News'} & Updates`, path: '/news', icon: Newspaper },
                 { label: `${content.navLabels.seasons || 'Seasons'} Archive`, path: '/seasons', icon: History },
               ].map((item) => {
                 const Icon = item.icon;
                 const active = isActive(item.path);
+                const isLiveItem = item.path === '/live' && liveCount > 0;
                 const isNewsItem = item.path === '/news' && unreadNewsCount > 0;
                 return (
                   <button
@@ -608,24 +680,33 @@ export function PublicShell({
                         ? { backgroundColor: branding.accentColor || '#1D6FF2' }
                         : undefined
                     }
-                    className={`min-h-[52px] px-4 py-3 rounded-xl border text-left flex items-center gap-2.5 transition-colors ${
+                    className={`min-h-[48px] px-3.5 py-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-colors ${
                       active
                         ? 'border-transparent text-white shadow-sm'
                         : 'bg-slate-50 dark:bg-[#0E2242] border-slate-200 dark:border-[#1B335C] hover:border-[#1D6FF2]'
                     }`}
                   >
                     <Icon
-                      className={`w-5 h-5 shrink-0 ${
-                        active ? 'text-white' : 'text-[#1D6FF2] dark:text-[#F5C518]'
+                      className={`w-4 h-4 shrink-0 ${
+                        active
+                          ? 'text-white'
+                          : isLiveItem
+                            ? 'text-rose-500 animate-pulse'
+                            : 'text-[#1D6FF2] dark:text-[#F5C518]'
                       }`}
                     />
                     <span
-                      className={`text-sm flex-1 ${
+                      className={`text-xs sm:text-sm flex-1 truncate ${
                         active ? 'font-bold text-white' : 'font-semibold text-slate-900 dark:text-white'
                       }`}
                     >
                       {item.label}
                     </span>
+                    {isLiveItem && (
+                      <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold font-mono-tabular inline-flex items-center justify-center">
+                        {liveCount > 9 ? '9+' : liveCount}
+                      </span>
+                    )}
                     {isNewsItem && (
                       <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#F5C518] text-[#071428] text-[10px] font-extrabold font-mono-tabular inline-flex items-center justify-center">
                         {unreadNewsCount > 9 ? '9+' : unreadNewsCount}
@@ -641,10 +722,10 @@ export function PublicShell({
                     setMoreOpen(false);
                     onOpenReview();
                   }}
-                  className="min-h-[52px] px-4 py-3 rounded-xl bg-amber-50 dark:bg-[#13294E] border border-amber-300/70 dark:border-[#F5C518]/40 hover:border-[#F5C518] text-left flex items-center gap-2.5"
+                  className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-[#13294E] border border-amber-300/70 dark:border-[#F5C518]/40 hover:border-[#F5C518] text-left flex items-center gap-2.5"
                 >
-                  <Star className="w-5 h-5 text-amber-500 dark:text-[#F5C518] fill-current shrink-0" />
-                  <span className="text-sm font-semibold text-slate-900 dark:text-white flex-1">Rate App</span>
+                  <Star className="w-4 h-4 text-amber-500 dark:text-[#F5C518] fill-current shrink-0" />
+                  <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white flex-1">Rate App</span>
                 </button>
               )}
             </div>

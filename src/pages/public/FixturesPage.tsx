@@ -41,27 +41,36 @@ export function FixturesPage({
     setStatusFilter(initialStatus);
   }, [initialStatus]);
 
+  const isGlobalLiveView = statusFilter === 'live';
+
   useEffect(() => {
-    if (!selectedSeasonId) return;
+    if (!isGlobalLiveView && !selectedSeasonId) return;
     const controller = new AbortController();
     setLoading((prev) => (fixtures.length === 0 ? true : prev));
     setError('');
 
     const loadFixtures = () => {
-      const params = new URLSearchParams({ seasonId: String(selectedSeasonId) });
+      const params = new URLSearchParams();
+      if (!isGlobalLiveView && selectedSeasonId) {
+        params.set('seasonId', String(selectedSeasonId));
+      }
       if (statusFilter !== 'all') params.set('status', statusFilter);
       if (teamFilter) params.set('teamId', teamFilter);
       if (matchweekFilter) params.set('matchweek', matchweekFilter);
       if (dateFilter) params.set('date', dateFilter);
 
-      void Promise.all([
+      const requests: [Promise<{ fixtures?: FixtureItem[] } | null>, Promise<{ teams?: TeamDetail[] } | null>] = [
         safeFetchJson<{ fixtures?: FixtureItem[] }>(`/api/public/fixtures?${params.toString()}`, {
           signal: controller.signal,
         }),
-        safeFetchJson<{ teams?: TeamDetail[] }>(`/api/public/teams?seasonId=${selectedSeasonId}`, {
-          signal: controller.signal,
-        }),
-      ])
+        selectedSeasonId
+          ? safeFetchJson<{ teams?: TeamDetail[] }>(`/api/public/teams?seasonId=${selectedSeasonId}`, {
+              signal: controller.signal,
+            })
+          : Promise.resolve(null),
+      ];
+
+      void Promise.all(requests)
         .then(([fxRes, tmRes]) => {
           if (controller.signal.aborted) return;
           if (fxRes) setFixtures(fxRes.fixtures || []);
@@ -84,7 +93,7 @@ export function FixturesPage({
       if (intervalId) window.clearInterval(intervalId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedSeasonId, statusFilter, teamFilter, matchweekFilter, dateFilter, syncVersion]);
+  }, [isGlobalLiveView, selectedSeasonId, statusFilter, teamFilter, matchweekFilter, dateFilter, syncVersion]);
 
   const matchweeks = useMemo(() => {
     const set = new Set<number>();
@@ -114,25 +123,29 @@ export function FixturesPage({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-wide">
-            Fixtures Schedule
+            {isGlobalLiveView ? 'Live Matches Center' : 'Fixtures Schedule'}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5">
-            Select any match card for lineups, events, venues, and head-to-head records.
+            {isGlobalLiveView
+              ? 'Showing all live matches in play across every active competition and tournament.'
+              : 'Select any match card for lineups, events, venues, and head-to-head records.'}
           </p>
         </div>
 
-        <select
-          aria-label="Filter by Season"
-          value={selectedSeasonId ?? ''}
-          onChange={(e) => onSelectSeason(Number(e.target.value))}
-          className="min-h-[44px] bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] text-slate-900 dark:text-white text-sm font-semibold rounded-xl px-4"
-        >
-          {seasons.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
+        {!isGlobalLiveView && (
+          <select
+            aria-label="Filter by Season"
+            value={selectedSeasonId ?? ''}
+            onChange={(e) => onSelectSeason(Number(e.target.value))}
+            className="min-h-[44px] bg-white dark:bg-[#0E2242] border border-slate-200 dark:border-[#1E3A6B] text-slate-900 dark:text-white text-sm font-semibold rounded-xl px-4"
+          >
+            {seasons.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
       {/* Status Filter Tabs */}
@@ -257,8 +270,9 @@ export function FixturesPage({
                       }}
                       className="w-full text-left cursor-pointer bg-white dark:bg-[#0E2242] hover:bg-slate-50 dark:hover:bg-[#122B52] text-slate-900 dark:text-white rounded-2xl p-4 shadow-xs border border-slate-200 dark:border-[#1B335C] hover:border-[#1D6FF2] transition-colors"
                     >
-                      <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                        <span>
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
+                        <span className="truncate">
+                          {isGlobalLiveView && fx.seasonName ? `${fx.seasonName} · ` : ''}
                           {formatStageLabel(fx.stage, fx.matchweek)}
                           {fx.groupName ? ` · ${fx.groupName}` : ''}
                         </span>

@@ -1,3 +1,5 @@
+import nodemailer from 'nodemailer';
+
 export interface InviteEmailPayload {
   toEmail: string;
   recipientName?: string;
@@ -10,89 +12,12 @@ export interface InviteEmailPayload {
 export interface EmailDispatchResult {
   emailSent: boolean;
   requiresEmailProvider: boolean;
-  provider: 'resend' | 'none';
+  provider: 'gmail_smtp' | 'resend' | 'none';
+  senderEmail: string;
   message: string;
 }
 
-export async function sendAdminInviteEmail(payload: InviteEmailPayload): Promise<EmailDispatchResult> {
-  const apiKey = (process.env['RESEND_API_KEY'] || '').trim();
-  const fromAddress = (process.env['EMAIL_FROM'] || 'ITEX League Admin <onboarding@resend.dev>').trim();
-
-  if (!apiKey) {
-    return {
-      emailSent: false,
-      requiresEmailProvider: true,
-      provider: 'none',
-      message:
-        'Invitation saved, but automatic email delivery requires RESEND_API_KEY in environment secrets. Configure RESEND_API_KEY to send 6-digit verification codes by email.',
-    };
-  }
-
-  const appUrl = (payload.adminUrl || process.env['APP_URL'] || '').replace(/\/+$/, '');
-  const adminLink = appUrl ? `${appUrl}/admin` : '/admin';
-  const roleLabel = payload.roleName.replace(/_/g, ' ');
-  const greeting = payload.recipientName ? `Hello ${payload.recipientName},` : 'Hello,';
-
-  const html = `
-    <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; background: #0b1220; color: #f8fafc; border-radius: 12px;">
-      <h2 style="margin: 0 0 12px; color: #f5c518;">ITEX League Administration Invitation</h2>
-      <p style="font-size: 14px; line-height: 1.6; color: #cbd5e1;">${greeting}</p>
-      <p style="font-size: 14px; line-height: 1.6; color: #cbd5e1;">
-        <strong>${payload.invitedByEmail}</strong> invited you as a <strong>${roleLabel}</strong> on the ITEX League Administration Portal.
-      </p>
-      <div style="margin: 20px 0; padding: 16px; background: #131f37; border: 1px solid #2b3c5d; border-radius: 10px; text-align: center;">
-        <div style="font-size: 12px; text-transform: uppercase; letter-spacing: 1.5px; color: #94a3b8; margin-bottom: 6px;">6-Digit Verification Code</div>
-        <div style="font-size: 30px; font-weight: 800; letter-spacing: 6px; color: #f5c518;">${payload.verificationCode}</div>
-        <div style="font-size: 12px; color: #94a3b8; margin-top: 8px;">Expires in 15 minutes</div>
-      </div>
-      <p style="font-size: 13px; color: #94a3b8;">
-        Open the Admin Portal (<a href="${adminLink}" style="color: #60a5fa;">${adminLink}</a>), select <strong>Accept Co-Admin Invite</strong>, enter this code, verify the security check, and set your password.
-      </p>
-    </div>
-  `;
-
-  try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: fromAddress,
-        to: [payload.toEmail],
-        subject: 'ITEX League Co-Admin Invitation & Verification Code',
-        html,
-      }),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      console.error('Resend API email failure:', res.status, errText);
-      return {
-        emailSent: false,
-        requiresEmailProvider: false,
-        provider: 'resend',
-        message: `Invitation created, but email provider returned HTTP ${res.status}. Verify RESEND_API_KEY and EMAIL_FROM domain settings.`,
-      };
-    }
-
-    return {
-      emailSent: true,
-      requiresEmailProvider: false,
-      provider: 'resend',
-      message: `6-digit verification code sent via email to ${payload.toEmail}.`,
-    };
-  } catch (err) {
-    console.error('Failed sending invite email:', err);
-    return {
-      emailSent: false,
-      requiresEmailProvider: false,
-      provider: 'resend',
-      message: 'Invitation created, but network request to email provider failed.',
-    };
-  }
-}
+const DEFAULT_LEAGUE_SENDER_EMAIL = 'itexleague@gmail.com';
 
 function escapeHtml(raw: string): string {
   return String(raw || '')
@@ -101,6 +26,226 @@ function escapeHtml(raw: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function getLeagueSenderEmail(): string {
+  return (process.env['GMAIL_USER'] || DEFAULT_LEAGUE_SENDER_EMAIL).trim().toLowerCase();
+}
+
+function getGmailSmtpConfig(): { user: string; pass: string } | null {
+  const pass = (process.env['GMAIL_APP_PASSWORD'] || process.env['SMTP_PASS'] || '').replace(/\s+/g, '').trim();
+  if (!pass) return null;
+  const user = (process.env['GMAIL_USER'] || process.env['SMTP_USER'] || DEFAULT_LEAGUE_SENDER_EMAIL).trim();
+  return { user, pass };
+}
+
+async function dispatchEmail(opts: {
+  to: string[];
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<{
+  ok: boolean;
+  provider: 'gmail_smtp' | 'resend' | 'none';
+  requiresProvider: boolean;
+  senderEmail: string;
+  errorDetail?: string;
+}> {
+  const senderEmail = getLeagueSenderEmail();
+  const gmail = getGmailSmtpConfig();
+
+  // 1. Direct Gmail SMTP transport (sends directly from itexleague@gmail.com to any recipient)
+  if (gmail) {
+    try {
+      const transporter = nodemailer.createTransport({
+        host: process.env['SMTP_HOST'] || 'smtp.gmail.com',
+        port: Number(process.env['SMTP_PORT'] || 465),
+        secure: Number(process.env['SMTP_PORT'] || 465) === 465,
+        auth: {
+          user: gmail.user,
+          pass: gmail.pass,
+        },
+      });
+      await transporter.sendMail({
+        from: `ITEX League <${gmail.user}>`,
+        to: opts.to.join(', '),
+        replyTo: senderEmail,
+        subject: opts.subject,
+        html: opts.html,
+        text: opts.text,
+      });
+      return {
+        ok: true,
+        provider: 'gmail_smtp',
+        requiresProvider: false,
+        senderEmail: gmail.user,
+      };
+    } catch (err) {
+      console.error('Gmail SMTP dispatch failed:', err);
+      const msg = err instanceof Error ? err.message : 'Gmail SMTP authentication/delivery failed.';
+      // Fall through to Resend if RESEND_API_KEY is also present; otherwise report Gmail SMTP error
+      const hasResend = Boolean((process.env['RESEND_API_KEY'] || '').trim());
+      if (!hasResend) {
+        return {
+          ok: false,
+          provider: 'gmail_smtp',
+          requiresProvider: false,
+          senderEmail: gmail.user,
+          errorDetail: msg,
+        };
+      }
+    }
+  }
+
+  // 2. Resend API fallback with itexleague@gmail.com reply-to and safe sender formatting
+  const apiKey = (process.env['RESEND_API_KEY'] || '').trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      provider: 'none',
+      requiresProvider: true,
+      senderEmail,
+      errorDetail:
+        'Configure GMAIL_APP_PASSWORD (for itexleague@gmail.com) or RESEND_API_KEY in environment secrets.',
+    };
+  }
+
+  const configuredFrom = (process.env['EMAIL_FROM'] || '').trim();
+  const safeResendFrom = `ITEX League (${senderEmail}) <onboarding@resend.dev>`;
+  const primaryFrom =
+    configuredFrom && !configuredFrom.toLowerCase().includes('@gmail.com')
+      ? configuredFrom
+      : safeResendFrom;
+
+  const sendViaResend = async (fromAddr: string) =>
+    fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromAddr,
+        reply_to: senderEmail,
+        to: opts.to,
+        subject: opts.subject,
+        html: opts.html,
+        text: opts.text,
+      }),
+    });
+
+  try {
+    let res = await sendViaResend(primaryFrom);
+    if (!res.ok && primaryFrom !== safeResendFrom) {
+      res = await sendViaResend(safeResendFrom);
+    }
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      console.error('Resend API email failure:', res.status, errText);
+      let detail = `Email provider returned HTTP ${res.status}.`;
+      try {
+        const parsed = JSON.parse(errText) as { message?: string };
+        if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+          detail = parsed.message.trim();
+        }
+      } catch {
+        // ignore JSON parse failure
+      }
+      if (detail.toLowerCase().includes('testing emails') || res.status === 403) {
+        detail = `${detail} Add GMAIL_APP_PASSWORD for ${senderEmail} in Secrets to send codes to external Co-Admin emails without Resend domain verification.`;
+      }
+      return {
+        ok: false,
+        provider: 'resend',
+        requiresProvider: false,
+        senderEmail,
+        errorDetail: detail,
+      };
+    }
+
+    return {
+      ok: true,
+      provider: 'resend',
+      requiresProvider: false,
+      senderEmail,
+    };
+  } catch (err) {
+    console.error('Failed network call to email provider:', err);
+    return {
+      ok: false,
+      provider: 'resend',
+      requiresProvider: false,
+      senderEmail,
+      errorDetail: 'Network request to email provider failed.',
+    };
+  }
+}
+
+export async function sendAdminInviteEmail(payload: InviteEmailPayload): Promise<EmailDispatchResult> {
+  const senderEmail = getLeagueSenderEmail();
+  const appUrl = (payload.adminUrl || process.env['APP_URL'] || '').replace(/\/+$/, '');
+  const adminLink = appUrl ? `${appUrl}/admin` : '/admin';
+  const roleLabel = payload.roleName.replace(/_/g, ' ');
+  const greeting = payload.recipientName ? `Hello ${escapeHtml(payload.recipientName)},` : 'Hello,';
+  const safeCode = escapeHtml(payload.verificationCode);
+
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; background: #0b1220; color: #f8fafc; border-radius: 12px; border: 1px solid #1e3a6b;">
+      <h2 style="margin: 0 0 12px; color: #f5c518;">ITEX League Co-Admin Verification Code</h2>
+      <p style="font-size: 14px; line-height: 1.6; color: #cbd5e1;">${greeting}</p>
+      <p style="font-size: 14px; line-height: 1.6; color: #cbd5e1;">
+        <strong>${escapeHtml(payload.invitedByEmail)}</strong> invited you as a <strong>${escapeHtml(roleLabel)}</strong> on the ITEX League Administration Portal.
+      </p>
+      <div style="margin: 20px 0; padding: 16px; background: #131f37; border: 1px solid #2b3c5d; border-radius: 10px; text-align: center;">
+        <div style="font-size: 12px; text-transform: uppercase; letter-spacing: 1.5px; color: #94a3b8; margin-bottom: 6px;">Unique 6-Digit Verification Code</div>
+        <div style="font-size: 32px; font-weight: 800; letter-spacing: 7px; color: #f5c518;">${safeCode}</div>
+        <div style="font-size: 12px; color: #94a3b8; margin-top: 8px;">Expires in 15 minutes</div>
+      </div>
+      <p style="font-size: 13px; color: #94a3b8;">
+        Open the Admin Portal (<a href="${escapeHtml(adminLink)}" style="color: #60a5fa;">${escapeHtml(adminLink)}</a>), select <strong>Accept Co-Admin Invite</strong>, enter this code, verify the security check, and set your password.
+      </p>
+      <p style="font-size: 11px; color: #64748b; margin-top: 16px; border-top: 1px solid #1e293b; padding-top: 10px;">
+        Official ITEX League sender: ${escapeHtml(senderEmail)}
+      </p>
+    </div>
+  `;
+
+  const text = [
+    payload.recipientName ? `Hello ${payload.recipientName},` : 'Hello,',
+    '',
+    `${payload.invitedByEmail} invited you as ${roleLabel} on the ITEX League Administration Portal.`,
+    `Your unique 6-digit verification code is: ${payload.verificationCode}`,
+    'Expires in 15 minutes.',
+    '',
+    `Admin Portal: ${adminLink}`,
+    `Official ITEX League sender: ${senderEmail}`,
+  ].join('\n');
+
+  const res = await dispatchEmail({
+    to: [payload.toEmail],
+    subject: 'ITEX League Co-Admin Verification Code',
+    html,
+    text,
+  });
+
+  if (!res.ok) {
+    return {
+      emailSent: false,
+      requiresEmailProvider: res.requiresProvider,
+      provider: res.provider,
+      senderEmail: res.senderEmail,
+      message: `Invite saved with a new random code, but email could not be delivered from ${res.senderEmail}: ${res.errorDetail}`,
+    };
+  }
+
+  return {
+    emailSent: true,
+    requiresEmailProvider: false,
+    provider: res.provider,
+    senderEmail: res.senderEmail,
+    message: `Random 6-digit verification code sent from ${res.senderEmail} to ${payload.toEmail}.`,
+  };
 }
 
 export interface AppReviewEmailPayload {
@@ -116,8 +261,7 @@ export interface AppReviewEmailPayload {
 }
 
 export async function sendAppReviewEmail(payload: AppReviewEmailPayload): Promise<EmailDispatchResult> {
-  const apiKey = (process.env['RESEND_API_KEY'] || '').trim();
-  const fromAddress = (process.env['EMAIL_FROM'] || 'ITEX League Admin <onboarding@resend.dev>').trim();
+  const senderEmail = getLeagueSenderEmail();
   const recipients = Array.from(
     new Set(
       payload.toEmails
@@ -131,16 +275,8 @@ export async function sendAppReviewEmail(payload: AppReviewEmailPayload): Promis
       emailSent: false,
       requiresEmailProvider: false,
       provider: 'none',
+      senderEmail,
       message: 'No valid Super Admin recipient email configured.',
-    };
-  }
-
-  if (!apiKey) {
-    return {
-      emailSent: false,
-      requiresEmailProvider: true,
-      provider: 'none',
-      message: 'Review saved in database. Configure RESEND_API_KEY to deliver review emails to Super Admins.',
     };
   }
 
@@ -194,7 +330,7 @@ export async function sendAppReviewEmail(payload: AppReviewEmailPayload): Promis
       </div>
 
       <p style="margin: 0; font-size: 12px; color: #94a3b8;">
-        Review all ratings inside the <a href="${adminLink}" style="color: #60a5fa; font-weight: 600;">ITEX Admin Portal &rarr; App Reviews</a>.
+        Review all ratings inside the <a href="${escapeHtml(adminLink)}" style="color: #60a5fa; font-weight: 600;">ITEX Admin Portal &rarr; App Reviews</a>.
       </p>
     </div>
   `;
@@ -211,48 +347,30 @@ export async function sendAppReviewEmail(payload: AppReviewEmailPayload): Promis
     `Open Admin Portal: ${adminLink}`,
   ].join('\n');
 
-  try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: fromAddress,
-        to: recipients,
-        subject: `ITEX App Review: ${starsFilled}/5 Stars (${payload.reviewerName?.trim() || 'Anonymous Fan'})`,
-        html,
-        text,
-      }),
-    });
+  const res = await dispatchEmail({
+    to: recipients,
+    subject: `ITEX App Review: ${starsFilled}/5 Stars (${payload.reviewerName?.trim() || 'Anonymous Fan'})`,
+    html,
+    text,
+  });
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      console.error('Resend API review email failure:', res.status, errText);
-      return {
-        emailSent: false,
-        requiresEmailProvider: false,
-        provider: 'resend',
-        message: `Email provider returned HTTP ${res.status}.`,
-      };
-    }
-
-    return {
-      emailSent: true,
-      requiresEmailProvider: false,
-      provider: 'resend',
-      message: `Review emailed to ${recipients.join(', ')}.`,
-    };
-  } catch (err) {
-    console.error('Failed sending app review email:', err);
+  if (!res.ok) {
     return {
       emailSent: false,
-      requiresEmailProvider: false,
-      provider: 'resend',
-      message: 'Network request to email provider failed.',
+      requiresEmailProvider: res.requiresProvider,
+      provider: res.provider,
+      senderEmail: res.senderEmail,
+      message: res.errorDetail || 'Review saved in database, but email delivery failed.',
     };
   }
+
+  return {
+    emailSent: true,
+    requiresEmailProvider: false,
+    provider: res.provider,
+    senderEmail: res.senderEmail,
+    message: `Review emailed to ${recipients.join(', ')}.`,
+  };
 }
 
 export interface ChatPasswordResetEmailPayload {
@@ -265,19 +383,6 @@ export interface ChatPasswordResetEmailPayload {
 export async function sendChatPasswordResetEmail(
   payload: ChatPasswordResetEmailPayload
 ): Promise<EmailDispatchResult> {
-  const apiKey = (process.env['RESEND_API_KEY'] || '').trim();
-  const fromAddress = (process.env['EMAIL_FROM'] || 'ITEX League <onboarding@resend.dev>').trim();
-
-  if (!apiKey) {
-    return {
-      emailSent: false,
-      requiresEmailProvider: true,
-      provider: 'none',
-      message:
-        'Password reset email delivery requires RESEND_API_KEY in server environment secrets. Please configure RESEND_API_KEY and EMAIL_FROM to send 6-digit recovery codes.',
-    };
-  }
-
   const safeName = escapeHtml(payload.recipientName?.trim() || 'Fan');
   const safeCode = escapeHtml(payload.verificationCode);
   const appUrl = (payload.appUrl || process.env['APP_URL'] || '').replace(/\/+$/, '');
@@ -288,7 +393,7 @@ export async function sendChatPasswordResetEmail(
       <h2 style="margin: 0 0 10px; color: #f5c518; font-size: 20px;">ITEX League Account Recovery</h2>
       <p style="font-size: 14px; line-height: 1.6; color: #cbd5e1; margin: 0 0 12px;">Hello ${safeName},</p>
       <p style="font-size: 14px; line-height: 1.6; color: #cbd5e1; margin: 0 0 16px;">
-        We received a request to reset your Live Chat password. Enter the 6-digit code below to set a new password and recover your account:
+        We received a request to recover your Live Chat account. Enter the 6-digit code below:
       </p>
       <div style="margin: 20px 0; padding: 18px; background: #0e2242; border: 1px solid #2b4c80; border-radius: 10px; text-align: center;">
         <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; color: #94a3b8; margin-bottom: 6px;">6-Digit Recovery Code</div>
@@ -296,7 +401,7 @@ export async function sendChatPasswordResetEmail(
         <div style="font-size: 12px; color: #94a3b8; margin-top: 8px;">Expires in 15 minutes</div>
       </div>
       <p style="font-size: 12px; line-height: 1.5; color: #94a3b8; margin: 0;">
-        If you did not request a password reset, you can safely ignore this email—your account remains secure. Return to <a href="${escapeHtml(homeLink)}" style="color: #60a5fa;">ITEX League</a> to enter this code.
+        Return to <a href="${escapeHtml(homeLink)}" style="color: #60a5fa;">ITEX League</a> to enter this code.
       </p>
     </div>
   `;
@@ -304,55 +409,32 @@ export async function sendChatPasswordResetEmail(
   const text = [
     `Hello ${payload.recipientName?.trim() || 'Fan'},`,
     '',
-    'We received a request to reset your ITEX League Live Chat password.',
     `Your 6-digit recovery code is: ${payload.verificationCode}`,
     'This code expires in 15 minutes.',
-    '',
-    'If you did not request this, you can safely ignore this email.',
   ].join('\n');
 
-  try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: fromAddress,
-        to: [payload.toEmail],
-        subject: 'ITEX League Password Recovery Code',
-        html,
-        text,
-      }),
-    });
+  const res = await dispatchEmail({
+    to: [payload.toEmail],
+    subject: 'ITEX League Recovery Code',
+    html,
+    text,
+  });
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      console.error('Resend API password reset email failure:', res.status, errText);
-      return {
-        emailSent: false,
-        requiresEmailProvider: false,
-        provider: 'resend',
-        message: `Email provider returned HTTP ${res.status}. Verify RESEND_API_KEY and EMAIL_FROM domain settings.`,
-      };
-    }
-
-    return {
-      emailSent: true,
-      requiresEmailProvider: false,
-      provider: 'resend',
-      message: `6-digit recovery code sent to ${payload.toEmail}.`,
-    };
-  } catch (err) {
-    console.error('Failed sending chat password reset email:', err);
+  if (!res.ok) {
     return {
       emailSent: false,
-      requiresEmailProvider: false,
-      provider: 'resend',
-      message: 'Network request to email provider failed.',
+      requiresEmailProvider: res.requiresProvider,
+      provider: res.provider,
+      senderEmail: res.senderEmail,
+      message: res.errorDetail || 'Failed sending recovery email.',
     };
   }
+
+  return {
+    emailSent: true,
+    requiresEmailProvider: false,
+    provider: res.provider,
+    senderEmail: res.senderEmail,
+    message: `6-digit recovery code sent from ${res.senderEmail} to ${payload.toEmail}.`,
+  };
 }
-
-

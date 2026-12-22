@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { CalendarPlus, Flag, Pause, Play, Radio, RefreshCw, Search, Send, Trash2, Wand2 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
@@ -20,6 +20,7 @@ import {
   isKnockoutStage,
   normalizePlayerPosition,
   resolveShortJerseyName,
+  sortAdminFixtures,
   stageUsesMatchdayNumber,
 } from '../../utils/matchHelpers.ts';
 import type { MatchLineups } from '../../types/league.ts';
@@ -128,10 +129,13 @@ export function AdminFixturesTab({
   const [liveAdded2nd, setLiveAdded2nd] = useState<string>('0');
   const [liveNote, setLiveNote] = useState<string>('');
   const [editingAssistEvId, setEditingAssistEvId] = useState<number | null>(null);
+  const [editingEvPlayerId, setEditingEvPlayerId] = useState<string>('');
+  const [editingEvPlayerName, setEditingEvPlayerName] = useState<string>('');
   const [editingAssistVal, setEditingAssistVal] = useState<string>('');
 
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
 
   const activeTeams = teams.filter((t) => t.isActive);
   useLiveClockTick(fixtures.some((f) => f.status === 'live' && f.liveClockRunning));
@@ -189,6 +193,9 @@ export function AdminFixturesTab({
     setLivePeriod(fx.livePeriod || '1st Half');
     setConflictWarning('');
     setFeedback(null);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   };
 
   const submitFixture = async (e: FormEvent, ignoreConflictWarning = false) => {
@@ -355,6 +362,8 @@ export function AdminFixturesTab({
         setLiveNote('');
       } else if (actionType === 'edit_event') {
         setEditingAssistEvId(null);
+        setEditingEvPlayerId('');
+        setEditingEvPlayerName('');
         setEditingAssistVal('');
       }
       if (actionType === 'end_match') {
@@ -392,7 +401,7 @@ export function AdminFixturesTab({
                   : actionType === 'remove_event'
                     ? `Event removed/disallowed. Score automatically recounted to ${body.nextHomeGoals}-${body.nextAwayGoals}.`
                     : actionType === 'edit_event'
-                      ? 'Goal assistor updated and assist commentary placed right after the goal!'
+                      ? 'Match event updated and commentary synchronized!'
                       : actionType === 'quick_event'
                         ? body.escalatedSecondYellow
                           ? `2nd Yellow Card escalated to Red Card dismissal (${body.nextHomeGoals}-${body.nextAwayGoals}, ${body.nextMinute}')!`
@@ -439,9 +448,10 @@ export function AdminFixturesTab({
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Fixture generation failed.');
+      const generatedCount = Number(body.generatedCount) || 0;
       setFeedback({
         type: 'ok',
-        text: `Generated ${body.generatedCount} fixtures automatically (${seasonDefaultHalf}m halves).`,
+        text: `Published ${generatedCount} ${generatedCount === 1 ? 'fixture' : 'fixtures'} automatically (${seasonDefaultHalf}m halves).`,
       });
       onRefresh();
     } catch (err: unknown) {
@@ -457,8 +467,8 @@ export function AdminFixturesTab({
       selectedSeason?.competitionFormat === 'group_knockout');
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-5 lg:space-y-4 lg:h-full lg:flex lg:flex-col lg:min-h-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
         <select
           aria-label="Admin Season Selector"
           value={selectedSeasonId ?? ''}
@@ -493,7 +503,7 @@ export function AdminFixturesTab({
 
       {feedback && (
         <div
-          className={`p-3.5 rounded-xl border text-sm font-medium ${
+          className={`shrink-0 p-3.5 rounded-xl border text-sm font-medium ${
             feedback.type === 'ok'
               ? 'bg-emerald-950/60 border-emerald-600 text-emerald-200'
               : 'bg-red-950/60 border-red-600 text-red-200'
@@ -503,10 +513,11 @@ export function AdminFixturesTab({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start lg:flex-1 lg:min-h-0 lg:items-stretch">
         <form
+          ref={formRef}
           onSubmit={(e) => submitFixture(e, false)}
-          className="lg:col-span-5 bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-4 h-fit"
+          className="lg:col-span-5 lg:max-h-full lg:overflow-y-auto lg:overscroll-contain lg:self-start bg-[#0E2242] border border-[#1B335C] rounded-2xl p-5 space-y-4 h-fit"
         >
           <div className="flex items-center justify-between">
             <h2 className="font-display text-xl font-bold text-[#F5C518]">
@@ -789,83 +800,130 @@ export function AdminFixturesTab({
           </button>
         </form>
 
-        <div className="lg:col-span-7 space-y-2.5">
-          {fixtures.map((fx) => (
-            <div
-              key={fx.id}
-              className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-4 space-y-2.5"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-1.5 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                    <span className="text-[#F5C518] font-bold">
-                      {formatStageLabel(fx.stage, fx.matchweek)}
-                      {fx.groupName ? ` · ${fx.groupName}` : ''}
-                    </span>
-                    {fx.halfDurationMinutes && fx.halfDurationMinutes !== 45 && (
-                      <span className="px-1.5 py-0.5 rounded bg-[#071428] text-[10px] font-bold text-[#60A5FA]">
-                        {fx.halfDurationMinutes}m halves
-                      </span>
-                    )}
-                    <span>·</span>
-                    <span>
-                      {formatDateShort(fx.matchDate)} {fx.kickoffTime}
-                    </span>
-                    <span>·</span>
-                    <span>{fx.venueName}</span>
-                  </div>
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <TeamBadge
-                      name={fx.homeTeam?.name ?? fx.homePlaceholder ?? 'TBD'}
-                      shortName={fx.homeTeam?.shortName ?? 'TBD'}
-                      badgeUrl={fx.homeTeam?.badgeUrl}
-                      primaryColor={fx.homeTeam?.primaryColor}
-                      secondaryColor={fx.homeTeam?.secondaryColor}
-                      redCardsCount={fx.redCardsHome}
-                      size={26}
-                    />
-                    <span className="font-bold text-white text-sm">
-                      {fx.homeTeam?.name ?? fx.homePlaceholder ?? 'TBD'}
+        <div className="lg:col-span-7 lg:h-full lg:overflow-y-auto lg:overscroll-contain lg:pr-2 space-y-3 pb-4">
+          {sortAdminFixtures(fixtures).map((fx) => {
+            const halfMins = fx.halfDurationMinutes || 45;
+            const homeName = fx.homeTeam?.name ?? fx.homePlaceholder ?? 'TBD';
+            const awayName = fx.awayTeam?.name ?? fx.awayPlaceholder ?? 'TBD';
+
+            return (
+              <div
+                key={fx.id}
+                className="bg-[#0E2242] border border-[#1B335C] rounded-2xl p-4 sm:p-5 space-y-3.5"
+              >
+                {/* Header Row: Stage + Date/Venue on Left, Halves + Status on Right */}
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-display text-base sm:text-lg font-bold text-[#F5C518] leading-snug tracking-wide">
+                        {formatStageLabel(fx.stage, fx.matchweek)}
+                        {fx.groupName ? ` · ${fx.groupName}` : ''}
+                      </h3>
                       {fx.bracketKey ? (
-                        <span className="ml-1.5 text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-[#071428] text-sky-300 border border-[#1E3A6B]">
+                        <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-[#071428] text-sky-300 border border-[#1E3A6B]">
                           {fx.bracketKey}
                         </span>
                       ) : null}
+                    </div>
+                    <p className="text-xs text-slate-300/90 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <span>
+                        {formatDateShort(fx.matchDate)} · {fx.kickoffTime}
+                      </span>
+                      {fx.venueName ? (
+                        <>
+                          <span>·</span>
+                          <span>{fx.venueName}</span>
+                        </>
+                      ) : null}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col items-end gap-1.5 shrink-0">
+                    <span className="px-2.5 py-0.5 rounded-full bg-[#10294E] border border-[#1E3F72] text-[11px] font-bold text-[#6EB5FF] whitespace-nowrap">
+                      {halfMins}m halves
                     </span>
-                    <span className="font-mono-tabular text-xs px-2 py-0.5 rounded bg-[#071428] text-[#F5C518] font-bold">
-                      {fx.status === 'full_time' || fx.status === 'live'
-                        ? `${fx.homeScore ?? 0} - ${fx.awayScore ?? 0}`
-                        : 'vs'}
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap font-mono-tabular ${
+                        fx.status === 'live'
+                          ? 'bg-[#16A34A] text-white'
+                          : fx.status === 'full_time'
+                            ? 'bg-emerald-950/75 border border-emerald-700/60 text-emerald-200'
+                            : fx.status === 'postponed'
+                              ? 'bg-amber-950/75 border border-amber-700/60 text-amber-200'
+                              : fx.status === 'cancelled'
+                                ? 'bg-red-950/75 border border-red-800/60 text-red-200'
+                                : 'bg-[#0F2744] border border-[#1E446E] text-[#93C5FD]'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          fx.status === 'live'
+                            ? 'bg-white animate-pulse'
+                            : fx.status === 'full_time'
+                              ? 'bg-emerald-400'
+                              : fx.status === 'postponed'
+                                ? 'bg-amber-400'
+                                : fx.status === 'cancelled'
+                                  ? 'bg-red-400'
+                                  : 'bg-[#38BDF8]'
+                        }`}
+                      />
+                      {fx.status === 'live' ? `LIVE ${formatLiveClockBadge(fx)}` : statusLabel(fx.status)}
                     </span>
-                    <span className="font-bold text-white text-sm">
-                      {fx.awayTeam?.name ?? fx.awayPlaceholder ?? 'TBD'}
-                    </span>
-                    <TeamBadge
-                      name={fx.awayTeam?.name ?? fx.awayPlaceholder ?? 'TBD'}
-                      shortName={fx.awayTeam?.shortName ?? 'TBD'}
-                      badgeUrl={fx.awayTeam?.badgeUrl}
-                      primaryColor={fx.awayTeam?.primaryColor}
-                      secondaryColor={fx.awayTeam?.secondaryColor}
-                      redCardsCount={fx.redCardsAway}
-                      size={26}
-                    />
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  <span
-                    className={`text-xs font-semibold px-2 py-1 rounded font-mono-tabular ${
-                      fx.status === 'live'
-                        ? 'bg-[#16A34A] text-white'
-                        : 'bg-[#091833] text-slate-200'
-                    }`}
-                  >
-                    {fx.status === 'live' ? `LIVE ${formatLiveClockBadge(fx)}` : statusLabel(fx.status)}
-                  </span>
+                {/* Inset Matchup Box */}
+                <div className="rounded-xl bg-[#071428] border border-[#183058] px-3.5 sm:px-4 py-3 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2.5 sm:gap-4">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="shrink-0">
+                      <TeamBadge
+                        name={homeName}
+                        shortName={fx.homeTeam?.shortName ?? 'TBD'}
+                        badgeUrl={fx.homeTeam?.badgeUrl}
+                        primaryColor={fx.homeTeam?.primaryColor}
+                        secondaryColor={fx.homeTeam?.secondaryColor}
+                        redCardsCount={fx.redCardsHome}
+                        size={34}
+                      />
+                    </div>
+                    <span className="font-display text-sm sm:text-base font-bold text-white uppercase tracking-wide truncate">
+                      {homeName}
+                    </span>
+                  </div>
+
+                  <div className="flex justify-center shrink-0">
+                    <span className="font-mono-tabular text-xs sm:text-sm px-3 py-1 rounded-full bg-[#1F1A0B] border border-[#F5C518]/65 text-[#F5C518] font-extrabold uppercase tracking-wider shadow-[0_0_12px_rgba(245,197,24,0.2)] whitespace-nowrap">
+                      {fx.status === 'full_time' || fx.status === 'live'
+                        ? `${fx.homeScore ?? 0} - ${fx.awayScore ?? 0}`
+                        : 'VS'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2.5 min-w-0 text-right">
+                    <span className="font-display text-sm sm:text-base font-bold text-white uppercase tracking-wide truncate">
+                      {awayName}
+                    </span>
+                    <div className="shrink-0">
+                      <TeamBadge
+                        name={awayName}
+                        shortName={fx.awayTeam?.shortName ?? 'TBD'}
+                        badgeUrl={fx.awayTeam?.badgeUrl}
+                        primaryColor={fx.awayTeam?.primaryColor}
+                        secondaryColor={fx.awayTeam?.secondaryColor}
+                        redCardsCount={fx.redCardsAway}
+                        size={34}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Action Buttons Row */}
+                <div className="border-t border-[#1A335C] pt-3 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => startEdit(fx)}
-                    className="min-h-[36px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D407A] text-white text-xs font-semibold"
+                    className="min-h-[34px] px-3 rounded-lg bg-[#15315E] hover:bg-[#1D407A] text-white text-xs font-semibold"
                   >
                     Edit
                   </button>
@@ -874,7 +932,7 @@ export function AdminFixturesTab({
                       <button
                         type="button"
                         onClick={() => toggleInlineLive(fx)}
-                        className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1"
+                        className="min-h-[34px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1"
                       >
                         <Radio className="w-3.5 h-3.5" />
                         {inlineLiveId === fx.id ? 'Hide Live' : 'Live Update'}
@@ -882,7 +940,7 @@ export function AdminFixturesTab({
                       <button
                         type="button"
                         onClick={() => onOpenLiveMatch(fx.id)}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-xs font-semibold"
+                        className="min-h-[34px] px-3 rounded-lg bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-xs font-semibold"
                       >
                         Full Live Center
                       </button>
@@ -893,28 +951,28 @@ export function AdminFixturesTab({
                       <button
                         type="button"
                         onClick={() => quickStatusUpdate(fx, 'live')}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#16A34A] text-white text-xs font-semibold"
+                        className="min-h-[34px] px-3 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold"
                       >
                         Go Live
                       </button>
                       <button
                         type="button"
                         onClick={() => onOpenLiveMatch(fx.id)}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#1D6FF2] text-white text-xs font-semibold"
+                        className="min-h-[34px] px-3 rounded-lg bg-[#1D6FF2] hover:bg-[#155AD0] text-white text-xs font-semibold"
                       >
                         Lineups / Live
                       </button>
                       <button
                         type="button"
                         onClick={() => quickStatusUpdate(fx, 'postponed')}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-amber-900/70 text-amber-100 text-xs font-semibold"
+                        className="min-h-[34px] px-3 rounded-lg bg-amber-900/75 hover:bg-amber-800/80 text-amber-100 text-xs font-semibold"
                       >
                         Postpone
                       </button>
                       <button
                         type="button"
                         onClick={() => quickStatusUpdate(fx, 'cancelled')}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-red-950/70 text-red-200 text-xs font-semibold"
+                        className="min-h-[34px] px-3 rounded-lg bg-red-950/80 hover:bg-red-900 text-red-200 text-xs font-semibold"
                       >
                         Cancel
                       </button>
@@ -927,12 +985,11 @@ export function AdminFixturesTab({
                       setConfirmDeleteId(confirmDeleteId === fx.id ? null : fx.id)
                     }
                     title="Delete fixture"
-                    className="min-h-[36px] px-2.5 rounded-lg bg-red-950/70 border border-red-800 text-red-200 hover:bg-red-900"
+                    className="min-h-[34px] px-2.5 rounded-lg bg-red-950/80 border border-red-800/80 text-red-200 hover:bg-red-900 ml-auto"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
-              </div>
 
               {/* Inline Live Match Update Panel inside Fixtures */}
               {inlineLiveId === fx.id && fx.status === 'live' && (() => {
@@ -1045,8 +1102,17 @@ export function AdminFixturesTab({
                             ? 'Warning: Assist / Sub-Off player is currently on the bench, not on the pitch.'
                             : '';
 
+                const isGoalScorerOptional =
+                  liveEventType === 'goal' ||
+                  liveEventType === 'penalty_goal' ||
+                  liveEventType === 'own_goal';
                 const missingPlayer =
-                  !isNoEvent && !isCommentary && !isTeamEv && liveEventType !== 'save' && !hasPrimaryInput;
+                  !isNoEvent &&
+                  !isCommentary &&
+                  !isTeamEv &&
+                  liveEventType !== 'save' &&
+                  !isGoalScorerOptional &&
+                  !hasPrimaryInput;
                 const missingCommentary = isCommentary && !liveNote.trim();
                 const canPush = !busy && !isNoEvent && !missingPlayer && !missingCommentary && !validationWarning;
 
@@ -1428,7 +1494,9 @@ export function AdminFixturesTab({
                                       ? playerStates.activeGk
                                         ? `Active GK: #${playerStates.activeGk.shirtNumber ?? '-'} ${resolveShortJerseyName(playerStates.activeGk.fullName, playerStates.activeGk.jerseyName)}`
                                         : 'Auto-Select Active GK'
-                                      : `Select ${selectedShort} Player...`}
+                                      : isGoalScorerOptional
+                                        ? 'Scorer Pending (Optional — identify later)'
+                                        : `Select ${selectedShort} Player...`}
                             </option>
                             {isSecondYellow ? (
                               bookedYellowOpts.length > 0 && (
@@ -1520,7 +1588,13 @@ export function AdminFixturesTab({
                             disabled={isNoEvent || isSecondYellow}
                             value={livePlayerName}
                             onChange={(e) => setLivePlayerName(e.target.value)}
-                            placeholder={liveEventType === 'substitution' ? 'Player On (In)' : 'Player name'}
+                            placeholder={
+                              liveEventType === 'substitution'
+                                ? 'Player On (In)'
+                                : isGoalScorerOptional
+                                  ? 'Scorer name (optional — can edit later)'
+                                  : 'Player name'
+                            }
                             className="sm:col-span-3 min-h-[36px] px-2 rounded-lg bg-[#071428] border border-[#1E3A6B] text-xs text-white disabled:opacity-45 disabled:cursor-not-allowed"
                           />
 
@@ -1662,11 +1736,13 @@ export function AdminFixturesTab({
                               ev.eventType === 'goal' ||
                               ev.eventType === 'penalty_goal' ||
                               ev.eventType === 'own_goal';
+                            const canEditGoalEvent = Boolean(ev.id) && isGoalEv;
                             const canEditAssist =
                               Boolean(ev.id) &&
                               (ev.eventType === 'goal' || ev.eventType === 'penalty_goal');
                             const evRoster = playersByTeam.get(ev.teamId) ?? [];
                             const isEditingThis = ev.id != null && editingAssistEvId === ev.id;
+                            const hasScorerName = Boolean(ev.playerName && ev.playerName.trim());
                             return (
                               <div
                                 key={ev.id ?? idx}
@@ -1684,7 +1760,11 @@ export function AdminFixturesTab({
                                     <strong className={isGoalEv ? 'text-emerald-300' : 'text-white'}>
                                       {EVENT_TYPE_LABELS[ev.eventType] ?? ev.eventType}
                                     </strong>
-                                    {ev.playerName ? ` — ${ev.playerName}` : ''}
+                                    {hasScorerName ? (
+                                      ` — ${ev.playerName}`
+                                    ) : isGoalEv ? (
+                                      <span className="text-amber-300 ml-1">(Scorer Pending)</span>
+                                    ) : null}
                                     {ev.assistPlayerName ? (
                                       <span className="text-sky-300 ml-1">
                                         (Assist: {ev.assistPlayerName})
@@ -1693,22 +1773,30 @@ export function AdminFixturesTab({
                                   </span>
                                   {ev.id && (
                                     <div className="flex items-center gap-1.5 shrink-0">
-                                      {canEditAssist && (
+                                      {canEditGoalEvent && (
                                         <button
                                           type="button"
                                           disabled={busy}
                                           onClick={() => {
                                             if (isEditingThis) {
                                               setEditingAssistEvId(null);
+                                              setEditingEvPlayerId('');
+                                              setEditingEvPlayerName('');
                                               setEditingAssistVal('');
                                             } else {
                                               setEditingAssistEvId(ev.id ?? null);
+                                              setEditingEvPlayerId(ev.playerId ? String(ev.playerId) : '');
+                                              setEditingEvPlayerName(ev.playerName || '');
                                               setEditingAssistVal(ev.assistPlayerName || '');
                                             }
                                           }}
-                                          className="px-2 py-0.5 rounded bg-[#15315E] border border-[#2B579A] text-sky-100 hover:bg-[#1D407A] text-[10px] font-bold"
+                                          className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                            !hasScorerName
+                                              ? 'bg-amber-600/80 border-amber-400 text-white hover:bg-amber-500'
+                                              : 'bg-[#15315E] border-[#2B579A] text-sky-100 hover:bg-[#1D407A]'
+                                          }`}
                                         >
-                                          {ev.assistPlayerName ? 'Edit Assist' : 'Add Assist'}
+                                          {!hasScorerName ? 'Assign Scorer' : 'Edit Scorer / Assist'}
                                         </button>
                                       )}
                                       <button
@@ -1732,30 +1820,60 @@ export function AdminFixturesTab({
                                 {isEditingThis && (
                                   <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#18315A]">
                                     <select
-                                      value={editingAssistVal}
-                                      onChange={(e) => setEditingAssistVal(e.target.value)}
-                                      className="flex-1 min-w-[160px] h-7 px-2 rounded bg-[#091833] border border-[#1E3A6B] text-[11px] text-white"
+                                      aria-label="Edit goal scorer"
+                                      value={editingEvPlayerId}
+                                      onChange={(e) => {
+                                        const pid = e.target.value;
+                                        const found = evRoster.find((p) => String(p.id) === pid);
+                                        setEditingEvPlayerId(pid);
+                                        setEditingEvPlayerName(
+                                          found ? resolveShortJerseyName(found.fullName, found.jerseyName) : ''
+                                        );
+                                      }}
+                                      className="flex-1 min-w-[160px] h-7 px-2 rounded bg-[#091833] border border-amber-500/60 text-[11px] text-white"
                                     >
-                                      <option value="">No Assist (Clear Assist)</option>
-                                      {evRoster
-                                        .filter(
-                                          (p) =>
-                                            p.id !== ev.playerId &&
-                                            p.fullName.trim().toLowerCase() !== (ev.playerName || '').trim().toLowerCase()
-                                        )
-                                        .map((p) => {
-                                          const shortNm = resolveShortJerseyName(p.fullName, p.jerseyName);
-                                          return (
-                                            <option key={p.id} value={shortNm}>
-                                              #{p.shirtNumber ?? '-'} {shortNm}
-                                            </option>
-                                          );
-                                        })}
+                                      <option value="">Scorer Pending (Unidentified)</option>
+                                      {evRoster.map((p) => {
+                                        const shortNm = resolveShortJerseyName(p.fullName, p.jerseyName);
+                                        return (
+                                          <option key={`isc-${p.id}`} value={p.id}>
+                                            #{p.shirtNumber ?? '-'} {shortNm} ({p.fullName})
+                                          </option>
+                                        );
+                                      })}
                                     </select>
+                                    {canEditAssist && (
+                                      <select
+                                        aria-label="Edit goal assist"
+                                        value={editingAssistVal}
+                                        onChange={(e) => setEditingAssistVal(e.target.value)}
+                                        className="flex-1 min-w-[160px] h-7 px-2 rounded bg-[#091833] border border-[#1E3A6B] text-[11px] text-white"
+                                      >
+                                        <option value="">No Assist (Clear Assist)</option>
+                                        {evRoster
+                                          .filter(
+                                            (p) =>
+                                              String(p.id) !== editingEvPlayerId &&
+                                              p.fullName.trim().toLowerCase() !==
+                                                editingEvPlayerName.trim().toLowerCase()
+                                          )
+                                          .map((p) => {
+                                            const shortNm = resolveShortJerseyName(p.fullName, p.jerseyName);
+                                            return (
+                                              <option key={`ias-${p.id}`} value={shortNm}>
+                                                Assist: #{p.shirtNumber ?? '-'} {shortNm}
+                                              </option>
+                                            );
+                                          })}
+                                      </select>
+                                    )}
                                     <button
                                       type="button"
                                       disabled={busy}
                                       onClick={() => {
+                                        const matchedScorer = editingEvPlayerId
+                                          ? evRoster.find((p) => String(p.id) === editingEvPlayerId)
+                                          : undefined;
                                         const matchedAssist = evRoster.find(
                                           (p) =>
                                             p.fullName === editingAssistVal ||
@@ -1763,8 +1881,16 @@ export function AdminFixturesTab({
                                         );
                                         void submitFixtureLiveAction(fx, 'edit_event', {
                                           eventId: ev.id,
-                                          assistPlayerId: matchedAssist ? matchedAssist.id : null,
-                                          assistPlayerName: editingAssistVal,
+                                          playerId: matchedScorer ? matchedScorer.id : null,
+                                          playerName: matchedScorer
+                                            ? matchedScorer.fullName
+                                            : editingEvPlayerName,
+                                          ...(canEditAssist
+                                            ? {
+                                                assistPlayerId: matchedAssist ? matchedAssist.id : null,
+                                                assistPlayerName: editingAssistVal,
+                                              }
+                                            : {}),
                                         });
                                       }}
                                       className="h-7 px-2.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold"
@@ -1775,6 +1901,8 @@ export function AdminFixturesTab({
                                       type="button"
                                       onClick={() => {
                                         setEditingAssistEvId(null);
+                                        setEditingEvPlayerId('');
+                                        setEditingEvPlayerName('');
                                         setEditingAssistVal('');
                                       }}
                                       className="h-7 px-2 rounded bg-[#091833] border border-[#1E3A6B] text-slate-300 text-[10px]"
@@ -1819,7 +1947,8 @@ export function AdminFixturesTab({
                 </div>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>

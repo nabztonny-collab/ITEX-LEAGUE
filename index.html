@@ -7,8 +7,9 @@
     <link rel="manifest" href="/manifest.json" />
     <link rel="preload" as="image" href="/assets/aistudio/EAL_ITEX_LOGO_438f4501.png" />
     <link rel="preload" as="image" href="/assets/hero/itex_stadium_hero_1797172074292.jpg" fetchpriority="high" />
-    <link rel="icon" type="image/png" href="/assets/aistudio/EAL_ITEX_LOGO_438f4501.png" />
-    <link rel="apple-touch-icon" href="/assets/aistudio/EAL_ITEX_LOGO_438f4501.png" />
+    <link rel="icon" type="image/png" sizes="256x256" href="/favicon-circle.png" />
+    <link rel="shortcut icon" type="image/png" href="/favicon-circle.png" />
+    <link rel="apple-touch-icon" href="/favicon-circle.png" />
     <title>ITEX League — Play · Compete · Excel</title>
     <meta name="description" content="Official ITEX League Football Tournament Management Platform. Fixtures, live results, standings, teams, player statistics, and tournament news." />
     <meta property="og:title" content="ITEX League — Play · Compete · Excel" />
@@ -41,7 +42,9 @@
       #itex-boot-splash-logo {
         width: 128px;
         height: 128px;
-        object-fit: contain;
+        border-radius: 9999px;
+        overflow: hidden;
+        object-fit: cover;
         user-select: none;
         -webkit-user-drag: none;
       }
