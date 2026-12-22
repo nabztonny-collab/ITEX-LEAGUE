@@ -256,6 +256,37 @@ export function resolveShortJerseyName(fullName?: string | null, jerseyName?: st
   return parts[parts.length - 1];
 }
 
+/**
+ * Formats a player name for match lineups with a full stop before the initial of the next name
+ * for quick identification (e.g. "Wasswa Paul" -> "Wasswa. P").
+ */
+export function formatLineupPlayerName(fullName?: string | null, jerseyName?: string | null): string {
+  const cleanedFull = (fullName || '').trim();
+  const parts = cleanedFull ? cleanedFull.split(/\s+/).filter(Boolean) : [];
+  const explicit = (jerseyName || '').trim();
+
+  if (explicit) {
+    const expParts = explicit.split(/\s+/).filter(Boolean);
+    if (expParts.length >= 2) {
+      return explicit;
+    }
+    const matchIdx = parts.findIndex((p) => p.toLowerCase() === explicit.toLowerCase());
+    if (matchIdx >= 0) {
+      const nextPart = parts[matchIdx + 1] ?? (matchIdx > 0 ? parts[0] : undefined);
+      if (nextPart && nextPart[0]) {
+        return `${explicit}. ${nextPart[0].toUpperCase()}`;
+      }
+    } else if (parts.length > 0 && parts[0][0]) {
+      return `${explicit}. ${parts[0][0].toUpperCase()}`;
+    }
+    return explicit;
+  }
+
+  if (parts.length === 0) return 'Player';
+  if (parts.length === 1) return parts[0];
+  return `${parts[0]}. ${parts[1][0].toUpperCase()}`;
+}
+
 export function isValidFormation(formation: string): boolean {
   const trimmed = formation.trim();
   if (!/^[1-8](-[1-8]){1,4}$/.test(trimmed)) return false;

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ArrowRightLeft, Award, ChevronLeft, Flag, Shield, User } from 'lucide-react';
+import { ArrowRightLeft, Award, ChevronLeft, Shield, User } from 'lucide-react';
+import { CountryFlag } from '../../components/CountryFlag.tsx';
 import { ModernTrophyIcon } from '../../components/MatchEventIcons.tsx';
 import { ImageLightboxModal } from '../../components/ImageLightboxModal.tsx';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
@@ -165,8 +166,8 @@ export function PlayerProfilePage({
               {player.fullName}
             </h1>
             <div className="mt-2 flex flex-wrap items-center gap-3 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-              <span className="inline-flex items-center gap-1.5">
-                <Flag className="w-3.5 h-3.5 text-[#B45309] dark:text-[#F5C518]" />
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <CountryFlag country={player.nationality || 'Uganda'} size="sm" />
                 {player.nationality || 'Uganda'}
               </span>
               {team && (

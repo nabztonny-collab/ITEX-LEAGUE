@@ -428,24 +428,28 @@ export function TeamProfilePage({
               <table className="w-full text-xs sm:text-sm">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-[#091833] text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-[#1B335C]">
-                    <th className="py-3 pl-5 pr-2 text-left">#</th>
+                    <th className="py-3 pl-5 pr-2 text-left whitespace-nowrap">#</th>
+                    <th className="py-3 px-2 text-center whitespace-nowrap">Shirt No.</th>
                     <th className="py-3 px-2 text-left">Player</th>
                     <th className="py-3 px-2 text-left">Pos</th>
                     <th className="py-3 px-2 text-right">Apps</th>
                     <th className="py-3 px-2 text-right">Goals</th>
                     <th className="py-3 px-2 text-right">Assists</th>
-                    <th className="py-3 pl-2 pr-5 text-right">Cards (Y/R)</th>
+                    <th className="py-3 pl-2 pr-5 text-right whitespace-nowrap">Cards (Y/R)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-[#172D52]">
-                  {[...squad].sort(comparePlayersByPosition).map((p) => (
+                  {[...squad].sort(comparePlayersByPosition).map((p, idx) => (
                     <tr
                       key={p.id}
                       onClick={() => onNavigate(`/player/${p.id}`)}
                       className="hover:bg-slate-50 dark:hover:bg-[#13294E] cursor-pointer transition-colors"
                     >
-                      <td className="py-3 pl-5 pr-2 font-mono-tabular font-bold text-[#B45309] dark:text-[#F5C518]">
-                        {p.shirtNumber ?? '-'}
+                      <td className="py-3 pl-5 pr-2 font-mono-tabular font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        {idx + 1}
+                      </td>
+                      <td className="py-3 px-2 text-center font-mono-tabular font-bold text-[#B45309] dark:text-[#F5C518] whitespace-nowrap">
+                        {p.shirtNumber != null ? `#${p.shirtNumber}` : '-'}
                       </td>
                       <td className="py-3 px-2 font-semibold text-slate-900 dark:text-white">
                         <span className="inline-flex items-center gap-2.5">

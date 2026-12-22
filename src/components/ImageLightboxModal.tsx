@@ -10,7 +10,7 @@ interface ImageLightboxModalProps {
 }
 
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 4;
+const MAX_ZOOM = 5;
 const ZOOM_STEP = 0.5;
 
 function getTouchDistance(t1: Touch, t2: Touch): number {
@@ -25,6 +25,7 @@ export function ImageLightboxModal({
   onClose,
 }: ImageLightboxModalProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [interacting, setInteracting] = useState(false);
@@ -32,6 +33,7 @@ export function ImageLightboxModal({
   const zoomRef = useRef(1);
   const panRef = useRef({ x: 0, y: 0 });
   const dragStartRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
+  const mouseDraggingRef = useRef(false);
   const pinchStartRef = useRef<{
     dist: number;
     zoom: number;
@@ -47,13 +49,55 @@ export function ImageLightboxModal({
 
   const clampPan = (rawX: number, rawY: number, targetZoom: number) => {
     if (targetZoom <= 1) return { x: 0, y: 0 };
-    const rect = viewportRef.current?.getBoundingClientRect();
-    const maxX = rect ? (rect.width * (targetZoom - 1)) / 2 : 300 * (targetZoom - 1);
-    const maxY = rect ? (rect.height * (targetZoom - 1)) / 2 : 300 * (targetZoom - 1);
+    const viewportEl = viewportRef.current;
+    const imgEl = imgRef.current;
+    if (!viewportEl) return { x: rawX, y: rawY };
+    const viewRect = viewportEl.getBoundingClientRect();
+    const baseW = imgEl?.offsetWidth || viewRect.width;
+    const baseH = imgEl?.offsetHeight || viewRect.height;
+    const maxX = Math.max(0, (baseW * targetZoom - viewRect.width) / 2);
+    const maxY = Math.max(0, (baseH * targetZoom - viewRect.height) / 2);
     return {
       x: Math.max(-maxX, Math.min(maxX, rawX)),
       y: Math.max(-maxY, Math.min(maxY, rawY)),
     };
+  };
+
+  /**
+   * Zooms while keeping the exact image pixel beneath (clientX, clientY) anchored under the cursor/tap.
+   */
+  const zoomToPoint = (targetZoom: number, clientX?: number, clientY?: number) => {
+    const prevZoom = zoomRef.current;
+    const prevPan = panRef.current;
+    const clampedZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetZoom));
+    const nextZoom = clampedZoom <= 1.02 ? 1 : Number(clampedZoom.toFixed(3));
+
+    if (nextZoom === 1) {
+      zoomRef.current = 1;
+      panRef.current = { x: 0, y: 0 };
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+
+    let rawPanX = prevPan.x * (nextZoom / (prevZoom || 1));
+    let rawPanY = prevPan.y * (nextZoom / (prevZoom || 1));
+
+    const viewportEl = viewportRef.current;
+    if (viewportEl && typeof clientX === 'number' && typeof clientY === 'number') {
+      const rect = viewportEl.getBoundingClientRect();
+      const fx = clientX - (rect.left + rect.width / 2);
+      const fy = clientY - (rect.top + rect.height / 2);
+      const ratio = nextZoom / (prevZoom || 1);
+      rawPanX = fx - (fx - prevPan.x) * ratio;
+      rawPanY = fy - (fy - prevPan.y) * ratio;
+    }
+
+    const nextPan = clampPan(rawPanX, rawPanY, nextZoom);
+    zoomRef.current = nextZoom;
+    panRef.current = nextPan;
+    setZoom(nextZoom);
+    setPan(nextPan);
   };
 
   useEffect(() => {
@@ -63,6 +107,7 @@ export function ImageLightboxModal({
     zoomRef.current = 1;
     panRef.current = { x: 0, y: 0 };
     dragStartRef.current = null;
+    mouseDraggingRef.current = false;
     pinchStartRef.current = null;
     suppressClickRef.current = false;
     setInteracting(false);
@@ -71,24 +116,11 @@ export function ImageLightboxModal({
       if (e.key === 'Escape') {
         onClose();
       } else if (e.key === '+' || e.key === '=') {
-        const nextZoom = Math.min(MAX_ZOOM, Number((zoomRef.current + ZOOM_STEP).toFixed(2)));
-        const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
-        zoomRef.current = nextZoom;
-        panRef.current = nextPan;
-        setZoom(nextZoom);
-        setPan(nextPan);
+        zoomToPoint(zoomRef.current + ZOOM_STEP);
       } else if (e.key === '-') {
-        const nextZoom = Math.max(MIN_ZOOM, Number((zoomRef.current - ZOOM_STEP).toFixed(2)));
-        const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
-        zoomRef.current = nextZoom;
-        panRef.current = nextPan;
-        setZoom(nextZoom);
-        setPan(nextPan);
+        zoomToPoint(zoomRef.current - ZOOM_STEP);
       } else if (e.key === '0') {
-        zoomRef.current = 1;
-        panRef.current = { x: 0, y: 0 };
-        setZoom(1);
-        setPan({ x: 0, y: 0 });
+        zoomToPoint(1);
       }
     };
 
@@ -106,15 +138,39 @@ export function ImageLightboxModal({
 
     const onNativeWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const nextZoom =
-        e.deltaY < 0
-          ? Math.min(MAX_ZOOM, Number((zoomRef.current + ZOOM_STEP).toFixed(2)))
-          : Math.max(MIN_ZOOM, Number((zoomRef.current - ZOOM_STEP).toFixed(2)));
-      const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
-      zoomRef.current = nextZoom;
+      // Support both notched mouse wheels and smooth trackpad pinch (ctrlKey + small deltaY).
+      const clampedDelta = Math.max(-180, Math.min(180, e.deltaY));
+      const sensitivity = e.ctrlKey ? 0.01 : 0.0028;
+      const factor = Math.exp(-clampedDelta * sensitivity);
+      zoomToPoint(zoomRef.current * factor, e.clientX, e.clientY);
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (!mouseDraggingRef.current || !dragStartRef.current || zoomRef.current <= 1) return;
+      const dx = e.clientX - dragStartRef.current.x;
+      const dy = e.clientY - dragStartRef.current.y;
+      if (Math.hypot(dx, dy) > 5) {
+        suppressClickRef.current = true;
+      }
+      const nextPan = clampPan(
+        dragStartRef.current.origX + dx,
+        dragStartRef.current.origY + dy,
+        zoomRef.current
+      );
       panRef.current = nextPan;
-      setZoom(nextZoom);
       setPan(nextPan);
+    };
+
+    const onMouseUp = () => {
+      if (!mouseDraggingRef.current) return;
+      mouseDraggingRef.current = false;
+      dragStartRef.current = null;
+      setInteracting(false);
+      if (suppressClickRef.current) {
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 120);
+      }
     };
 
     const onTouchStart = (e: TouchEvent) => {
@@ -157,8 +213,8 @@ export function ImageLightboxModal({
         const nextZoom = clampedZoom <= 1.02 ? 1 : Number(clampedZoom.toFixed(3));
         const { midX, midY } = getMidOffset(e.touches[0], e.touches[1]);
         const scaleRatio = nextZoom / (pinch.zoom || 1);
-        const rawPanX = (pinch.panX - pinch.midX) * scaleRatio + midX;
-        const rawPanY = (pinch.panY - pinch.midY) * scaleRatio + midY;
+        const rawPanX = midX - (pinch.midX - pinch.panX) * scaleRatio;
+        const rawPanY = midY - (pinch.midY - pinch.panY) * scaleRatio;
         const nextPan = clampPan(rawPanX, rawPanY, nextZoom);
         zoomRef.current = nextZoom;
         panRef.current = nextPan;
@@ -206,6 +262,8 @@ export function ImageLightboxModal({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
     viewportEl?.addEventListener('wheel', onNativeWheel, { passive: false });
     viewportEl?.addEventListener('touchstart', onTouchStart, { passive: false });
     viewportEl?.addEventListener('touchmove', onTouchMove, { passive: false });
@@ -214,38 +272,22 @@ export function ImageLightboxModal({
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
       viewportEl?.removeEventListener('wheel', onNativeWheel);
       viewportEl?.removeEventListener('touchstart', onTouchStart);
       viewportEl?.removeEventListener('touchmove', onTouchMove);
       viewportEl?.removeEventListener('touchend', onTouchEnd);
       viewportEl?.removeEventListener('touchcancel', onTouchEnd);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, onClose]);
 
   if (!open || !src) return null;
 
-  const zoomIn = () => {
-    const nextZoom = Math.min(MAX_ZOOM, Number((zoomRef.current + ZOOM_STEP).toFixed(2)));
-    const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
-    zoomRef.current = nextZoom;
-    panRef.current = nextPan;
-    setZoom(nextZoom);
-    setPan(nextPan);
-  };
-  const zoomOut = () => {
-    const nextZoom = Math.max(MIN_ZOOM, Number((zoomRef.current - ZOOM_STEP).toFixed(2)));
-    const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
-    zoomRef.current = nextZoom;
-    panRef.current = nextPan;
-    setZoom(nextZoom);
-    setPan(nextPan);
-  };
-  const resetZoom = () => {
-    zoomRef.current = 1;
-    panRef.current = { x: 0, y: 0 };
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-  };
+  const zoomIn = () => zoomToPoint(zoomRef.current + ZOOM_STEP);
+  const zoomOut = () => zoomToPoint(zoomRef.current - ZOOM_STEP);
+  const resetZoom = () => zoomToPoint(1);
 
   return (
     <div
@@ -304,7 +346,7 @@ export function ImageLightboxModal({
         </div>
       </div>
 
-      {/* Pinch & pan zoom viewport */}
+      {/* Focal-point pinch, cursor-zoom & pan viewport */}
       <div
         ref={viewportRef}
         onClick={(e) => {
@@ -313,33 +355,42 @@ export function ImageLightboxModal({
         className="w-full max-w-5xl flex-1 min-h-0 overflow-hidden flex items-center justify-center rounded-2xl touch-none"
       >
         <img
+          ref={imgRef}
           src={src}
           alt={alt}
           referrerPolicy="no-referrer"
           draggable={false}
+          onMouseDown={(e) => {
+            if (e.button !== 0 || zoomRef.current <= 1) return;
+            e.preventDefault();
+            mouseDraggingRef.current = true;
+            setInteracting(true);
+            dragStartRef.current = {
+              x: e.clientX,
+              y: e.clientY,
+              origX: panRef.current.x,
+              origY: panRef.current.y,
+            };
+          }}
           onClick={(e) => {
             e.stopPropagation();
-            if (interacting || suppressClickRef.current) return;
+            if (suppressClickRef.current) return;
             const currentZoom = zoomRef.current;
-            const nextZoom = currentZoom < 2 ? 2 : currentZoom < 3 ? 3 : 1;
-            const nextPan = nextZoom === 1 ? { x: 0, y: 0 } : clampPan(panRef.current.x, panRef.current.y, nextZoom);
-            zoomRef.current = nextZoom;
-            panRef.current = nextPan;
-            setZoom(nextZoom);
-            setPan(nextPan);
+            const nextZoom = currentZoom < 2 ? 2.25 : currentZoom < 3.25 ? 3.5 : 1;
+            zoomToPoint(nextZoom, e.clientX, e.clientY);
           }}
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: 'center center',
-            cursor: zoom > 1 ? 'grab' : 'zoom-in',
+            cursor: zoom > 1 ? (interacting ? 'grabbing' : 'grab') : 'zoom-in',
           }}
           className={`max-w-full max-h-[80vh] object-contain select-none rounded-lg ${
-            interacting ? 'transition-none' : 'transition-transform duration-150'
+            interacting ? 'transition-none' : 'transition-transform duration-150 ease-out'
           }`}
         />
       </div>
       <p className="pt-2 text-[11px] text-white/60 select-none text-center">
-        Pinch with two fingers, tap image, or scroll to zoom · Esc to close
+        Scroll, click, or pinch any spot to zoom right into it · Drag to pan · Esc to close
       </p>
     </div>
   );

@@ -40,7 +40,7 @@ export function ItexLogo({ size = 40, branding, variant = 'default', zoomable = 
                 }
               : undefined
           }
-          className={`inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 bg-white shadow-sm ring-1 ring-white/20 ${
+          className={`inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 bg-white shadow-sm ring-1 ring-slate-300/90 dark:ring-white/30 ${
             zoomable ? 'cursor-zoom-in' : ''
           }`}
         >

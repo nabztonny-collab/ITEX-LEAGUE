@@ -484,17 +484,42 @@ function ProtectedAvatarViewerModal({
       };
     };
 
-    const onNativeWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const nextZoom =
-        e.deltaY < 0
-          ? Math.min(MAX_VIEW_ZOOM, Number((zoomRef.current + VIEW_ZOOM_STEP).toFixed(2)))
-          : Math.max(MIN_VIEW_ZOOM, Number((zoomRef.current - VIEW_ZOOM_STEP).toFixed(2)));
-      const nextPan = clampPan(panRef.current.x, panRef.current.y, nextZoom);
+    const applyZoomAtPoint = (targetZoom: number, clientX?: number, clientY?: number) => {
+      const prevZoom = zoomRef.current;
+      const prevPan = panRef.current;
+      const clampedZoom = Math.max(MIN_VIEW_ZOOM, Math.min(MAX_VIEW_ZOOM, targetZoom));
+      const nextZoom = clampedZoom <= 1.02 ? 1 : Number(clampedZoom.toFixed(3));
+      if (nextZoom === 1) {
+        zoomRef.current = 1;
+        panRef.current = { x: 0, y: 0 };
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+        return;
+      }
+      let rawPanX = prevPan.x * (nextZoom / (prevZoom || 1));
+      let rawPanY = prevPan.y * (nextZoom / (prevZoom || 1));
+      const canvas = canvasRef.current;
+      if (canvas && typeof clientX === 'number' && typeof clientY === 'number') {
+        const rect = canvas.getBoundingClientRect();
+        const fx = clientX - (rect.left + rect.width / 2);
+        const fy = clientY - (rect.top + rect.height / 2);
+        const ratio = nextZoom / (prevZoom || 1);
+        rawPanX = fx - (fx - prevPan.x) * ratio;
+        rawPanY = fy - (fy - prevPan.y) * ratio;
+      }
+      const nextPan = clampPan(rawPanX, rawPanY, nextZoom);
       zoomRef.current = nextZoom;
       panRef.current = nextPan;
       setZoom(nextZoom);
       setPan(nextPan);
+    };
+
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const clampedDelta = Math.max(-180, Math.min(180, e.deltaY));
+      const sensitivity = e.ctrlKey ? 0.01 : 0.0028;
+      const factor = Math.exp(-clampedDelta * sensitivity);
+      applyZoomAtPoint(zoomRef.current * factor, e.clientX, e.clientY);
     };
 
     const onTouchStart = (e: TouchEvent) => {
@@ -772,12 +797,27 @@ function ProtectedAvatarViewerModal({
       >
         <canvas
           ref={canvasRef}
-          onDoubleClick={() => {
-            if (zoom >= 2) {
+          onDoubleClick={(e) => {
+            if (zoomRef.current >= 2) {
               resetView();
-            } else {
-              setZoom(2.5);
+              return;
             }
+            const nextZoom = 2.5;
+            const prevZoom = zoomRef.current;
+            const prevPan = panRef.current;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const fx = e.clientX - (rect.left + rect.width / 2);
+            const fy = e.clientY - (rect.top + rect.height / 2);
+            const ratio = nextZoom / (prevZoom || 1);
+            const nextPan = clampPan(
+              fx - (fx - prevPan.x) * ratio,
+              fy - (fy - prevPan.y) * ratio,
+              nextZoom
+            );
+            zoomRef.current = nextZoom;
+            panRef.current = nextPan;
+            setZoom(nextZoom);
+            setPan(nextPan);
           }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}

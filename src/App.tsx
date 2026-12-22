@@ -267,14 +267,26 @@ export default function App() {
 
     const setFaviconHref = (href: string, type = 'image/png') => {
       for (const rel of ['icon', 'shortcut icon'] as const) {
-        let el = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
-        if (!el) {
-          el = document.createElement('link');
+        const nodes = document.querySelectorAll<HTMLLinkElement>(`link[rel="${rel}"]`);
+        if (nodes.length === 0) {
+          const el = document.createElement('link');
           el.rel = rel;
+          el.type = type;
+          el.href = href;
           document.head.appendChild(el);
+        } else {
+          nodes.forEach((el) => {
+            el.type = type;
+            const sizes = (el.getAttribute('sizes') || '').trim();
+            if (href === '/logo-circle.png?v=3' && sizes === '192x192') {
+              el.href = '/logo-circle-192.png?v=3';
+            } else if (href === '/logo-circle.png?v=3' && sizes === '512x512') {
+              el.href = '/logo-circle-512.png?v=3';
+            } else {
+              el.href = href;
+            }
+          });
         }
-        el.type = type;
-        el.href = href;
       }
     };
 
@@ -282,11 +294,12 @@ export default function App() {
     const isDefaultLogo =
       !rawFavicon ||
       rawFavicon.includes('EAL_ITEX_LOGO_438f4501.png') ||
-      rawFavicon.includes('favicon-circle.png');
+      rawFavicon.includes('favicon-circle.png') ||
+      rawFavicon.includes('logo-circle');
 
     let cancelled = false;
     if (isDefaultLogo) {
-      setFaviconHref('/favicon-circle.png', 'image/png');
+      setFaviconHref('/logo-circle.png?v=3', 'image/png');
     } else {
       const img = new Image();
       img.crossOrigin = 'anonymous';
@@ -305,7 +318,7 @@ export default function App() {
           ctx.clearRect(0, 0, size, size);
           ctx.save();
           ctx.beginPath();
-          ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+          ctx.arc(size / 2, size / 2, size / 2 - 1, 0, Math.PI * 2);
           ctx.closePath();
           ctx.clip();
           ctx.fillStyle = '#ffffff';
@@ -317,27 +330,35 @@ export default function App() {
           const dh = ih * scale;
           ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
           ctx.restore();
+          ctx.beginPath();
+          ctx.arc(size / 2, size / 2, size / 2 - 3, 0, Math.PI * 2);
+          ctx.strokeStyle = '#0A2558';
+          ctx.lineWidth = 4;
+          ctx.stroke();
           setFaviconHref(canvas.toDataURL('image/png'), 'image/png');
         } catch {
           setFaviconHref(rawFavicon);
         }
       };
       img.onerror = () => {
-        if (!cancelled) setFaviconHref('/favicon-circle.png', 'image/png');
+        if (!cancelled) setFaviconHref('/logo-circle.png?v=3', 'image/png');
       };
       img.src = rawFavicon;
     }
 
     const rawAppIcon = (branding.appIconUrl || '').trim();
     const isDefaultAppIcon =
-      !rawAppIcon || rawAppIcon.includes('EAL_ITEX_LOGO_438f4501.png');
+      !rawAppIcon ||
+      rawAppIcon.includes('EAL_ITEX_LOGO_438f4501.png') ||
+      rawAppIcon.includes('favicon-circle.png') ||
+      rawAppIcon.includes('logo-circle');
     let appleEl = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
     if (!appleEl) {
       appleEl = document.createElement('link');
       appleEl.rel = 'apple-touch-icon';
       document.head.appendChild(appleEl);
     }
-    appleEl.href = isDefaultAppIcon ? '/favicon-circle.png' : rawAppIcon;
+    appleEl.href = isDefaultAppIcon ? '/logo-circle-512.png?v=3' : rawAppIcon;
 
     return () => {
       cancelled = true;

@@ -18,6 +18,8 @@ import {
 import { authFetch } from '../../lib/firebase.ts';
 import { uploadMediaWithProgress } from '../../lib/mediaUpload.ts';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
+import { CountryFlag } from '../../components/CountryFlag.tsx';
+import { CountrySelect } from '../../components/CountrySelect.tsx';
 import { ImageCropModal } from '../../components/ImageCropModal.tsx';
 import { MediaPickerModal } from '../../components/MediaPickerModal.tsx';
 import type {
@@ -484,10 +486,10 @@ export function AdminPlayersTab({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-300 mb-1">Nationality</label>
-              <input
+              <CountrySelect
                 value={nationality}
-                onChange={(e) => setNationality(e.target.value)}
-                className="w-full min-h-[40px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+                onChange={setNationality}
+                placeholder="Select country..."
               />
             </div>
             <div>
@@ -606,8 +608,12 @@ export function AdminPlayersTab({
                           <span className="text-[10px] font-bold text-red-400">ARCHIVED</span>
                         )}
                       </div>
-                      <p className="text-xs text-slate-300 truncate">
-                        {p.teamName} · {normalizePlayerPosition(p.position)} · {p.nationality}
+                      <p className="text-xs text-slate-300 flex items-center gap-1.5 flex-wrap">
+                        <span>{p.teamName} · {normalizePlayerPosition(p.position)} ·</span>
+                        <span className="inline-flex items-center gap-1">
+                          <CountryFlag country={p.nationality} size="xs" />
+                          <span>{p.nationality}</span>
+                        </span>
                       </p>
                       {p.awardsSummary && (
                         <p className="text-[11px] text-[#F5C518] inline-flex items-center gap-1 mt-0.5">

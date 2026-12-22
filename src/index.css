@@ -18,7 +18,7 @@
   }
 
   html {
-    font-size: calc(clamp(13.5px, 0.45vw + 12px, 16.5px) * var(--itex-font-scale, 1));
+    font-size: calc(clamp(12.5px, 0.45vw + 11.5px, 16px) * var(--itex-font-scale, 1));
   }
 
   body {

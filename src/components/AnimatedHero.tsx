@@ -560,11 +560,6 @@ export function AnimatedHero({
               <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">
                 {content.heroDescription || season?.description || 'Official football competition hub.'}
               </p>
-              {season?.isDemo && (
-                <p style={{ color: highlightColor }} className="text-[11px] mt-1 font-medium opacity-90">
-                  Demonstration Tournament Dataset · Live synchronized database
-                </p>
-              )}
             </div>
 
             <div className="flex items-center gap-2.5 shrink-0">

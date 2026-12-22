@@ -143,78 +143,78 @@ export function PublicShell({
   return (
     <div
       style={isDark ? { backgroundColor: branding.primaryBg || '#071428' } : undefined}
-      className="itex-public-site min-h-screen bg-[#c8cfc9] dark:bg-[#071428] text-slate-900 dark:text-white flex flex-col pb-20 md:pb-0 transition-colors"
+      className="itex-public-site min-h-screen bg-[#c8cfc9] dark:bg-[#071428] text-slate-900 dark:text-white flex flex-col pb-20 xl:pb-0 transition-colors"
     >
       {/* Desktop / Tablet Header (always keeps Logo, Nav, Season, Theme, Alerts & Menu visible) */}
       <header
         style={isDark ? { backgroundColor: `${branding.primaryBg || '#071428'}F2` } : undefined}
         className="hidden md:block sticky top-0 z-40 w-full bg-white/95 dark:bg-[#071428]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#162C50]"
       >
-        <div className="w-full max-w-[1440px] mx-auto px-4 lg:px-6 h-16 flex items-center justify-between gap-2 lg:gap-4">
+        <div className="w-full max-w-[1440px] mx-auto px-4 xl:px-6 h-16 flex items-center justify-between gap-3 2xl:gap-5">
           {/* Zone 1: Brand badge + wordmark */}
           <button
             type="button"
             onClick={() => navTo('/')}
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left group"
           >
-            <span className="inline-flex items-center justify-center w-9 h-9 rounded-full overflow-hidden shrink-0">
-              <ItexLogo size={36} branding={branding} variant={isDark ? 'dark' : 'light'} />
-            </span>
+            <ItexLogo size={36} branding={branding} variant={isDark ? 'dark' : 'light'} />
             <span
               style={isDark ? { color: branding.highlightColor || '#F5C518' } : undefined}
-              className="font-display text-xl xl:text-2xl font-extrabold tracking-wide text-[#0A2558] dark:text-[#F5C518] group-hover:text-[#1D6FF2] dark:group-hover:text-white transition-colors"
+              className="font-display text-xl 2xl:text-2xl font-extrabold tracking-wide text-[#0A2558] dark:text-[#F5C518] group-hover:text-[#1D6FF2] dark:group-hover:text-white transition-colors"
             >
               {branding.leagueName || 'ITEX LEAGUE'}
             </span>
           </button>
 
-          {/* Zone 2: Concise single-line navigation links (scrollable if space tight so Zone 3 never clips) */}
+          {/* Zone 2: Inline navigation on full desktop (xl+). Inner w-max mx-auto centers safely without ever clipping the left edge of Home */}
           <nav
             aria-label="Primary Navigation"
-            className="hidden lg:flex min-w-0 flex-1 items-center justify-center gap-0.5 xl:gap-1.5 text-[13px] xl:text-sm font-medium overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className="hidden xl:block min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
-            {navItems.map((item) => {
-              const isLiveLink = item.path === '/live';
-              const isNewsLink = item.path === '/news';
-              const hasUnreadNews = isNewsLink && unreadNewsCount > 0;
-              const active = isActive(item.path);
-              return (
-                <button
-                  key={item.path}
-                  type="button"
-                  onClick={() => navTo(item.path)}
-                  aria-current={active ? 'page' : undefined}
-                  style={
-                    active
-                      ? { backgroundColor: branding.accentColor || '#1D6FF2' }
-                      : undefined
-                  }
-                  className={`whitespace-nowrap shrink-0 px-2 xl:px-3 py-1.5 rounded-lg transition-colors inline-flex items-center gap-1 ${
-                    active
-                      ? 'font-bold text-white shadow-sm'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-[#13294E] hover:text-[#1D6FF2] dark:hover:text-white'
-                  }`}
-                >
-                  {isLiveLink && liveCount > 0 && (
-                    <Radio className={`w-3.5 h-3.5 animate-pulse ${active ? 'text-white' : 'text-rose-500'}`} />
-                  )}
-                  <span>{item.label}</span>
-                  {isLiveLink && liveCount > 0 && (
-                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-tabular inline-flex items-center justify-center animate-pulse ring-1 ring-white/40">
-                      {liveCount > 9 ? '9+' : liveCount}
-                    </span>
-                  )}
-                  {hasUnreadNews && (
-                    <span
-                      aria-label={`${unreadNewsCount} new article${unreadNewsCount === 1 ? '' : 's'}`}
-                      className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#F5C518] text-[#071428] text-[10px] font-extrabold font-mono-tabular inline-flex items-center justify-center shadow-xs animate-pulse"
-                    >
-                      {unreadNewsCount > 9 ? '9+' : unreadNewsCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+            <div className="flex items-center gap-0.5 2xl:gap-1.5 mx-auto w-max px-1 text-[13px] 2xl:text-sm font-medium">
+              {navItems.map((item) => {
+                const isLiveLink = item.path === '/live';
+                const isNewsLink = item.path === '/news';
+                const hasUnreadNews = isNewsLink && unreadNewsCount > 0;
+                const active = isActive(item.path);
+                return (
+                  <button
+                    key={item.path}
+                    type="button"
+                    onClick={() => navTo(item.path)}
+                    aria-current={active ? 'page' : undefined}
+                    style={
+                      active
+                        ? { backgroundColor: branding.accentColor || '#1D6FF2' }
+                        : undefined
+                    }
+                    className={`whitespace-nowrap shrink-0 px-2.5 2xl:px-3 py-1.5 rounded-lg transition-colors inline-flex items-center gap-1 ${
+                      active
+                        ? 'font-bold text-white shadow-sm'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-[#13294E] hover:text-[#1D6FF2] dark:hover:text-white'
+                    }`}
+                  >
+                    {isLiveLink && liveCount > 0 && (
+                      <Radio className={`w-3.5 h-3.5 animate-pulse ${active ? 'text-white' : 'text-rose-500'}`} />
+                    )}
+                    <span>{item.label}</span>
+                    {isLiveLink && liveCount > 0 && (
+                      <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-tabular inline-flex items-center justify-center animate-pulse ring-1 ring-white/40">
+                        {liveCount > 9 ? '9+' : liveCount}
+                      </span>
+                    )}
+                    {hasUnreadNews && (
+                      <span
+                        aria-label={`${unreadNewsCount} new article${unreadNewsCount === 1 ? '' : 's'}`}
+                        className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#F5C518] text-[#071428] text-[10px] font-extrabold font-mono-tabular inline-flex items-center justify-center shadow-xs animate-pulse"
+                      >
+                        {unreadNewsCount > 9 ? '9+' : unreadNewsCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </nav>
 
           {/* Zone 3: Season + Theme Toggle + Alerts + Menu (never hidden or clipped in any desktop/fullscreen view) */}
@@ -434,7 +434,7 @@ export function PublicShell({
         <div
           role="alert"
           aria-live="polite"
-          className="fixed bottom-[72px] md:bottom-5 left-3 right-3 md:left-auto md:right-5 md:w-[360px] z-40 rounded-2xl bg-white dark:bg-[#0B1D3B] border border-[#1D6FF2]/30 dark:border-[#F5C518]/35 shadow-xl p-3.5 flex items-center gap-3"
+          className="fixed bottom-[72px] xl:bottom-5 left-3 right-3 md:left-auto md:right-5 md:w-[360px] z-40 rounded-2xl bg-white dark:bg-[#0B1D3B] border border-[#1D6FF2]/30 dark:border-[#F5C518]/35 shadow-xl p-3.5 flex items-center gap-3"
         >
           <ItexLogo size={38} branding={branding} variant={isDark ? 'dark' : 'light'} />
           <div className="min-w-0 flex-1">
@@ -467,17 +467,18 @@ export function PublicShell({
         </div>
       )}
 
-      {/* Mobile Bottom Navigation Bar (64px) */}
+      {/* Responsive Bottom Navigation Bar — shown on mobile, tablet & halved desktop screens (< 1280px) */}
       <nav
-        aria-label="Mobile Navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#050E1E]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#162C50] pb-safe"
+        aria-label="Bottom Navigation"
+        className="xl:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#050E1E]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#162C50] pb-safe"
       >
-        <div className="grid grid-cols-6 h-16 items-center px-1 gap-0.5">
+        <div className="grid grid-cols-6 sm:grid-cols-9 max-w-5xl mx-auto h-16 items-center px-1 sm:px-2 gap-0.5 sm:gap-1">
           {[
-            { label: content.navLabels.home || 'Home', ariaLabel: 'Home', path: '/', icon: Home, active: isActive('/'), isLive: false },
-            { label: content.navLabels.fixtures || 'Fixtures', ariaLabel: 'Fixtures', path: '/fixtures', icon: Calendar, active: isActive('/fixtures'), isLive: false },
-            { label: 'Live', ariaLabel: liveCount > 0 ? `Live Matches (${liveCount})` : 'Live Matches', path: '/live', icon: Radio, active: isActive('/live'), isLive: true },
-            { label: content.navLabels.table || 'Table', ariaLabel: 'Table', path: '/table', icon: ModernTrophyIcon, active: isActive('/table'), isLive: false },
+            { label: content.navLabels.home || 'Home', ariaLabel: 'Home', path: '/', icon: Home, active: isActive('/'), isLive: false, mobileVisible: true },
+            { label: content.navLabels.fixtures || 'Fixtures', ariaLabel: 'Fixtures', path: '/fixtures', icon: Calendar, active: isActive('/fixtures'), isLive: false, mobileVisible: true },
+            { label: 'Live', ariaLabel: liveCount > 0 ? `Live Matches (${liveCount})` : 'Live Matches', path: '/live', icon: Radio, active: isActive('/live'), isLive: true, mobileVisible: true },
+            { label: content.navLabels.results || 'Results', ariaLabel: 'Results', path: '/results', icon: Award, active: isActive('/results'), isLive: false, mobileVisible: false },
+            { label: content.navLabels.table || 'Table', ariaLabel: 'Table', path: '/table', icon: ModernTrophyIcon, active: isActive('/table'), isLive: false, mobileVisible: true },
             {
               label: content.navLabels.teams || 'Teams',
               ariaLabel: 'Teams',
@@ -485,7 +486,9 @@ export function PublicShell({
               icon: Users,
               active: isActive('/teams') || isActive('/team/') || isActive('/player/'),
               isLive: false,
+              mobileVisible: true,
             },
+            { label: content.navLabels.stats || 'Stats', ariaLabel: 'Statistics', path: '/stats', icon: BarChart3, active: isActive('/stats'), isLive: false, mobileVisible: false },
             {
               label: content.navLabels.news || 'News',
               ariaLabel: unreadNewsCount > 0 ? `News & Updates (${unreadNewsCount} new)` : 'News & Updates',
@@ -494,7 +497,9 @@ export function PublicShell({
               active: isActive('/news'),
               isLive: false,
               isNews: true,
+              mobileVisible: true,
             },
+            { label: content.navLabels.seasons || 'Seasons', ariaLabel: 'Seasons', path: '/seasons', icon: History, active: isActive('/seasons'), isLive: false, mobileVisible: false },
           ].map((tab) => {
             const Icon = tab.icon;
             const hasLive = tab.isLive && liveCount > 0;
@@ -511,7 +516,9 @@ export function PublicShell({
                     ? { backgroundColor: branding.accentColor || '#1D6FF2' }
                     : undefined
                 }
-                className={`min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all ${
+                className={`${
+                  tab.mobileVisible ? 'flex' : 'hidden sm:flex'
+                } min-h-[48px] rounded-xl flex-col items-center justify-center gap-0.5 px-0.5 transition-all ${
                   tab.active
                     ? 'text-white font-bold shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:bg-blue-50 dark:hover:bg-[#0E2242] hover:text-slate-900 dark:hover:text-white'

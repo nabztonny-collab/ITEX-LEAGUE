@@ -1316,10 +1316,10 @@ export function AdminResultsTab({
               </span>
             </div>
 
-            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-              <div className="flex items-center justify-end gap-2.5 min-w-0">
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:gap-3">
+              <div className="flex items-center justify-end gap-2 min-w-0">
                 <div className="text-right min-w-0">
-                  <span className="block font-display text-base sm:text-xl font-bold text-white truncate">
+                  <span className="block font-display text-[clamp(0.85rem,3vw,1.25rem)] font-bold text-white truncate">
                     {selectedFixture.homeTeam?.name}
                   </span>
                 </div>
@@ -1333,12 +1333,12 @@ export function AdminResultsTab({
                   size={34}
                 />
               </div>
-              <div className="px-4 py-1.5 rounded-xl bg-[#071428] border border-[#1E3A6B] text-center">
-                <span className="block font-mono-tabular text-2xl sm:text-3xl font-extrabold text-[#F5C518]">
+              <div className="shrink-0 whitespace-nowrap px-3 sm:px-4 py-1.5 rounded-xl bg-[#071428] border border-[#1E3A6B] text-center">
+                <span className="block font-mono-tabular text-[clamp(1.2rem,4vw,1.875rem)] font-extrabold text-[#F5C518] leading-none whitespace-nowrap">
                   {homeGoals} - {awayGoals}
                 </span>
               </div>
-              <div className="flex items-center justify-start gap-2.5 min-w-0">
+              <div className="flex items-center justify-start gap-2 min-w-0">
                 <TeamBadge
                   name={selectedFixture.awayTeam?.name ?? 'Away'}
                   shortName={selectedFixture.awayTeam?.shortName}
@@ -1349,7 +1349,7 @@ export function AdminResultsTab({
                   size={34}
                 />
                 <div className="min-w-0">
-                  <span className="block font-display text-base sm:text-xl font-bold text-white truncate">
+                  <span className="block font-display text-[clamp(0.85rem,3vw,1.25rem)] font-bold text-white truncate">
                     {selectedFixture.awayTeam?.name}
                   </span>
                 </div>

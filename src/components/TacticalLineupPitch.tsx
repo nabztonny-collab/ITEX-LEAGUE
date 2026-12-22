@@ -18,6 +18,7 @@ import { ImageLightboxModal } from './ImageLightboxModal.tsx';
 import { TeamBadge } from './TeamBadge.tsx';
 import {
   formatEventMinuteCore,
+  formatLineupPlayerName,
   getContrastingTextColor,
   isGoalkeeperPosition,
   normalizePlayerPosition,
@@ -344,10 +345,17 @@ export function TacticalLineupPitch({
   const awayGkNum = lineups.awayGkNumberColor || getContrastingTextColor(awayGkBg);
   const awayTrim = match.awayTeam?.secondaryColor || '#FFFFFF';
 
-  const jerseyLookup = new Map<string, string>();
+  const lineupIdentityLookup = new Map<string, MatchLineupPlayer>();
   for (const pl of [...homeStarting, ...homeSubs, ...awayStarting, ...awaySubs]) {
-    if (pl.name && pl.jerseyName?.trim()) {
-      jerseyLookup.set(normalizeName(pl.name), pl.jerseyName.trim());
+    const keys = [
+      normalizeName(pl.name || ''),
+      normalizeName(pl.jerseyName || ''),
+      normalizeName(resolveShortJerseyName(pl.name, pl.jerseyName)),
+    ].filter(Boolean);
+    for (const k of keys) {
+      if (!lineupIdentityLookup.has(k)) {
+        lineupIdentityLookup.set(k, pl);
+      }
     }
   }
 
@@ -575,7 +583,7 @@ export function TacticalLineupPitch({
     kitColor: string,
     numberColor: string
   ) => {
-    const jerseyLabel = resolveShortJerseyName(node.player.name, node.player.jerseyName);
+    const jerseyLabel = formatLineupPlayerName(node.player.name, node.player.jerseyName);
     if (!editable || !onSwapPlayers || !pitchRef.current) return;
     e.preventDefault();
 
@@ -679,7 +687,7 @@ export function TacticalLineupPitch({
     trimColor: string
   ) => {
     const signals = getPlayerSignals(node.player, teamId);
-    const displayTag = resolveShortJerseyName(node.player.name, node.player.jerseyName);
+    const displayTag = formatLineupPlayerName(node.player.name, node.player.jerseyName);
     const isTapSelected =
       editable && tapSwapSource?.side === side && tapSwapSource?.origIdx === node.origIdx;
     const isInspectSelected =
@@ -730,7 +738,7 @@ export function TacticalLineupPitch({
           {renderPlayerActionTags(signals)}
         </div>
 
-        <span className="mt-0.5 px-1.5 py-0.5 rounded bg-[#071428]/85 backdrop-blur-[1px] text-[10px] sm:text-xs font-semibold text-white text-center leading-tight max-w-[76px] sm:max-w-[104px] truncate shadow inline-flex items-center gap-0.5">
+        <span className="mt-0.5 px-1.5 py-0.5 rounded bg-[#071428]/85 backdrop-blur-[1px] text-[10px] sm:text-xs font-semibold text-white text-center leading-tight max-w-[88px] sm:max-w-[116px] truncate shadow inline-flex items-center gap-0.5">
           <span className="truncate">{displayTag}</span>
           {node.player.isCaptain && (
             <span className="text-[#F5C518] font-black shrink-0">(C)</span>
@@ -743,15 +751,21 @@ export function TacticalLineupPitch({
   const renderSubCard = (ev: MatchEventItem | undefined) => {
     if (!ev) return <div className="py-2 px-1.5 sm:px-3" />;
     const minStr = formatEventMinuteCore(ev);
+    const outRecord = ev.assistPlayerName
+      ? lineupIdentityLookup.get(normalizeName(ev.assistPlayerName))
+      : undefined;
+    const inRecord = ev.playerName
+      ? lineupIdentityLookup.get(normalizeName(ev.playerName))
+      : undefined;
     const subOutLabel = ev.assistPlayerName
-      ? resolveShortJerseyName(
-          ev.assistPlayerName,
-          ev.assistJerseyName || jerseyLookup.get(normalizeName(ev.assistPlayerName))
+      ? formatLineupPlayerName(
+          outRecord?.name || ev.assistPlayerName,
+          ev.assistJerseyName || outRecord?.jerseyName
         )
       : '';
-    const subInLabel = resolveShortJerseyName(
-      ev.playerName,
-      ev.playerJerseyName || jerseyLookup.get(normalizeName(ev.playerName || ''))
+    const subInLabel = formatLineupPlayerName(
+      inRecord?.name || ev.playerName,
+      ev.playerJerseyName || inRecord?.jerseyName
     );
 
     const reasonTag =
@@ -803,7 +817,7 @@ export function TacticalLineupPitch({
             </span>
           )}
           <span className="text-amber-900 dark:text-amber-100 font-semibold truncate">
-            {resolveShortJerseyName(sub.name, sub.jerseyName)}
+            {formatLineupPlayerName(sub.name, sub.jerseyName)}
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">

@@ -43,6 +43,7 @@ import { formatDateShort, statusLabel } from '../../utils/format.ts';
 import { formatLiveClockBadge, getDisplayLiveMinute, useLiveClockTick } from '../../utils/liveClock.ts';
 import {
   formatEventMinuteCore,
+  formatLineupPlayerName,
   formatStageLabel,
   formatSummaryEventMinute,
   getPositionShortCode,
@@ -575,10 +576,10 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                       onClick={() => onNavigate(`/player/${pl.playerId}`)}
                       className="hover:underline text-left"
                     >
-                      {resolveShortJerseyName(pl.name, pl.jerseyName)}
+                      {formatLineupPlayerName(pl.name, pl.jerseyName)}
                     </button>
                   ) : (
-                    resolveShortJerseyName(pl.name, pl.jerseyName)
+                    formatLineupPlayerName(pl.name, pl.jerseyName)
                   )}
                   {pl.isCaptain && <span className="text-[#B45309] dark:text-[#F5C518] ml-1 font-black">(C)</span>}
                 </span>
@@ -796,15 +797,15 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
             )}
           </div>
 
-          <div className="w-full grid grid-cols-[1fr_auto_1fr] items-center gap-x-2 sm:gap-x-6 gap-y-2">
-            <div className="flex justify-center">
+          <div className="w-full grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-2 sm:gap-x-6 gap-y-2">
+            <div className="flex justify-center min-w-0">
               <button
                 type="button"
                 onClick={() =>
                   match.homeTeam && setSelectedClub({ team: match.homeTeam, seasonId: match.seasonId })
                 }
                 title="View club Last 5 form"
-                className="group cursor-pointer rounded-full"
+                className="group cursor-pointer rounded-full shrink-0"
               >
                 <TeamBadge
                   name={match.homeTeam?.name ?? 'Home'}
@@ -813,20 +814,20 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                   primaryColor={match.homeTeam?.primaryColor}
                   secondaryColor={match.homeTeam?.secondaryColor}
                   redCardsCount={match.redCardsHome}
-                  size={64}
+                  size={56}
                   zoomable
                 />
               </button>
             </div>
 
-            <div className="flex flex-col items-center gap-1.5 px-1">
+            <div className="flex flex-col items-center gap-1.5 px-1 shrink-0 whitespace-nowrap">
               {isCompleted || isLive ? (
                 <>
-                  <div className="font-mono-tabular text-4xl sm:text-5xl font-extrabold text-white tracking-tight leading-none">
+                  <div className="font-mono-tabular text-[clamp(1.75rem,7vw,3rem)] font-extrabold text-white tracking-tight leading-none whitespace-nowrap">
                     {homeScoreVal} - {awayScoreVal}
                   </div>
                   {hasHalfTime && (
-                    <div className="font-mono-tabular text-xs font-semibold text-slate-300">
+                    <div className="font-mono-tabular text-[11px] sm:text-xs font-semibold text-slate-300 whitespace-nowrap">
                       ({htHome}-{htAway}
                       {showSecondHalfSection && shHome !== null && shAway !== null
                         ? `, ${shHome}-${shAway}`
@@ -838,20 +839,20 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                     match.penaltiesHomeScore !== undefined &&
                     match.penaltiesAwayScore !== null &&
                     match.penaltiesAwayScore !== undefined && (
-                      <div className="px-2.5 py-0.5 rounded-full bg-[#F5C518]/20 border border-[#F5C518]/60 font-mono-tabular text-xs font-extrabold text-[#F5C518]">
+                      <div className="px-2.5 py-0.5 rounded-full bg-[#F5C518]/20 border border-[#F5C518]/60 font-mono-tabular text-[11px] sm:text-xs font-extrabold text-[#F5C518] whitespace-nowrap">
                         Pens: {match.penaltiesHomeScore} - {match.penaltiesAwayScore}
                       </div>
                     )}
                 </>
               ) : (
-                <div className="font-mono-tabular text-2xl sm:text-3xl font-extrabold text-[#F5C518]">
+                <div className="font-mono-tabular text-[clamp(1.35rem,5vw,1.875rem)] font-extrabold text-[#F5C518] whitespace-nowrap">
                   {match.kickoffTime}
                 </div>
               )}
 
               {!isLive && (
                 <span
-                  className={`px-3 py-1 rounded-lg text-xs font-bold font-mono-tabular ${
+                  className={`px-3 py-1 rounded-lg text-[11px] sm:text-xs font-bold font-mono-tabular whitespace-nowrap ${
                     isCompleted
                       ? 'bg-[#1D6FF2] text-white'
                       : 'bg-[#0E2242] border border-[#2B4E8A] text-slate-200'
@@ -866,14 +867,14 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
               )}
             </div>
 
-            <div className="flex justify-center">
+            <div className="flex justify-center min-w-0">
               <button
                 type="button"
                 onClick={() =>
                   match.awayTeam && setSelectedClub({ team: match.awayTeam, seasonId: match.seasonId })
                 }
                 title="View club Last 5 form"
-                className="group cursor-pointer rounded-full"
+                className="group cursor-pointer rounded-full shrink-0"
               >
                 <TeamBadge
                   name={match.awayTeam?.name ?? 'Away'}
@@ -882,31 +883,32 @@ export function MatchDetailPage({ matchId, onNavigate, syncVersion }: MatchDetai
                   primaryColor={match.awayTeam?.primaryColor}
                   secondaryColor={match.awayTeam?.secondaryColor}
                   redCardsCount={match.redCardsAway}
-                  size={64}
+                  size={56}
                   zoomable
                 />
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                match.homeTeam && setSelectedClub({ team: match.homeTeam, seasonId: match.seasonId })
-              }
-              className="font-display text-base sm:text-2xl font-extrabold text-white hover:text-[#F5C518] transition-colors leading-tight break-words text-center cursor-pointer"
-            >
-              {match.homeTeam?.name}
-            </button>
-            <span aria-hidden="true" />
-            <button
-              type="button"
-              onClick={() =>
-                match.awayTeam && setSelectedClub({ team: match.awayTeam, seasonId: match.seasonId })
-              }
-              className="font-display text-base sm:text-2xl font-extrabold text-white hover:text-[#F5C518] transition-colors leading-tight break-words text-center cursor-pointer"
-            >
-              {match.awayTeam?.name}
-            </button>
+            <div className="@container col-span-3 grid grid-cols-2 gap-3 items-center min-w-0">
+              <button
+                type="button"
+                onClick={() =>
+                  match.homeTeam && setSelectedClub({ team: match.homeTeam, seasonId: match.seasonId })
+                }
+                className="min-w-0 w-full font-display text-[clamp(0.85rem,4.6cqw,1.5rem)] font-extrabold text-white hover:text-[#F5C518] transition-colors leading-tight whitespace-nowrap overflow-hidden text-ellipsis text-center cursor-pointer"
+              >
+                {match.homeTeam?.name}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  match.awayTeam && setSelectedClub({ team: match.awayTeam, seasonId: match.seasonId })
+                }
+                className="min-w-0 w-full font-display text-[clamp(0.85rem,4.6cqw,1.5rem)] font-extrabold text-white hover:text-[#F5C518] transition-colors leading-tight whitespace-nowrap overflow-hidden text-ellipsis text-center cursor-pointer"
+              >
+                {match.awayTeam?.name}
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-slate-200">

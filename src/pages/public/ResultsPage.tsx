@@ -137,19 +137,19 @@ export function ResultsPage({
                   onNavigate(`/match/${m.id}`);
                 }
               }}
-              className="w-full text-left cursor-pointer bg-white dark:bg-[#0E2242] hover:bg-slate-50 dark:hover:bg-[#122B52] border border-slate-200 dark:border-[#1B335C] hover:border-[#1D6FF2] rounded-2xl p-4 transition-colors shadow-xs"
+              className="@container w-full min-w-0 text-left cursor-pointer bg-white dark:bg-[#0E2242] hover:bg-slate-50 dark:hover:bg-[#122B52] border border-slate-200 dark:border-[#1B335C] hover:border-[#1D6FF2] rounded-2xl p-3 sm:p-4 transition-colors shadow-xs"
             >
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-3">
-                <span className="truncate">
+              <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mb-3">
+                <span className="truncate min-w-0">
                   {m.seasonName ? `${m.seasonName} · ` : ''}
                   {formatStageLabel(m.stage, m.matchweek)}
                   {m.groupName ? ` · ${m.groupName}` : ''} · {formatDateShort(m.matchDate)}
                 </span>
-                <span className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0">Full Time</span>
+                <span className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0 whitespace-nowrap">Full Time</span>
               </div>
 
-              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
+              <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-2 sm:gap-x-3 gap-y-2">
+                <div className="flex items-center justify-center sm:justify-start gap-2 min-w-0">
                   <button
                     type="button"
                     onClick={(e) => {
@@ -169,32 +169,32 @@ export function ResultsPage({
                       primaryColor={m.homeTeam?.primaryColor}
                       secondaryColor={m.homeTeam?.secondaryColor}
                       redCardsCount={m.redCardsHome}
-                      size={40}
+                      size={36}
                     />
                   </button>
-                  <span className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                  <span className="hidden sm:block min-w-0 text-[clamp(0.75rem,3cqw,1rem)] font-bold tracking-tight text-slate-900 dark:text-white leading-tight whitespace-nowrap overflow-hidden text-ellipsis">
                     {m.homeTeam?.name}
                   </span>
                 </div>
 
-                <div className="px-3.5 py-1.5 rounded-xl bg-[#0D2B6B] dark:bg-[#071428] border border-[#1F427A] text-center leading-tight">
-                  <div className="font-mono-tabular text-xl font-extrabold text-[#F5C518]">
+                <div className="shrink-0 whitespace-nowrap px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-[#0D2B6B] dark:bg-[#071428] border border-[#1F427A] text-center leading-tight min-w-[62px] sm:min-w-[78px]">
+                  <div className="font-mono-tabular text-[clamp(0.95rem,5cqw,1.25rem)] font-extrabold text-[#F5C518] leading-none whitespace-nowrap">
                     {m.homeScore ?? 0} - {m.awayScore ?? 0}
                   </div>
                   {m.penaltiesHomeScore !== null &&
                   m.penaltiesHomeScore !== undefined &&
                   m.penaltiesAwayScore !== null &&
                   m.penaltiesAwayScore !== undefined ? (
-                    <div className="font-mono-tabular text-[10px] font-bold text-slate-200 mt-0.5">
+                    <div className="font-mono-tabular text-[10px] font-bold text-slate-200 mt-0.5 whitespace-nowrap">
                       Pens {m.penaltiesHomeScore}-{m.penaltiesAwayScore}
                     </div>
                   ) : m.extraTimeEnabled ? (
-                    <div className="text-[10px] font-bold text-slate-200 mt-0.5">AET</div>
+                    <div className="text-[10px] font-bold text-slate-200 mt-0.5 whitespace-nowrap">AET</div>
                   ) : null}
                 </div>
 
-                <div className="flex items-center justify-end gap-2.5 min-w-0">
-                  <span className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate text-right">
+                <div className="flex items-center justify-center sm:justify-end gap-2 min-w-0">
+                  <span className="hidden sm:block min-w-0 text-[clamp(0.75rem,3cqw,1rem)] font-bold tracking-tight text-slate-900 dark:text-white leading-tight whitespace-nowrap overflow-hidden text-ellipsis text-right">
                     {m.awayTeam?.name}
                   </span>
                   <button
@@ -216,18 +216,27 @@ export function ResultsPage({
                       primaryColor={m.awayTeam?.primaryColor}
                       secondaryColor={m.awayTeam?.secondaryColor}
                       redCardsCount={m.redCardsAway}
-                      size={40}
+                      size={36}
                     />
                   </button>
                 </div>
+
+                <div className="col-span-3 grid grid-cols-2 gap-2 items-center min-w-0 sm:hidden">
+                  <span className="min-w-0 text-[clamp(0.62rem,4.1cqw,0.875rem)] font-bold tracking-tight text-slate-900 dark:text-white text-center leading-tight whitespace-nowrap overflow-hidden text-ellipsis">
+                    {m.homeTeam?.name}
+                  </span>
+                  <span className="min-w-0 text-[clamp(0.62rem,4.1cqw,0.875rem)] font-bold tracking-tight text-slate-900 dark:text-white text-center leading-tight whitespace-nowrap overflow-hidden text-ellipsis">
+                    {m.awayTeam?.name}
+                  </span>
+                </div>
               </div>
 
-              <div className="mt-3 pt-2.5 border-t border-slate-200 dark:border-[#172D52] flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span className="inline-flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5 text-[#1D6FF2] dark:text-[#60A5FA]" />
-                  {m.venueName}
+              <div className="mt-3 pt-2.5 border-t border-slate-200 dark:border-[#172D52] flex items-center justify-between gap-2 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                <span className="inline-flex items-center gap-1 truncate min-w-0">
+                  <MapPin className="w-3.5 h-3.5 text-[#1D6FF2] dark:text-[#60A5FA] shrink-0" />
+                  <span className="truncate">{m.venueName}</span>
                 </span>
-                <span className="text-[#1D6FF2] dark:text-[#60A5FA] font-semibold">Match Details →</span>
+                <span className="text-[#1D6FF2] dark:text-[#60A5FA] font-semibold shrink-0 whitespace-nowrap">Match Details →</span>
               </div>
             </div>
           ))}

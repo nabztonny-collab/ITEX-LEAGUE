@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Archive, Check, Image as ImageIcon, Pencil, Plus, Power, RotateCcw, Trash2, Upload, UserPlus, X } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { TeamBadge } from '../../components/TeamBadge.tsx';
+import { CountrySelect } from '../../components/CountrySelect.tsx';
 import { MediaPickerModal } from '../../components/MediaPickerModal.tsx';
 import type { AssistantManagerProfile, PlayerItem, RoleName, Season, TeamDetail, Venue } from '../../types/league.ts';
 
@@ -1036,11 +1037,10 @@ export function AdminTeamsTab({
                 <option value="MID">Midfielder (MID)</option>
                 <option value="FWD">Forward (FWD)</option>
               </select>
-              <input
+              <CountrySelect
                 value={nationality}
-                onChange={(e) => setNationality(e.target.value)}
-                placeholder="Nationality"
-                className="min-h-[42px] px-3 rounded-lg bg-[#071428] border border-[#1E3A6B] text-sm text-white"
+                onChange={setNationality}
+                placeholder="Nationality..."
               />
               <button
                 type="submit"
